@@ -1,0 +1,116 @@
+From c16d5f815366c98cbe17f915273c13a5f45aa8a7 Mon Sep 17 00:00:00 2001
+From: remote-app-suite <ras@localhost>
+Date: Wed, 23 Dec 2026 08:57:30 +0700
+Subject: [PATCH] rdp-backend: create windows that appear while a client
+ connects
+
+A surface announced itself to the client only when it was created, or if it
+was already on screen when the client connected. An app that made its surface
+before that and showed it afterwards stayed invisible until the next
+connection. Create missing windows on every repaint instead.
+---
+ libweston/backend-rdp/rdprail.c | 67 ++++++++++++++++++++-------------
+ 1 file changed, 41 insertions(+), 26 deletions(-)
+
+diff --git a/libweston/backend-rdp/rdprail.c b/libweston/backend-rdp/rdprail.c
+index 92fc20a6..068cae85 100644
+--- a/libweston/backend-rdp/rdprail.c
++++ b/libweston/backend-rdp/rdprail.c
+@@ -3151,6 +3151,42 @@ Exit:
+ 	return;
+ }
+ 
++/* Creates the window of every surface on screen that has none yet. A surface
++ * announces itself only when it is created. If no client was ready at that
++ * time, nothing else would make its window. */
++static bool
++rdp_rail_create_missing_windows(struct rdp_backend *b)
++{
++	const struct weston_rdprail_shell_api *api = b->rdprail_shell_api;
++	struct weston_view *view;
++	bool anyWindowCreated = false;
++
++	wl_list_for_each_reverse(view, &b->compositor->view_list, link) {
++		struct weston_surface *surface = view->surface;
++		struct weston_subsurface *sub;
++		struct weston_surface_rail_state *rail_state = surface->backend_state;
++
++		if (!rail_state || rail_state->window_id == 0) {
++			rdp_rail_create_window(NULL, surface);
++			rail_state = surface->backend_state;
++			if (rail_state && rail_state->window_id) {
++				if (api && api->request_window_icon)
++					api->request_window_icon(surface);
++				wl_list_for_each_reverse(sub, &surface->subsurface_list, parent_link) {
++					struct weston_surface_rail_state *sub_rail_state = sub->surface->backend_state;
++					if (sub->surface == surface)
++						continue;
++					if (!sub_rail_state || sub_rail_state->window_id == 0)
++						rdp_rail_create_window(NULL, sub->surface);
++				}
++			}
++			anyWindowCreated = true;
++		}
++	}
++
++	return anyWindowCreated;
++}
++
+ void
+ rdp_rail_output_repaint(struct weston_output *output,
+ 			pixman_region32_t *damage)
+@@ -3163,6 +3199,10 @@ rdp_rail_output_repaint(struct weston_output *output,
+ 	    ((peer_ctx->currentFrameId - peer_ctx->acknowledgedFrameId) < 2)) {
+ 		struct update_window_iter_data iter_data = {};
+ 
++		if (peer_ctx->activationRailCompleted &&
++		    peer_ctx->activationGraphicsCompleted)
++			rdp_rail_create_missing_windows(b);
++
+ 		/* notify window z order to client first,
+ 		   mstsc/msrdc needs this to be sent before window update. */
+ 		if (peer_ctx->is_window_zorder_dirty) {
+@@ -3633,8 +3673,6 @@ rdp_rail_sync_window_status(freerdp_peer *client)
+ 	const struct weston_rdprail_shell_api *api = b->rdprail_shell_api;
+ 	RailServerContext *rail_ctx = peer_ctx->rail_server_context;
+ 	rdpUpdate *update = b->rdp_peer->context->update;
+-	struct weston_view *view;
+-	bool anyWindowCreated = false;
+ 
+ 	assert_compositor_thread(b);
+ 
+@@ -3716,30 +3754,7 @@ rdp_rail_sync_window_status(freerdp_peer *client)
+ 
+ 	peer_ctx->activationRailCompleted = true;
+ 
+-	wl_list_for_each_reverse(view, &b->compositor->view_list, link) {
+-		struct weston_surface *surface = view->surface;
+-		struct weston_subsurface *sub;
+-		struct weston_surface_rail_state *rail_state = surface->backend_state;
+-
+-		if (!rail_state || rail_state->window_id == 0) {
+-			rdp_rail_create_window(NULL, surface);
+-			rail_state = surface->backend_state;
+-			if (rail_state && rail_state->window_id) {
+-				if (api && api->request_window_icon)
+-					api->request_window_icon(surface);
+-				wl_list_for_each_reverse(sub, &surface->subsurface_list, parent_link) {
+-					struct weston_surface_rail_state *sub_rail_state = sub->surface->backend_state;
+-					if (sub->surface == surface)
+-						continue;
+-					if (!sub_rail_state || sub_rail_state->window_id == 0)
+-						rdp_rail_create_window(NULL, sub->surface);
+-				}
+-			}
+-			anyWindowCreated = true;
+-		}
+-	}
+-
+-	if (anyWindowCreated) {
++	if (rdp_rail_create_missing_windows(b)) {
+ 		/* resync window zorder with RDP client */
+ 		peer_ctx->is_window_zorder_dirty = true;
+ 		/* this assume repaint to be scheduled on idle loop, not directly from here */
+-- 
+2.55.0
+

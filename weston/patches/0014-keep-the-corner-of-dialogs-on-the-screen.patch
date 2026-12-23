@@ -1,0 +1,39 @@
+From bb28f877a159cae911b43d76aa401aef1d36612e Mon Sep 17 00:00:00 2001
+From: remote-app-suite <ras@localhost>
+Date: Wed, 23 Dec 2026 09:00:57 +0700
+Subject: [PATCH] rdprail-shell: keep the top left corner of dialogs on the
+ screen
+
+A dialog was centered on its parent without looking at the screen. One that
+is taller than its parent could lose its title bar and buttons above the
+top edge.
+---
+ rdprail-shell/shell.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/rdprail-shell/shell.c b/rdprail-shell/shell.c
+index 2ab300e9..025784bc 100644
+--- a/rdprail-shell/shell.c
++++ b/rdprail-shell/shell.c
+@@ -2577,6 +2577,18 @@ set_default_position_from_parent(struct shell_surface *shsurf)
+ 	x += shsurf->parent->view->geometry.x;
+ 	y += shsurf->parent->view->geometry.y;
+ 
++	/* A dialog can be larger than its parent. Keep its top left corner on
++	 * the screen, because its title and often its buttons are there. */
++	if (shsurf->parent->output) {
++		pixman_rectangle32_t area;
++
++		get_output_work_area(shsurf->shell, shsurf->parent->output, &area);
++		if (x + geometry.x < area.x)
++			x = area.x - geometry.x;
++		if (y + geometry.y < area.y)
++			y = area.y - geometry.y;
++	}
++
+ 	shell_rdp_debug_verbose(shsurf->shell, "%s: view:%p, (%d, %d)\n",
+ 				__func__, shsurf->view, x, y); 
+ 
+-- 
+2.55.0
+
