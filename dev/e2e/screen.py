@@ -1,5 +1,5 @@
 """Real input events and screenshots for the client container's X server."""
-import subprocess, time
+import collections, subprocess, time
 
 from Xlib import X, XK, display
 from Xlib.ext import xtest
@@ -62,6 +62,23 @@ class Screen:
         xtest.fake_input(self.d, X.ButtonRelease, 1)
         self.d.sync()
         time.sleep(0.5)
+
+    def push(self, x, y, times):
+        """Moves the mouse itself, wherever the pointer is."""
+        for _ in range(times):
+            xtest.fake_input(self.d, X.MotionNotify, detail=1, x=x, y=y)
+            self.d.sync()
+            time.sleep(0.01)
+        time.sleep(0.3)
+
+    def count(self, color):
+        """How many pixels have about this color. Video changes colors a little."""
+        root = self.d.screen().root
+        size = root.get_geometry()
+        data = root.get_image(0, 0, size.width, size.height, X.ZPixmap, 0xFFFFFF).data
+        pixels = zip(data[2::4], data[1::4], data[0::4])
+        near = lambda pixel: all(abs(a - b) < 12 for a, b in zip(pixel, color))
+        return sum(number for pixel, number in collections.Counter(pixels).items() if near(pixel))
 
     def windows(self):
         """The visible app windows, as (title, x, y, width, height)."""

@@ -109,6 +109,20 @@ def stop():
     return ([] if pid else ["the agent was not running"]) + nothing_left()
 
 
+def gpu():
+    """With a GPU, the game and the compositor both have to use it."""
+    using = set()
+    for file in glob.glob("/proc/[0-9]*/fd/*"):
+        try:
+            if os.readlink(file).startswith("/dev/dri/render"):
+                using.add(open(f"/proc/{file.split('/')[2]}/comm").read().strip())
+        except OSError:
+            pass  # It has just been closed.
+    expected = {"python3", "roamer-composit"} if os.environ.get("GPU") else set()
+    print(f"use the GPU: {using}", flush=True)
+    return [] if using >= expected else [f"only {using} use the GPU"]
+
+
 def logs():
     """For whoever looks into a failure."""
     for path in glob.glob(SESSIONS + "/*/compositor.log"):
@@ -116,7 +130,7 @@ def logs():
     return []
 
 
-questions = {"logs": logs, "access": access, "nothing-left": nothing_left, "stop": stop}
+questions = {"logs": logs, "access": access, "nothing-left": nothing_left, "gpu": gpu, "stop": stop}
 while True:
     for name, question in questions.items():
         ask = f"/share/ask-{name}"

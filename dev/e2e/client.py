@@ -231,8 +231,64 @@ def sound():
     passed("nothing of the sound is left when the session ends")
 
 
+def turned(name, key):
+    """Presses a key, and returns how far the game has turned by then."""
+    path = f"/share/turned-{name}"
+    if os.path.exists(path):
+        os.unlink(path)
+    screen.keys(key)
+    end = time.time() + 5
+    while not os.path.exists(path):
+        assert time.time() < end, f"{name} did not get the key {key}"
+        time.sleep(0.05)
+    return int(open(path).read().split()[1])
+
+
+def play():
+    """Games that take the pointer."""
+    run("pair", "127.0.0.1", "--name", "box", stdin=code)
+    for name in ("wayland", "x11"):
+        game = Shown("launch", "box", f"game-{name}")
+        windows = screen.wait_for(titled(f"Game {name}"), "the game shows", 20)
+        _, x, y, w, h = windows[0]
+        screen.click(x + w // 2, y + h // 2)
+        # The screen changes to the game once the mouse moves in it.
+        screen.push(5, 0, 20)
+        time.sleep(1.5)
+        before = turned(name, "a")
+        # Several times as far as the screen is wide, and then back.
+        screen.push(20, 0, 200)
+        far = turned(name, "a")
+        screen.push(-20, 0, 100)
+        back = turned(name, "a")
+        assert (far - before, back - far) == (4000, -2000), (before, far, back)
+        screen.shot(f"5-{name}-turning")
+        ask("gpu")
+        ground, columns = screen.count((30, 60, 30)), screen.count((250, 220, 60))
+        assert ground > 380_000 and columns > 45_000, (ground, columns)
+        passed(f"{name}: a game turns with the mouse, past the edge of the screen")
+        game.end(signal.SIGINT)
+        game = Shown("connect", "box", game.id)
+        time.sleep(3)
+        screen.push(20, 0, 10)
+        again = turned(name, "a")
+        screen.push(20, 0, 100)
+        assert turned(name, "a") - again == 2000
+        passed(f"{name}: the game still has the pointer after connecting again")
+        turned(name, "Escape")
+        screen.wait_for(titled(f"Game {name}"), "the window is back")
+        still = turned(name, "a")
+        screen.push(3, 0, 20)
+        assert turned(name, "a") == still
+        passed(f"{name}: the game lets go, and its window is back")
+        run("close", "box", game.id, "--yes")
+        game.end()
+        screen.wait_for(lambda w: len(w) == 0, "the game is gone")
+    ask("nothing-left")
+
+
 try:
-    {"use": use, "cut": cut, "share": share, "sound": sound}[sys.argv[1]]()
+    {"use": use, "cut": cut, "share": share, "sound": sound, "play": play}[sys.argv[1]]()
 except BaseException:
     ask("logs")
     raise

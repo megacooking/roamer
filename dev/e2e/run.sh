@@ -2,17 +2,20 @@
 # Tests the agent and the client in containers, with real apps and
 # xfreerdp3. Needs both images from dev/container/build-rootfs.sh. The parts run at the same time, each with its own containers.
 #
-#   dev/e2e/run.sh [use] [cut] [share] [sound]
+#   dev/e2e/run.sh [use] [cut] [share] [sound] [play]
+#
+# With GPU=1 the sessions can use this computer's GPU. The part share then fails,
+# because it looks for the processes of another user.
 #
 # Screenshots and logs go to target/e2e/<part>.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-[ $# -gt 0 ] || set -- use cut share sound
+[ $# -gt 0 ] || set -- use cut share sound play
 cargo build -q
 dev/compositor/build.sh build -q -p roamer-compositor
 
 part() {
-	local share=$PWD/target/e2e/$1 host status=0
+	local share=$PWD/target/e2e/$1 host status=0 gpu=()
 	rm -rf "$share"
 	mkdir -p "$share"
 	chmod 777 "$share"
@@ -20,7 +23,8 @@ part() {
 	chmod 666 "$share/cable"
 	local common=(--bind "$PWD/dev/e2e:/e2e" --bind "$PWD/target/debug:/bin-debug"
 		--bind "$PWD/target/host/debug:/bin-host" --bind "$share:/share")
-	timeout 110 dev/container/run.sh --user root "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" \
+	[ -z "${GPU:-}" ] || gpu=(--gpu --setenv GPU=1)
+	timeout 110 dev/container/run.sh --user root "${gpu[@]}" "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" \
 		host sh /e2e/host.sh > "$share/host.log" 2>&1 &
 	host=$!
 	for _ in $(seq 100); do [ -s "$share/code" ] && break; sleep 0.1; done
