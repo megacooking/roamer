@@ -2,8 +2,10 @@
 
 use std::{
     io::{IsTerminal, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
+
+mod background;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -12,7 +14,7 @@ use roamer_client_core::{
     freerdp::FreeRdp,
     hosts::{Host, Hosts, with_port},
     logins::{Login, SavedLogin},
-    viewer::{ViewError, Viewer, show},
+    viewer::{ViewError, Viewer, ready, show},
 };
 use roamer_protocol::{
     identity::Fingerprint,
@@ -58,11 +60,23 @@ enum Command {
         /// Do not ask before taking over from someone who is signed in on the host
         #[arg(long)]
         take_over: bool,
+        /// Return once the app is shown. It stays open without this terminal
+        #[arg(short, long)]
+        background: bool,
     },
     /// List the running sessions on a host
     Sessions { host: String },
     /// Show a running session again
-    Connect { host: String, session: SessionId },
+    Connect {
+        host: String,
+        session: SessionId,
+        /// Return once the app is shown. It stays open without this terminal
+        #[arg(short, long)]
+        background: bool,
+    },
+    /// What --background starts
+    #[command(hide = true)]
+    ShowDetached { host: String, session: SessionId },
     /// End a session and its app. Unsaved work is lost
     Close {
         host: String,
@@ -76,15 +90,26 @@ enum Command {
     InstallFreerdp,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(run());
+    // On Windows, reading the output of another program can block a thread for as
+    // long as that runs. Dropping the runtime would wait for it.
+    runtime.shutdown_background();
+    result
+}
+
+async fn run() -> Result<()> {
     let arguments = Arguments::parse();
     let log = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
     tracing_subscriber::fmt()
         .with_env_filter(log)
         .with_writer(std::io::stderr)
+        // It would panic in the background, where nobody reads the log.
+        .log_internal_errors(false)
         .init();
-    let hosts = Hosts::open(&state_directory(arguments.state)?)?;
+    let state = state_directory(arguments.state)?;
+    let hosts = Hosts::open(&state)?;
     match arguments.command {
         Command::Pair { address, name } => pair(&hosts, &address, name).await,
         Command::Hosts => list_hosts(&hosts),
@@ -95,9 +120,23 @@ async fn main() -> Result<()> {
             host,
             app,
             take_over,
-        } => launch(&hosts, &host, app, take_over).await,
+            background,
+        } => {
+            let place = background.then_some(state.as_path());
+            launch(&hosts, &host, app, take_over, place).await
+        }
         Command::Sessions { host } => sessions(&hosts, &host).await,
-        Command::Connect { host, session } => connect(&hosts, &host, &session).await,
+        Command::Connect {
+            host,
+            session,
+            background,
+        } => {
+            let place = background.then_some(state.as_path());
+            connect(&hosts, &host, &session, place).await
+        }
+        Command::ShowDetached { host, session } => {
+            background::show_detached(&hosts, &host, &session).await
+        }
         Command::Close { host, session, yes } => close(&hosts, &host, session, yes).await,
         #[cfg(windows)]
         Command::InstallFreerdp => install_freerdp().await,
@@ -216,7 +255,13 @@ async fn apps(hosts: &Hosts, host: &str) -> Result<()> {
     Ok(())
 }
 
-async fn launch(hosts: &Hosts, host: &str, app: AppId, take_over: bool) -> Result<()> {
+async fn launch(
+    hosts: &Hosts,
+    host: &str,
+    app: AppId,
+    take_over: bool,
+    background: Option<&Path>,
+) -> Result<()> {
     let client = open(hosts, host).await?;
     let session = match client.launch(app.clone(), take_over).await {
         Err(ClientError::Refused(Refusal::HostInUse { user })) => {
@@ -230,7 +275,7 @@ async fn launch(hosts: &Hosts, host: &str, app: AppId, take_over: bool) -> Resul
         }
         result => result?,
     };
-    view(hosts, client, host, &session).await
+    view(hosts, client, host, &session, background).await
 }
 
 async fn sessions(hosts: &Hosts, host: &str) -> Result<()> {
@@ -246,22 +291,51 @@ async fn sessions(hosts: &Hosts, host: &str) -> Result<()> {
     Ok(())
 }
 
-async fn connect(hosts: &Hosts, host: &str, id: &SessionId) -> Result<()> {
+async fn connect(
+    hosts: &Hosts,
+    host: &str,
+    id: &SessionId,
+    background: Option<&Path>,
+) -> Result<()> {
     let client = open(hosts, host).await?;
-    let sessions = client.sessions().await?;
-    let session = sessions.into_iter().find(|session| session.id == *id);
-    let session = session.with_context(|| format!("{host} has no session \"{id}\""))?;
-    view(hosts, client, host, &session).await
+    let session = find_session(&client, host, id).await?;
+    view(hosts, client, host, &session, background).await
 }
 
-async fn view(hosts: &Hosts, client: Client, host: &str, session: &Session) -> Result<()> {
+async fn find_session(client: &Client, host: &str, id: &SessionId) -> Result<Session> {
+    let sessions = client.sessions().await?;
+    let session = sessions.into_iter().find(|session| session.id == *id);
+    session.with_context(|| format!("{host} has no session \"{id}\""))
+}
+
+fn login_refused(host: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{host} refused the user name or the password. Change them with: roamer login {host}"
+    )
+}
+
+/// Shows a session until the user leaves it. With `background`, which is where
+/// the client keeps its state, another process does that.
+async fn view(
+    hosts: &Hosts,
+    client: Client,
+    host: &str,
+    session: &Session,
+    background: Option<&Path>,
+) -> Result<()> {
     println!("{} runs in session {}", session.app.name, session.id);
     let fingerprint = find(hosts, host)?.fingerprint;
     let viewers = viewers(fingerprint);
     let viewers: Vec<&dyn Viewer> = viewers.iter().map(Box::as_ref).collect();
     let shown = loop {
+        let showing = async {
+            match background {
+                Some(_) => ready(session, &viewers).await,
+                None => show(&client, session, &viewers, || ()).await,
+            }
+        };
         let shown = tokio::select! {
-            shown = show(&client, session, &viewers) => shown,
+            shown = showing => shown,
             // Ctrl+C only disconnects.
             result = tokio::signal::ctrl_c() => { result?; Ok(()) }
         };
@@ -283,14 +357,14 @@ async fn view(hosts: &Hosts, client: Client, host: &str, session: &Session) -> R
                 install_freerdp().await?;
             }
             // Not asked again here. Windows locks an account after a few wrong ones.
-            Err(ViewError::LoginRefused) => {
-                bail!(
-                    "{host} refused the user name or the password. Change them with: roamer login {host}"
-                )
-            }
+            Err(ViewError::LoginRefused) => return Err(login_refused(host)),
             shown => break shown,
         }
     };
+    if let (Some(state), Ok(())) = (background, &shown) {
+        client.disconnect().await;
+        return background::start(state, host, session).await;
+    }
     // The app may have ended, or this may only be a disconnect.
     let (app, id) = (&session.app.name, &session.id);
     let Ok(running) = client.sessions().await else {
@@ -304,10 +378,15 @@ async fn view(hosts: &Hosts, client: Client, host: &str, session: &Session) -> R
         println!("{app} has ended.");
         return Ok(());
     }
+    say_disconnected(host, session);
+    Ok(shown?)
+}
+
+fn say_disconnected(host: &str, session: &Session) {
+    let (app, id) = (&session.app.name, &session.id);
     println!("Disconnected. {app} keeps running on {host}.");
     println!("  Show it again:  roamer connect {host} {id}");
     println!("  End it:         roamer close {host} {id}");
-    Ok(shown?)
 }
 
 async fn close(hosts: &Hosts, host: &str, session: SessionId, yes: bool) -> Result<()> {

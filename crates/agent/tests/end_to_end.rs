@@ -449,12 +449,17 @@ async fn a_dropped_connection_keeps_the_session() {
     assert_eq!(line, "connection 2\n");
 }
 
-struct EchoViewer;
+/// Sends this many bytes and wants them back.
+struct EchoViewer(usize);
 
 #[async_trait]
 impl Viewer for EchoViewer {
     fn backend(&self) -> &'static str {
         "fake"
+    }
+
+    async fn ready(&self, _: &Session) -> Result<(), ViewError> {
+        Ok(())
     }
 
     async fn view(&self, session: &Session, local: SocketAddr) -> Result<(), ViewError> {
@@ -464,6 +469,11 @@ impl Viewer for EchoViewer {
         let mut line = String::new();
         stream.read_line(&mut line).await.unwrap();
         assert!(line.starts_with("connection "));
+        let sent: Vec<_> = (0..self.0).map(|number| number as u8).collect();
+        stream.write_all(&sent).await.unwrap();
+        let mut back = vec![0; self.0];
+        stream.read_exact(&mut back).await.unwrap();
+        assert!(back == sent);
         Ok(())
     }
 }
@@ -476,14 +486,21 @@ async fn a_viewer_reaches_the_session_through_a_local_port() {
         .launch("editor".parse().unwrap(), false)
         .await
         .unwrap();
-    show(&client, &session, &[&EchoViewer]).await.unwrap();
+    for (bytes, expected) in [(5_000, false), (50_000, true)] {
+        let mut shown = false;
+        let viewer = EchoViewer(bytes);
+        show(&client, &session, &[&viewer], || shown = true)
+            .await
+            .unwrap();
+        assert_eq!(shown, expected, "after {bytes} bytes");
+    }
     assert_eq!(
         client.sessions().await.unwrap().len(),
         1,
         "leaving only disconnects"
     );
 
-    let unsupported = show(&client, &session, &[]).await;
+    let unsupported = show(&client, &session, &[], || ()).await;
     assert!(matches!(unsupported, Err(ViewError::UnsupportedBackend(name)) if name == "fake"));
 }
 

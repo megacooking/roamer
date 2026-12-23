@@ -67,6 +67,7 @@ roamer pair ADDRESS --name HOST
 roamer hosts                   # the hosts you have paired
 roamer apps HOST               # what you can start
 roamer launch HOST APP         # start it and show it
+roamer launch -b HOST APP      # the same, and give the terminal back
 roamer sessions HOST           # what is running
 roamer connect HOST SESSION    # show it again
 roamer close HOST SESSION      # end it. Asks first, because unsaved work is lost
@@ -74,6 +75,11 @@ roamer close HOST SESSION      # end it. Asks first, because unsaved work is los
 
 `roamer apps` and `roamer sessions` show what to enter for `APP` and `SESSION`.
 The list has only the apps that the host's owner has published.
+
+**`-b` shows the app in the background**, for `launch` and `connect`. `roamer`
+returns once the app is shown, so one terminal is enough for many apps. They stay
+open when you close it. To only disconnect such an app, get it back with
+`roamer connect HOST SESSION` and press Ctrl+C.
 
 **Ctrl+C only disconnects.** The app keeps running, and so it does if you lose
 the network. Closing the app's window ends the app, as usual.

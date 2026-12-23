@@ -212,5 +212,6 @@ MSYS2 kept old packages for more than a year when this was written. Run
 FreeRDP does Windows logins itself, as on Linux, instead of leaving them to
 Windows. That way both clients behave the same, and Wine can test it.
 
-`local/windows.rs` holds the only unsafe code of the client. It asks Windows which
-user a connection to the local port belongs to.
+`local/windows.rs` and `background/windows.rs` hold the only unsafe code of the
+client. The first asks Windows which user a connection to the local port belongs
+to. The second separates an app in the background from its terminal.

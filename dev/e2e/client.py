@@ -3,7 +3,7 @@
 Everything goes through `roamer`, as it would for a user. With WINDOWS set, that
 is roamer.exe in Wine.
 """
-import faulthandler, fcntl, os, pty, re, signal, struct, subprocess, sys, termios, time
+import faulthandler, fcntl, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 
 os.environ["DISPLAY"] = ":0"
 # Says where it hangs before run.sh ends it.
@@ -14,8 +14,11 @@ quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 
 
 def run(*arguments, stdin="", ok=True):
-    done = subprocess.run([*CLI, *arguments], input=stdin, capture_output=True, text=True, timeout=30)
-    text = done.stdout + done.stderr
+    # Not a pipe. Wine would keep it open for as long as an app is in the background.
+    with tempfile.TemporaryFile("w+") as output:
+        done = subprocess.run([*CLI, *arguments], input=stdin, stdout=output, stderr=output, text=True, timeout=30)
+        output.seek(0)
+        text = output.read()
     print(f"$ roamer {' '.join(arguments)}\n{text}", end="", flush=True)
     assert (done.returncode == 0) == ok, f"exit status {done.returncode}"
     return text
@@ -48,7 +51,12 @@ class ShownInConsole(Shown):
     def start(self, command):
         self.console, inside = pty.openpty()
         fcntl.ioctl(inside, termios.TIOCSWINSZ, struct.pack("4H", 50, 250, 0, 0))
-        take = lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        def take():
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            # The shell of run.sh lets its parts ignore Ctrl+C.
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+
         self.process = subprocess.Popen(
             command, stdin=inside, stdout=inside, stderr=inside, start_new_session=True, preexec_fn=take)
         os.close(inside)
@@ -56,6 +64,9 @@ class ShownInConsole(Shown):
         self.text = ""
 
     def read(self):
+        if not select.select([self.console], [], [], 30)[0]:
+            files = subprocess.run("ls -l /proc/[0-9]*/fd; ps -ef", shell=True, capture_output=True, text=True).stdout
+            raise AssertionError(f"nothing from {os.ptsname(self.console)}. {self.text}\n{files}")
         try:
             new = os.read(self.console, 4096)
         except OSError:  # Nobody is left on the other side.
@@ -357,8 +368,67 @@ def play():
     ask("nothing-left")
 
 
+def background():
+    """Several apps from one terminal, which is then closed."""
+    run("pair", "127.0.0.1", "--name", "box", stdin=code)
+    apps = ["org.xfce.mousepad", "debian-xterm", "org.gnome.TextEditor"]
+    roamer = r"Z:\bin-win\roamer.exe" if WINDOWS else CLI[0]
+    lines = [f"{roamer} launch -b box {app}" for app in apps]
+    # In the end it waits, as a shell would.
+    typed = ["wine", "cmd", "/c", " & ".join([*lines, "pause"])] if WINDOWS else ["sh", "-c", "; ".join([*lines, "cat"])]
+    started = time.time()
+    terminal = ShownInConsole.__new__(ShownInConsole)
+    terminal.start(typed)
+    while terminal.text.count("in the background") < 3:
+        assert terminal.read(), terminal.text
+    print(f"three apps after {time.time() - started:.1f} s", flush=True)
+    ids = re.findall(r"runs in session (\w+)", terminal.text)
+    assert len(ids) == 3, terminal.text
+    screen.wait_for(lambda w: len(w) == 3, "three windows")
+    os.write(terminal.console, b"\x03")
+    terminal.process.wait(timeout=10)
+    os.close(terminal.console)
+    time.sleep(2)
+    screen.wait_for(lambda w: len(w) == 3, "three windows without the terminal")
+    screen.shot("6-background")
+    passed("three apps start from one terminal, and stay when it is closed")
+
+    def behind(what):
+        return subprocess.run(["pgrep", "-af", what], capture_output=True, text=True).stdout
+
+    front = Shown("connect", "box", ids[0])
+    end = time.time() + 10
+    while behind(f"show-detached.*{ids[0]}"):
+        assert time.time() < end, "the first app is still in the background"
+        time.sleep(0.1)
+    screen.wait_for(lambda w: len(w) == 3, "the first app, now shown by a terminal")
+    front.end(signal.SIGINT)
+    screen.wait_for(lambda w: len(w) == 2 and not titled("Mousepad")(w), "the other two")
+    assert "in the background" in run("connect", "--background", "box", ids[0])
+    screen.wait_for(titled("Mousepad"), "the first app again")
+    passed("an app can come back to a terminal, and go to the background again")
+
+    if WINDOWS:
+        with open("/tmp/read.bat", "w") as script:
+            script.write(f"@for /f \"delims=\" %%a in ('{roamer} connect -b box {ids[1]}') do @echo read %%a\n")
+        subprocess.run(["wine", "cmd", "/c", r"Z:\tmp\read.bat"], stdin=subprocess.DEVNULL, timeout=20, **quiet)
+        assert behind(f"show-detached.*{ids[1]}")
+        passed("a script that reads the output does not wait for the app")
+    else:
+        display = os.environ.pop("DISPLAY")
+        assert "could not show" in run("connect", "-b", "box", ids[1], ok=False)
+        os.environ["DISPLAY"] = display
+        passed("what goes wrong at the start is said in the terminal")
+    for id in ids:
+        run("close", "box", id, "--yes")
+    screen.wait_for(lambda w: len(w) == 0, "nothing is shown")
+    time.sleep(1)
+    assert not behind("show-detached|args-from"), behind("show-detached|args-from")
+    passed("nothing stays in the background when the apps end")
+
+
 try:
-    {"use": use, "cut": cut, "share": share, "sound": sound, "play": play}[sys.argv[1]]()
+    {"background": background, "use": use, "cut": cut, "share": share, "sound": sound, "play": play}[sys.argv[1]]()
 except BaseException:
     screen.shot("failed")
     ask("logs")

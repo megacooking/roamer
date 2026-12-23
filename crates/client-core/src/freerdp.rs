@@ -76,19 +76,16 @@ impl FreeRdp {
             login: SavedLogin::of(host),
         }
     }
-}
 
-#[async_trait]
-impl Viewer for FreeRdp {
-    fn backend(&self) -> &'static str {
-        rdp::BACKEND
-    }
-
-    async fn view(&self, session: &Session, local: SocketAddr) -> Result<(), ViewError> {
+    /// Returns all that is needed to show the session.
+    async fn prepare(
+        &self,
+        session: &Session,
+    ) -> Result<(Command, rdp::Details, Option<Login>), ViewError> {
         let details = serde_json::from_value(session.connection.details.clone());
         let details: rdp::Details =
             details.map_err(|error| ViewError::BadDetails(error.to_string()))?;
-        let mut command = program()?;
+        let command = program()?;
         let login = match &details.account {
             None => None,
             Some(account) => {
@@ -98,6 +95,22 @@ impl Viewer for FreeRdp {
                 Some(self.login.load().await?.ok_or_else(needed)?)
             }
         };
+        Ok((command, details, login))
+    }
+}
+
+#[async_trait]
+impl Viewer for FreeRdp {
+    fn backend(&self) -> &'static str {
+        rdp::BACKEND
+    }
+
+    async fn ready(&self, session: &Session) -> Result<(), ViewError> {
+        self.prepare(session).await.map(drop)
+    }
+
+    async fn view(&self, session: &Session, local: SocketAddr) -> Result<(), ViewError> {
+        let (mut command, details, login) = self.prepare(session).await?;
         command
             .arg("/args-from:stdin")
             .stdin(Stdio::piped())

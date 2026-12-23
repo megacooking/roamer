@@ -57,6 +57,7 @@ commands are the same.
 - **The screen may flicker for a moment when an app opens.** FreeRDP measures each
   monitor with an empty window first.
 - **Ctrl+C in the terminal only disconnects**, and so does closing the terminal.
+  With `roamer launch -b`, the app is not tied to the terminal.
   The app keeps running on the host.
 - **Passwords** for Windows hosts are in the Credential Manager, under Windows
   Credentials.
@@ -82,7 +83,9 @@ Do these in order with a Linux host, and note everything that differs.
    and `roamer sessions HOST` still shows the session.
 9. Start a game that takes the pointer. **You can turn without end.** Leave it
    with Alt+Tab and come back.
-10. With a Windows host, run `roamer launch`, enter the password, and launch again.
+10. Run `roamer launch -b HOST APP` with two apps, and close the terminal. **Both
+    apps stay, and no console window appears.**
+11. With a Windows host, run `roamer launch`, enter the password, and launch again.
     **It does not ask a second time.**
 
 If something fails, start the command like this and look at what it prints:
