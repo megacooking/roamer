@@ -44,7 +44,7 @@ pub struct Gpu {
 pub struct Canvas {
     texture: GlesTexture,
     size: Size<i32, Logical>,
-    /// The lowest opacity in each tile.
+    /// Which tiles are opaque, one pixel for each.
     opacity: GlesTexture,
 }
 
@@ -85,15 +85,15 @@ uniform vec2 used;
 void main() {
     vec2 corner = floor(gl_FragCoord.xy) * float(TILE);
     float lowest = 1.0;
-    for (int y = 0; y < TILE; y++) {
-        for (int x = 0; x < TILE; x++) {
-            vec2 at = corner + vec2(float(x), float(y)) + 0.5;
-            if (at.x < used.x && at.y < used.y) {
-                lowest = min(lowest, texture2D(tex, at / whole).a);
-            }
+    // Each of these is the average of four pixels.
+    for (int y = 1; y < TILE; y += 2) {
+        for (int x = 1; x < TILE; x += 2) {
+            vec2 at = min(corner + vec2(float(x), float(y)), used - 0.5);
+            lowest = min(lowest, texture2D(tex, at / whole).a);
         }
     }
-    gl_FragColor = vec4(lowest);
+    // One of them with one step less than all makes a quarter of that step.
+    gl_FragColor = vec4(step(1.0 - 0.125 / 255.0, lowest));
 }";
 
 impl Gpu {

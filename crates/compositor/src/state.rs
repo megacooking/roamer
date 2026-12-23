@@ -76,7 +76,7 @@ use crate::{
     cursor::Cursor,
     focus::Focus,
     keys,
-    present::ToPresenter,
+    present::{Done, ToPresenter},
     rdp::{self, FromClient, Link},
     shown::{self, Mode},
     title::Part,
@@ -87,6 +87,9 @@ use crate::{
 const MARKER_WINDOW: u32 = u32::MAX - 1;
 /// How often apps draw while nobody looks.
 const UNSEEN_INTERVAL: Duration = Duration::from_millis(200);
+/// Mesa asks over and over while it waits for a buffer, as fast as it gets
+/// answers. So they do not go out more often than this.
+const FLUSH_INTERVAL: Duration = Duration::from_micros(250);
 /// How far a new window is from the one before.
 const CASCADE: i32 = 32;
 /// How far the pointer goes before a maximized window comes off.
@@ -139,6 +142,8 @@ pub struct State {
     pub xwayland_shell: XWaylandShellState,
     presenter: mpsc::Sender<ToPresenter>,
     wake: Option<(Instant, RegistrationToken)>,
+    /// When apps last got what there was for them.
+    flushed: Instant,
 }
 
 /// The user drags a window. We move it, because the client would not say exactly
@@ -313,6 +318,7 @@ impl State {
             syncobj: None,
             presenter,
             wake: None,
+            flushed: Instant::now(),
         };
         let first = rdp::FIRST_DESKTOP;
         state.set_desktop((first.width.into(), first.height.into()).into());
@@ -883,6 +889,7 @@ impl State {
                 Some(at) if at > now => later(at),
                 Some(_) => {
                     window.pace.asked(now);
+                    window.replaced.clear();
                     if let Some(surface) = window.surface() {
                         let (output, always) = (&self.output, Some(Duration::ZERO));
                         send_frames_surface_tree(&surface, output, time, always, |_, _| None);
@@ -891,10 +898,16 @@ impl State {
                 None => {}
             }
         }
-        self.wake_at(next);
-        if let Err(error) = self.display.flush_clients() {
-            debug!(%error, "could not write to an app");
+        let flush = self.flushed + FLUSH_INTERVAL;
+        if flush > now {
+            next = Some(next.map_or(flush, |next| next.min(flush)));
+        } else {
+            self.flushed = now;
+            if let Err(error) = self.display.flush_clients() {
+                debug!(%error, "could not write to an app");
+            }
         }
+        self.wake_at(next);
     }
 
     fn wake_at(&mut self, next: Option<Instant>) {
@@ -916,9 +929,10 @@ impl State {
         }
     }
 
-    pub fn presented(&mut self, id: u32) {
-        if let Some(window) = self.window_mut(id) {
+    pub fn presented(&mut self, done: &Done) {
+        if let Some(window) = self.window_mut(done.window) {
             window.busy = false;
+            window.pace.held(done.held);
         }
     }
 
@@ -1056,7 +1070,16 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        let buffer = || with_renderer_surface_state(surface, |state| state.buffer().cloned());
+        let old = buffer().flatten();
         on_commit_buffer_handler::<Self>(surface);
+        if let Some(old) = old.filter(|old| get_dmabuf(old).is_ok())
+            && buffer().flatten().is_none_or(|new| *new != *old)
+            && let Some(id) = self.window_of(surface)
+            && let Some(window) = self.window_mut(id)
+        {
+            window.replaced.push(old);
+        }
         self.cursor.committed(surface, self.link.as_ref());
         if !is_sync_subsurface(surface) {
             self.committed(surface);

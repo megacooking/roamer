@@ -5,6 +5,7 @@
 //! not check who connects: the socket it inherits is in a private directory.
 
 mod cursor;
+mod flow;
 mod focus;
 mod gpu;
 mod input;
@@ -108,8 +109,8 @@ fn main() -> anyhow::Result<()> {
     let insert_failed = |error: &dyn std::fmt::Display| anyhow::anyhow!("event loop: {error}");
     handle
         .insert_source(done, |event, (), state| {
-            if let Event::Msg(Done(window)) = event {
-                state.presented(window);
+            if let Event::Msg(done) = event {
+                state.presented(&done);
             }
         })
         .map_err(|error| insert_failed(&error))?;
@@ -155,8 +156,8 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .map_err(|error| insert_failed(&error))?;
-    let shown = Arc::new(move || {
-        let _ = presenter.send(ToPresenter::Shown);
+    let shown = Arc::new(move |shown| {
+        let _ = presenter.send(ToPresenter::Shown(shown));
     });
     rdp::start(
         listener,

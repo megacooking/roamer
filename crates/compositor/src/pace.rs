@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 /// For what is not measured, such as the way to the app and back.
 const RESERVE: Duration = Duration::from_micros(1500);
+/// Following every small delay would only make the rate uneven.
+const TOLERANCE: Duration = Duration::from_millis(2);
 
 pub struct Pace {
     /// Not before this time comes the next frame.
@@ -53,6 +55,15 @@ impl Pace {
         // is much longer, the app just had nothing to draw.
         if took <= 2 * self.interval {
             self.drawing = took.max(self.drawing * 15 / 16);
+        }
+    }
+
+    /// The client was not ready for the last frame, so the next ones should come
+    /// later instead of waiting too.
+    pub fn held(&mut self, time: Duration) {
+        if time > TOLERANCE {
+            self.due += time;
+            self.ask_at = self.ask_at.map(|at| at + time);
         }
     }
 

@@ -9,7 +9,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Context;
@@ -157,7 +157,7 @@ fn rail_channel() -> ChannelName {
 struct Arrival {
     to_main: Sender<FromClient>,
     /// Called for every frame that the client has shown.
-    shown: Arc<dyn Fn() + Send + Sync>,
+    shown: Arc<dyn Fn(Shown) + Send + Sync>,
     events: Option<mpsc::UnboundedSender<ServerEvent>>,
     runtime: tokio::runtime::Handle,
     parts: Mutex<Parts>,
@@ -201,13 +201,21 @@ impl Arrival {
     }
 }
 
+/// The client has shown a frame.
+pub struct Shown {
+    pub frame: u32,
+    pub at: Instant,
+    /// It does not tell this about the next ones.
+    pub is_last: bool,
+}
+
 /// Starts to serve clients that connect to `listener`.
 pub fn start(
     listener: UnixListener,
     certificate: &Path,
     key: &Path,
     to_main: Sender<FromClient>,
-    shown: Arc<dyn Fn() + Send + Sync>,
+    shown: Arc<dyn Fn(Shown) + Send + Sync>,
 ) -> anyhow::Result<()> {
     let certificate = CertificateDer::from_pem_reader(BufReader::new(
         File::open(certificate).context("open the certificate")?,
@@ -241,7 +249,7 @@ async fn serve(
     listener: UnixListener,
     tls: rustls::ServerConfig,
     to_main: Sender<FromClient>,
-    shown: Arc<dyn Fn() + Send + Sync>,
+    shown: Arc<dyn Fn(Shown) + Send + Sync>,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::UnixListener::from_std(listener)?;
     let mut waiting = None;
@@ -283,7 +291,7 @@ fn report(result: &ServerResult<()>) {
 fn server(
     tls: &rustls::ServerConfig,
     to_main: &Sender<FromClient>,
-    shown: &Arc<dyn Fn() + Send + Sync>,
+    shown: &Arc<dyn Fn(Shown) + Send + Sync>,
 ) -> anyhow::Result<RdpServer> {
     let shared = Shared::default();
     let part = || Part {
@@ -424,8 +432,13 @@ impl GraphicsPipelineHandler for Graphics {
         self.0.add(|parts| parts.graphics_ready = true);
     }
 
-    fn on_frame_ack(&mut self, _: u32, _: u32, _: u32) {
-        (self.0.shown)();
+    fn on_frame_ack(&mut self, frame: u32, queue_depth: u32, _: u32) {
+        (self.0.shown)(Shown {
+            frame,
+            at: Instant::now(),
+            // SUSPEND_FRAME_ACKNOWLEDGEMENT
+            is_last: queue_depth == u32::MAX,
+        });
     }
 }
 

@@ -11,7 +11,7 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError},
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use ironrdp_egfx::{
@@ -32,11 +32,12 @@ use smithay::{
 use tracing::{debug, warn};
 
 use crate::{
+    flow::{Flow, Work},
     gpu::{self, Gpu},
     lossy::{self, Lossy},
     pixels::{Canvas, Image, Layer, Pixels},
     planar,
-    rdp::Link,
+    rdp::{Link, Shown},
     state::State,
     title::{self, Painter, TitleBar},
     video::{self, Backend, Encoder},
@@ -46,6 +47,8 @@ const MAX_THREADS: usize = 8;
 /// How many rough tiles are sent again at once. The client needs a few
 /// milliseconds for them, so a new frame never has to wait for long.
 const EXACT_TILES: usize = 64;
+/// Only for a client that is very far away or does not answer.
+const MAX_IN_FLIGHT: u32 = 32;
 
 pub enum ToPresenter {
     /// Whom to send to from now on.
@@ -54,8 +57,7 @@ pub enum ToPresenter {
     Remove(u32),
     /// An app wants to use this buffer.
     Import(Dmabuf, ImportNotifier),
-    /// The client has shown a frame, so there may be room for another one.
-    Shown,
+    Shown(Shown),
 }
 
 /// The new contents of a window. Its answer is [`Done`].
@@ -71,7 +73,11 @@ pub struct Frame {
 }
 
 /// The frame of this window is on its way and its buffers are free.
-pub struct Done(pub u32);
+pub struct Done {
+    pub window: u32,
+    /// How long the frame waited for the client.
+    pub held: Duration,
+}
 
 /// `gpu` draws the windows of apps that use it too, and encodes video, if it can.
 /// The formats are those of the buffers that apps can share with it.
@@ -116,6 +122,7 @@ type Areas = Vec<Rectangle<i32, Logical>>;
 struct Presenter {
     to_main: Sender<Done>,
     link: Option<Link>,
+    flow: Flow,
     windows: HashMap<u32, Window>,
     painter: Painter,
     /// Nothing if this machine cannot encode video.
@@ -132,8 +139,8 @@ struct Window {
     /// The client's surface, which has the size of the canvas.
     surface: Option<u16>,
     title_bar: Option<(TitleBar, Arc<Image>)>,
-    /// Waits until the client has shown earlier frames.
-    waiting: Option<Frame>,
+    /// Waits until the client is ready, since that time.
+    waiting: Option<(Frame, Instant)>,
     encoder: Option<Encoder>,
     lossy: Lossy,
 }
@@ -143,6 +150,7 @@ impl Presenter {
         Self {
             to_main,
             link: None,
+            flow: Flow::default(),
             windows: HashMap::new(),
             painter: Painter::default(),
             backend,
@@ -153,7 +161,7 @@ impl Presenter {
 
     fn run(mut self, receiver: &Receiver<ToPresenter>) {
         loop {
-            let message = match self.refine() {
+            let message = match self.work() {
                 None => receiver.recv().map_err(RecvTimeoutError::from),
                 Some(at) => receiver.recv_timeout(at.saturating_duration_since(Instant::now())),
             };
@@ -165,17 +173,21 @@ impl Presenter {
             match message {
                 ToPresenter::Client(link) => {
                     self.link = link;
+                    self.flow = Flow::default();
+                    if let Some(link) = &self.link {
+                        link.graphics(|server| server.set_max_frames_in_flight(MAX_IN_FLIGHT));
+                    }
                     let waiting: Vec<_> = self.windows.drain().collect();
                     for (id, window) in waiting {
                         if window.waiting.is_some() {
-                            self.done(id);
+                            self.done(id, Duration::ZERO);
                         }
                     }
                 }
                 ToPresenter::Frame(frame) => {
                     let id = frame.window;
-                    self.windows.entry(id).or_default().waiting = Some(frame);
-                    self.present(id);
+                    let window = self.windows.entry(id).or_default();
+                    window.waiting = Some((frame, Instant::now()));
                 }
                 ToPresenter::Import(buffer, notifier) => {
                     let gpu = self.gpu.as_mut();
@@ -192,66 +204,79 @@ impl Presenter {
                         link.graphics(|server| server.delete_surface(surface));
                     }
                 }
-                ToPresenter::Shown => {
-                    let waiting =
-                        |(id, window): (&u32, &Window)| window.waiting.is_some().then_some(*id);
-                    let ids: Vec<_> = self.windows.iter().filter_map(waiting).collect();
-                    for id in ids {
-                        self.present(id);
-                    }
+                ToPresenter::Shown(shown) if shown.is_last => self.flow.no_answers(),
+                ToPresenter::Shown(shown) => self.flow.shown(shown.frame, shown.at),
+            }
+        }
+    }
+
+    /// Sends what there is to send. Returns when to go on.
+    fn work(&mut self) -> Option<Instant> {
+        loop {
+            let now = Instant::now();
+            let waiting = self.windows.iter().filter_map(|(id, window)| {
+                let (_, since) = window.waiting.as_ref()?;
+                Some((*since, *id))
+            });
+            let waiting = waiting.min().map(|(_, id)| id);
+            let start = match waiting {
+                Some(_) => now,
+                None => {
+                    let rough = self.windows.values().filter_map(|it| it.lossy.next());
+                    rough.min()?
                 }
+            };
+            if let Some(link) = &self.link {
+                if link.graphics(|server| server.should_backpressure()) {
+                    // `Shown` comes when there is room.
+                    return None;
+                }
+                let start = self.flow.next().map_or(start, |ready| ready.max(start));
+                if start > now {
+                    return Some(start);
+                }
+            }
+            match waiting {
+                Some(id) => self.present(id),
+                None => self.refine(),
             }
         }
     }
 
     /// Sends some of what the client has only roughly and has not changed for a
-    /// while. Returns when there is more to do.
-    fn refine(&mut self) -> Option<Instant> {
-        let link = self.link.as_ref()?;
-        let next = self
-            .windows
-            .values()
-            .filter_map(|it| it.lossy.next())
-            .min()?;
+    /// while.
+    fn refine(&mut self) {
         let now = Instant::now();
-        if next > now {
-            return Some(next);
-        }
-        if link.graphics(|server| server.should_backpressure()) {
-            // `Shown` comes when there is room.
-            return None;
-        }
         let time = timestamp(self.started);
         for window in self.windows.values_mut() {
-            let Some(surface) = window.surface else {
-                continue;
-            };
             let calm = window.lossy.take_calm(now, EXACT_TILES);
-            if !calm.is_empty() {
-                window.send_exactly(link, self.gpu.as_mut(), surface, &calm, time);
+            if let (Some(link), Some(surface), false) =
+                (&self.link, window.surface, calm.is_empty())
+            {
+                let sent = window.send_exactly(link, self.gpu.as_mut(), surface, &calm, time);
+                if let Some((frame, work)) = sent {
+                    self.flow.sent(frame, work, now, Instant::now());
+                }
                 break;
             }
         }
-        self.windows.values().filter_map(|it| it.lossy.next()).min()
     }
 
-    fn done(&self, id: u32) {
-        let _ = self.to_main.send(Done(id));
+    fn done(&self, window: u32, held: Duration) {
+        let _ = self.to_main.send(Done { window, held });
     }
 
     fn present(&mut self, id: u32) {
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
-        let Some(link) = &self.link else {
-            window.waiting = None;
-            return self.done(id);
+        let Some((mut frame, since)) = window.waiting.take() else {
+            return;
         };
-        if link.graphics(|server| server.should_backpressure()) {
-            return;
-        }
-        let Some(mut frame) = window.waiting.take() else {
-            return;
+        let now = Instant::now();
+        let held = now - since;
+        let Some(link) = &self.link else {
+            return self.done(id, Duration::ZERO);
         };
         let whole = Rectangle::from_size(frame.size);
         if window.surface.is_none() || window.canvas.size() != frame.size {
@@ -259,7 +284,7 @@ impl Presenter {
                 (u16::try_from(frame.size.w), u16::try_from(frame.size.h))
             else {
                 warn!(size = ?frame.size, "a window is too large to show");
-                return self.done(id);
+                return self.done(id, held);
             };
             let old = window.surface.take();
             window.surface = link.graphics(|server| {
@@ -279,7 +304,7 @@ impl Presenter {
         }
         let Some(surface) = window.surface else {
             debug!(id, "the client takes no graphics now");
-            return self.done(id);
+            return self.done(id, held);
         };
         let mut damage: Vec<_> = frame
             .damage
@@ -290,6 +315,11 @@ impl Presenter {
             let layer = window.title_layer(title_bar, &mut self.painter);
             frame.layers.push(layer);
         }
+        let opaque: Vec<_> = frame
+            .layers
+            .iter()
+            .flat_map(|it| it.opaque.clone())
+            .collect();
         let mut in_use = None;
         if frame.layers.iter().any(Layer::is_on_gpu)
             && let Some(gpu) = &mut self.gpu
@@ -298,7 +328,7 @@ impl Presenter {
                 Ok(done) => in_use = Some((done, frame.layers)),
                 Err(error) => {
                     warn!(%error, "could not show a window");
-                    return self.done(id);
+                    return self.done(id, held);
                 }
             }
         } else {
@@ -312,21 +342,22 @@ impl Presenter {
             drop(frame.layers);
         }
         let time = timestamp(self.started);
-        let now = Instant::now();
         let mut exact = damage;
         if let Some(backend) = &self.backend
             && window.lossy.is_video(&exact, now)
             && video::fits(frame.size)
             && link.graphics(|server| server.supports_avc420())
         {
-            match window.encode(backend, self.gpu.as_mut(), &exact) {
+            match window.encode(backend, self.gpu.as_mut(), &exact, &opaque) {
                 Ok(video) => {
                     let regions: Vec<_> = video.areas.iter().map(|area| region(*area)).collect();
                     let sent = link.graphics(|server| {
                         server.try_send_avc420_frame(surface, &video.encoded, &regions, time)
                     });
                     match sent {
-                        Ok(_) => {
+                        Ok(sent) => {
+                            let work = Work::Video(frame.size.w * frame.size.h);
+                            self.flow.sent(sent, work, now, Instant::now());
                             for area in video.areas {
                                 window.lossy.sent_roughly(area, now);
                             }
@@ -346,7 +377,11 @@ impl Presenter {
                 }
             }
         }
-        window.send_exactly(link, self.gpu.as_mut(), surface, &exact, time);
+        let started = Instant::now();
+        let sent = window.send_exactly(link, self.gpu.as_mut(), surface, &exact, time);
+        if let Some((frame, work)) = sent {
+            self.flow.sent(frame, work, started, Instant::now());
+        }
         if let Some((done, layers)) = in_use {
             // It has only read them for a moment, most likely long ago.
             let _ = done.wait();
@@ -355,7 +390,7 @@ impl Presenter {
                 gpu.tidy();
             }
         }
-        self.done(id);
+        self.done(id, held);
     }
 }
 
@@ -384,11 +419,18 @@ impl Window {
         backend: &Backend,
         gpu: Option<&mut Gpu>,
         damage: &Areas,
+        opaque: &Areas,
     ) -> anyhow::Result<Video> {
         let size = self.canvas.size();
         let tiles: Vec<_> = damage.iter().flat_map(|area| lossy::tiles(*area)).collect();
         let mut on_gpu = gpu.zip(self.on_gpu.as_mut());
-        let opaque: Vec<_> = if let Some((gpu, contents)) = &mut on_gpu {
+        let known: Vec<_> = tiles
+            .iter()
+            .map(|tile| opaque.iter().any(|area| area.contains_rect(*tile)))
+            .collect();
+        let opaque = if known.iter().all(|known| *known) {
+            known
+        } else if let Some((gpu, contents)) = &mut on_gpu {
             let opaque = gpu.opaque_tiles(contents)?;
             let columns = lossy::grid(size).0;
             let is_opaque = |area: &Rectangle<i32, Logical>| {
@@ -431,7 +473,7 @@ impl Window {
         })
     }
 
-    /// Without any loss.
+    /// Without any loss. Returns the frame, if there is one.
     fn send_exactly(
         &mut self,
         link: &Link,
@@ -439,20 +481,21 @@ impl Window {
         surface: u16,
         areas: &Areas,
         time: u32,
-    ) {
+    ) -> Option<(u32, Work)> {
         let whole = Rectangle::from_size(self.canvas.size());
         let areas: Vec<_> = areas
             .iter()
             .filter_map(|area| area.intersection(whole))
             .collect();
         if areas.is_empty() {
-            return;
+            return None;
         }
+        let work = Work::Exact(areas.iter().map(|area| area.size.w * area.size.h).sum());
         if let Some((gpu, contents)) = gpu.zip(self.on_gpu.as_mut())
             && let Err(error) = gpu.read(contents, &areas, &mut self.canvas)
         {
             warn!(%error, "could not read a window from the GPU");
-            return;
+            return None;
         }
         let canvas = &self.canvas;
         let tiles: Vec<_> = areas.into_iter().flat_map(planar::tiles).collect();
@@ -466,8 +509,12 @@ impl Window {
             .collect();
         let sent =
             link.graphics(|server| server.try_send_planar_update(surface, None, regions, time));
-        if let Err(error) = sent {
-            warn!(?error, "could not send a frame");
+        match sent {
+            Ok(frame) => Some((frame, work)),
+            Err(error) => {
+                warn!(?error, "could not send a frame");
+                None
+            }
         }
     }
 
@@ -486,6 +533,7 @@ impl Window {
             pixels: Pixels::Image(image),
             source: area.to_f64(),
             area,
+            opaque: vec![area],
         }
     }
 }

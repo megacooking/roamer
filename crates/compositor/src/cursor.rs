@@ -134,6 +134,7 @@ fn drawn(surface: &WlSurface) -> Option<Picture> {
             pixels: Pixels::Buffer(state.buffer()?.clone()),
             source,
             area: Rectangle::from_size(view.dst),
+            opaque: Vec::new(),
         })
     })??;
     let size = layer.area.size;

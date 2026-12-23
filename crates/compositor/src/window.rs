@@ -7,7 +7,7 @@ use std::{
 
 use ironrdp_rail::MoveSizeType;
 use smithay::{
-    backend::renderer::utils::{CommitCounter, RendererSurfaceStateUserData, SurfaceView},
+    backend::renderer::utils::{Buffer, CommitCounter, RendererSurfaceStateUserData, SurfaceView},
     desktop::{
         WindowSurfaceType,
         utils::{bbox_from_surface_tree, under_from_surface_tree},
@@ -77,6 +77,9 @@ pub struct Window {
     /// The presenter still works on a frame.
     pub busy: bool,
     pub pace: Pace,
+    /// Buffers that the app has replaced. It gets them back when it should draw,
+    /// or else a game would draw frames that nobody sees and keep the GPU busy.
+    pub replaced: Vec<Buffer>,
 }
 
 impl Window {
@@ -99,6 +102,7 @@ impl Window {
             changed: false,
             busy: false,
             pace: Pace::default(),
+            replaced: Vec::new(),
         }
     }
 
@@ -324,6 +328,12 @@ impl Window {
                         view.src.size.upscale(scale),
                     ),
                     area,
+                    opaque: state
+                        .opaque_regions()
+                        .into_iter()
+                        .flatten()
+                        .map(|opaque| Rectangle::new(opaque.loc + area.loc, opaque.size))
+                        .collect(),
                 });
             },
             |_, _, _| true,

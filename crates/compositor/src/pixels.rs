@@ -38,6 +38,8 @@ pub struct Layer {
     pub source: Rectangle<f64, Logical>,
     /// In the coordinates of the window.
     pub area: Rectangle<i32, Logical>,
+    /// Where nothing shines through, as far as the app says so.
+    pub opaque: Vec<Rectangle<i32, Logical>>,
 }
 
 /// The contents of a window.
@@ -324,6 +326,7 @@ mod tests {
             pixels: image(2, 1, |i| [i as u8 + 1, 0, 0, 255]),
             source: Rectangle::from_size((2.0, 1.0).into()),
             area: Rectangle::new((1, 1).into(), (2, 1).into()),
+            opaque: Vec::new(),
         };
         let canvas = canvas(&[layer], (4, 2));
         assert_eq!(canvas.row(0, 0..4), [0; 16]);
@@ -337,6 +340,7 @@ mod tests {
             pixels: image(1, 1, move |_| pixel),
             source: Rectangle::from_size((1.0, 1.0).into()),
             area: Rectangle::from_size((1, 1).into()),
+            opaque: Vec::new(),
         };
         let layers = [whole([200, 200, 200, 255]), whole([64, 0, 0, 128])];
         assert_eq!(canvas(&layers, (1, 1)).row(0, 0..1), [164, 100, 100, 255]);
@@ -348,6 +352,7 @@ mod tests {
             pixels: image(2, 1, |i| [i as u8, 0, 0, 255]),
             source: Rectangle::from_size((2.0, 1.0).into()),
             area: Rectangle::from_size((4, 2).into()),
+            opaque: Vec::new(),
         };
         let canvas = canvas(&[layer], (4, 2));
         let blue: Vec<_> = canvas.row(1, 0..4).iter().step_by(BYTES).copied().collect();
