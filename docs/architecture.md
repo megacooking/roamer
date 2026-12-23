@@ -6,13 +6,14 @@
  │ roamer                     │      QUIC      │ roamer-agent                 │
  │   client core ─────────────┼────────────────┼─ checks ── backend           │
  │      │ 127.0.0.1:random    │  UDP 47600     │               │ Unix socket  │
- │   xfreerdp3                │                │        compositor ── the app │
+ │   FreeRDP                  │                │        compositor ── the app │
  └────────────────────────────┘                └──────────────────────────────┘
 ```
 
 Backends and viewers are programs in processes of their own. On Windows the
 backend is Remote Desktop. On Linux it is `roamer-compositor`, which is built
-from the libraries Smithay (Wayland), IronRDP (RDP) and FFmpeg (video). This
+from the libraries Smithay (Wayland), IronRDP (RDP) and FFmpeg (video). The viewer
+is FreeRDP, as `xfreerdp3` on Linux and as `sdl-freerdp.exe` on Windows. This
 project contains no cryptography.
 
 | Crate | What it does |
@@ -62,17 +63,19 @@ so the socket is the thing to protect. The agent opens a Unix socket in a
 directory that only the user can open, and the compositor inherits it. The
 compositor opens no network port.
 
-**RDP on the client.** xfreerdp3 connects to a random port on 127.0.0.1. The
-port accepts one connection. On Linux it must come from the same user. Each
-session has a new RDP certificate, and xfreerdp3 accepts no other.
+**RDP on the client.** FreeRDP connects to a random port on 127.0.0.1. The port
+accepts one connection, and it must come from the same user. Each session has a
+new RDP certificate, and FreeRDP accepts no other.
 
 **What this does not protect against.** A paired client can do on the host what
 the published apps can do. Another program of the same user, on either side, can
-reach the sessions. Root can too.
+reach the sessions. Root can too. On a Windows client, another user of that
+computer can put defaults for FreeRDP into `C:\ProgramData\FreeRDP`, because
+Windows lets every user write there.
 
 **Windows logins.** The agent tells the client which account to use, and never
 sees the password. It is in the client's keychain, under the fingerprint of the
-host, and xfreerdp3 reads it from a pipe. After a refused login the client does
+host, and FreeRDP reads it from a pipe. After a refused login the client does
 not try again by itself, because Windows locks accounts.
 
 **RemoteApp.** Publishing an app adds its path to Windows' list `TSAppAllowList`.
@@ -138,7 +141,10 @@ take one. A slow network lowers the frame rate and does not build up a delay.
 **Games.** A game that takes the pointer gets the movement of the mouse itself,
 so it can turn without end. RDP has this only for a whole screen. While a game
 holds the pointer, the client therefore shows the session as one screen instead
-of separate windows. The windows come back when the game lets go.
+of separate windows. The windows come back when the game lets go. FreeRDP's
+client for Windows reports only what the pointer does. The compositor puts that
+pointer into the middle of the screen, and SDL, its library for windows, then
+switches to the movement of the mouse.
 
 **Unsafe code** is needed for FFmpeg, OpenGL and the memory that apps share. It
 is in `video.rs`, `gpu.rs`, `pixels.rs` and two lines of `main.rs`.
@@ -170,7 +176,7 @@ it is.
 
 Windows Pro has one session for each account and one active user. So all apps
 share a session, and the agent has at most one. A launch only answers with the
-connection details. Windows starts the app when xfreerdp3 connects.
+connection details. Windows starts the app when FreeRDP connects.
 
 The agent asks Windows who is signed in, for every request. If it is somebody
 else, the client has to confirm. If Windows does not answer, nothing starts. The
@@ -186,3 +192,19 @@ session is launched or listed. The client gets it over the pinned connection.
 The code that calls Windows is in `windows/system.rs`. That file and
 `windows/service.rs` hold the only unsafe code of the agent. Wine cannot run two
 of the calls, those that list who is signed in and that sign somebody out.
+
+## The client on Windows
+
+It is the same program with another viewer. Windows has a viewer of its own,
+`mstsc`. But since April 2026 it asks before it opens a connection file, with the
+clipboard turned off by default. It also has no option to refuse every
+certificate but one.
+
+FreeRDP has no official programs for Windows, so `dev/windows/package.sh` takes
+them from MSYS2. `viewer.lock` names every package with its SHA-256.
+
+FreeRDP does Windows logins itself, as on Linux, instead of leaving them to
+Windows. That way both clients behave the same, and Wine can test it.
+
+`local/windows.rs` holds the only unsafe code of the client. It asks Windows which
+user a connection to the local port belongs to.

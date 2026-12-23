@@ -125,7 +125,7 @@ jobs:
             target/e2e/**/*.png
 
   windows:
-    name: Windows agent in Wine
+    name: Windows in Wine
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -146,9 +146,12 @@ jobs:
             target
           key: windows-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: windows-
-      - run: dev/windows/build.sh clippy --locked --all-targets -p roamer-agent -- -D warnings
+      - run: dev/windows/build.sh clippy --locked --all-targets -- -D warnings
       - run: dev/windows/test.sh
+      - run: dev/windows/package.sh
       - run: dev/e2e/windows.sh
+      - name: The same with the client for Windows
+        run: WINDOWS=1 dev/e2e/windows.sh
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
@@ -159,7 +162,7 @@ jobs:
       - name: Build the tests for a real Windows
         run: |
           mkdir tests
-          dev/windows/build.sh test --locked --no-run -p roamer-agent --message-format=json \
+          dev/windows/build.sh test --locked --no-run --message-format=json \
             | jq -r 'select(.profile.test and .executable) | .executable' \
             | sed "s|^/src/||" | xargs -I{} cp {} tests/
           ls -l tests
@@ -168,9 +171,65 @@ jobs:
           name: windows-tests
           path: tests
           if-no-files-found: error
+      # Not an artifact, because everyone could download that. It would be a
+      # release of FreeRDP and its libraries.
+      - uses: actions/cache/save@v6
+        with:
+          path: target/roamer-windows
+          key: roamer-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+
+  windows-client:
+    name: End to end with the client for Windows
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/image
+        with:
+          name: host
+      - uses: ./.github/actions/image
+        with:
+          name: client
+      - uses: ./.github/actions/image
+        with:
+          name: windows
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/roamer/host/opt
+            ~/.cache/roamer/windows/opt
+            target
+          key: windows-client-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-client-
+      - uses: actions/cache/restore@v6
+        with:
+          path: target/roamer-windows
+          key: roamer-windows-${{ github.run_id }}-
+          restore-keys: roamer-windows-${{ github.run_id }}-
+          enableCrossOsArchive: true
+      # At the same time they would be too slow for the few cores here.
+      - name: Test the parts one by one
+        run: |
+          status=0
+          for part in use cut share sound play; do
+            WINDOWS=1 dev/e2e/run.sh "$part" || status=1
+          done
+          exit $status
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-client
+          path: |
+            target/e2e/**/*.log
+            target/e2e/**/*.png
 
   real-windows:
-    name: Windows agent on Windows Server
+    name: Windows Server
     needs: windows
     runs-on: windows-2025
     timeout-minutes: 15
@@ -184,6 +243,19 @@ jobs:
             & $test.FullName
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
+      - uses: actions/cache/restore@v6
+        with:
+          path: target/roamer-windows
+          key: roamer-windows-${{ github.run_id }}-
+          restore-keys: roamer-windows-${{ github.run_id }}-
+          enableCrossOsArchive: true
+      - name: Start the client and its viewer
+        shell: pwsh
+        run: |
+          target\roamer-windows\roamer.exe --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          target\roamer-windows\freerdp\sdl-freerdp.exe /version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
   dependencies:
     name: Dependencies

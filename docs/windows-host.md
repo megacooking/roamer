@@ -22,11 +22,11 @@ no Remote Desktop and cannot say who is signed in. Go through
 
 ## Set up
 
-1. On Debian, build the agent. It needs a container of about 4 GB:
+1. On Linux, build the agent. It needs a container of about 4 GB:
 
    ```sh
    dev/container/build-rootfs.sh windows
-   dev/windows/build.sh
+   dev/windows/build.sh build --release -p roamer-agent
    ```
 
    Copy `target/windows/x86_64-pc-windows-gnu/release/roamer-agent.exe` to the Downloads
@@ -84,8 +84,8 @@ no Remote Desktop and cannot say who is signed in. Go through
      -Protocol UDP -LocalPort 47600 -RemoteAddress LocalSubnet -Action Allow
    ```
 
-8. Pair. On the PC run `roamer-agent pair`, and on Debian, with the PC's address
-   from `ipconfig`:
+8. Pair. On the PC run `roamer-agent pair`, and on the client, with the PC's
+   address from `ipconfig`:
 
    ```sh
    roamer pair 192.168.1.6 --name pc
@@ -107,7 +107,7 @@ no Remote Desktop and cannot say who is signed in. Go through
 ## Use
 
 `roamer launch pc notepad` asks for the user name and the password the first
-time, and saves them in the keychain of your desktop. For a Microsoft account,
+time, and saves them in the keychain of the client. For a Microsoft account,
 try the suggested name first, and then `MicrosoftAccount\you@example.com` with
 the password of that account. `roamer login pc` changes them.
 
@@ -127,10 +127,10 @@ the password of that account. `roamer login pc` changes them.
 Do these in order. Next to each is what should happen. Please note everything
 that differs.
 
-1. Sign out at the PC. On Debian run `roamer launch pc notepad`. **Only the window
+1. Sign out at the PC. On the client run `roamer launch pc notepad`. **Only the window
    of the app appears, without a Windows desktop.**
 2. Open a menu and a file dialog, resize the window, and copy text both ways.
-   Play a sound in an app, too. **You hear it on Debian, and not on the PC.**
+   Play a sound in an app, too. **You hear it on the client, and not on the PC.**
 3. Type some text and press Ctrl+C in the terminal. `roamer sessions pc` still
    shows the session.
 4. Run the `roamer connect` line that it printed. **The window comes back with the
@@ -156,7 +156,8 @@ Desktop Session Host > Device and Resource Redirection. Windows allows it unless
 that is set.
 
 If something fails, look at `C:\Program Files\Roamer\state\agent.log`. It holds
-no passwords. For more on Debian, start the command with `RUST_LOG=debug`.
+no passwords. For more on the client, set the environment variable `RUST_LOG`
+to `debug`.
 
 ## Update
 
@@ -187,7 +188,7 @@ Enable-NetFirewallRule -Name NAME
 ```
 
 If Remote Desktop was off before, turn it off in Settings > System > Remote
-Desktop. On Debian, `roamer forget pc` also removes the saved password.
+Desktop. On the client, `roamer forget pc` also removes the saved password.
 
 If you did the RemoteApp test by hand earlier, this removes its app:
 

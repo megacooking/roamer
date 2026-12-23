@@ -2,7 +2,7 @@
 
 Runs apps on another computer and shows each of their windows on your desktop.
 
-- **Client:** The `roamer` CLI.
+- **Client:** The `roamer` CLI, for Linux and Windows.
 - **Linux hosts** can run Wayland and X11 apps and games. Each app gets a hidden session of its own, so the host needs no desktop.
 - **Windows hosts** need Windows Pro. See [docs/windows-host.md](docs/windows-host.md).
 
@@ -12,7 +12,8 @@ See [docs/architecture.md](docs/architecture.md) for how it works and for its li
 
 | | |
 |---|---|
-| Client | Linux with X11 or Wayland (through Xwayland), and FreeRDP 3 as `xfreerdp3` |
+| Linux client | X11 or Wayland (through Xwayland), and FreeRDP 3 as `xfreerdp3` |
+| Windows client | Windows 10 or 11. See [docs/windows-client.md](docs/windows-client.md) |
 | Linux host | See [docs/linux-host.md](docs/linux-host.md). A GPU is optional, but helps with video and games |
 | Windows host | Windows Pro with Remote Desktop |
 | To build | Rust 1.89 or newer, and 1.94 or newer for a Linux host |
@@ -22,7 +23,9 @@ See [docs/architecture.md](docs/architecture.md) for how it works and for its li
 
 **On each host:** follow [docs/linux-host.md](docs/linux-host.md) or [docs/windows-host.md](docs/windows-host.md).
 
-**On the client:**
+**On a Windows client:** follow [docs/windows-client.md](docs/windows-client.md).
+
+**On a Linux client:**
 
 1. Install FreeRDP 3. On Debian:
 
@@ -79,7 +82,8 @@ the network. Closing the app's window ends the app, as usual.
 plays on unheard. Microphones are not passed on.
 
 **A Windows host** also needs a user name and a password. `roamer` asks for them
-once and keeps them in your system's keychain, such as KWallet or GNOME Keyring.
+once and keeps them in your system's keychain: KWallet, GNOME Keyring or the
+Windows Credential Manager.
 To change them, run `roamer login HOST`. All apps of a Windows host share one
 session, so `roamer close` ends all of them.
 
@@ -93,7 +97,7 @@ roamer-agent clients                   # on the host, shows a fingerprint for ea
 roamer-agent unpair FINGERPRINT        # on the host
 ```
 
-To remove the client:
+To remove a Linux client:
 
 ```sh
 rm ~/.local/bin/roamer
@@ -103,8 +107,7 @@ rm -r "${XDG_STATE_HOME:-$HOME/.local/state}/roamer/client"
 Remove FreeRDP too if you installed it only for Roamer. On Debian, that is
 `sudo apt purge freerdp3-x11`.
 
-To remove a host, see the end of [docs/linux-host.md](docs/linux-host.md) or
-[docs/windows-host.md](docs/windows-host.md).
+To remove a host or a Windows client, see the end of its guide in [docs](docs).
 
 ## Develop
 
@@ -128,10 +131,13 @@ dev/container/build-rootfs.sh client
 dev/compositor/build.sh                # builds roamer-compositor
 dev/compositor/build.sh test -p roamer-compositor
 dev/e2e/run.sh
-dev/container/build-rootfs.sh windows  # for the Windows agent, about 4 GB more
-dev/windows/build.sh                   # builds roamer-agent.exe
-dev/windows/test.sh                    # runs its tests in Wine
-dev/e2e/windows.sh                     # the agent in Wine with the real client
+dev/container/build-rootfs.sh windows  # for the Windows programs, about 4 GB more
+dev/windows/build.sh                   # builds roamer-agent.exe and roamer.exe
+dev/windows/package.sh                 # roamer.exe in a folder with its viewer
+dev/windows/test.sh                    # runs their tests in Wine
+dev/e2e/windows.sh                     # the agent in Wine with the client for Linux
+WINDOWS=1 dev/e2e/run.sh               # the client for Windows, in Wine
+WINDOWS=1 dev/e2e/windows.sh           # both in Wine
 dev/container/clean.sh                 # deletes the containers
 ```
 
