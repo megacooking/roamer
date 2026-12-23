@@ -60,6 +60,8 @@ while subprocess.run(["xprop", "-root"], **quiet).returncode:
     time.sleep(0.1)
 subprocess.Popen(["openbox"], **quiet)
 subprocess.Popen([sys.executable, "/e2e/relay.py", "client"])
+import ear
+from ear import Heard
 from screen import Screen
 
 screen = Screen()
@@ -187,8 +189,47 @@ def share():
     passed("a stopped agent leaves nothing behind")
 
 
+def hear(what, started):
+    heard = Heard(5)
+    delays = heard.delays(started)
+    numbers = f"pitch {heard.pitch():.0f} Hz, peak {heard.peak()}, silent {heard.silence():.2f} s, delays {delays}"
+    print(f"{what}: {numbers}", flush=True)
+    assert abs(heard.pitch() - 440) < 5 and heard.silence() < 0.1, numbers
+    # Neither quieter than the app plays it, nor distorted.
+    assert 14000 < heard.peak() < 18000, numbers
+    assert len(delays) >= 2 and max(delays) < 0.6, numbers
+
+
+def sound():
+    ear.start()
+    run("pair", "127.0.0.1", "--name", "box", stdin=code)
+    app = Shown("launch", "box", "tone")
+    screen.wait_for(titled("Tone"), "the app that plays")
+    time.sleep(2)
+    started = float(open("/share/click-started").read())
+    hear("at first", started)
+    passed("sound arrives: right pitch, full volume, both sides, no gaps, little delay")
+    app.end(signal.SIGINT)
+    assert Heard(1).peak() == 0
+    app = Shown("connect", "box", app.id)
+    screen.wait_for(titled("Tone"), "the app is back")
+    time.sleep(1)
+    hear("after coming back", started)
+    passed("sound stops when disconnecting and is back after connecting again")
+    os.unlink("/share/cable")
+    time.sleep(3)
+    open("/share/cable", "w").close()
+    time.sleep(3)
+    hear("after the network stalled", started)
+    passed("a stalled network does not leave the sound late")
+    run("close", "box", app.id, "--yes")
+    app.end()
+    ask("nothing-left")
+    passed("nothing of the sound is left when the session ends")
+
+
 try:
-    {"use": use, "cut": cut, "share": share}[sys.argv[1]]()
+    {"use": use, "cut": cut, "share": share, "sound": sound}[sys.argv[1]]()
 except BaseException:
     ask("logs")
     raise

@@ -13,6 +13,7 @@ use crate::backend::{Backend, BackendError, Stream};
 
 pub mod desktop;
 mod session;
+mod sound;
 
 use session::Running;
 

@@ -29,7 +29,12 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-use super::{Options, Sessions, desktop::Launcher, lock};
+use super::{
+    Options, Sessions,
+    desktop::Launcher,
+    lock,
+    sound::{self, Sound},
+};
 use crate::backend::BackendError;
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -44,7 +49,7 @@ const WAYLAND_SOCKET: &str = "wayland-0";
 /// Set for the app only, so that its processes can be found in `/proc`.
 const MARKER: &str = "ROAMER_SESSION";
 /// These point at the host's own desktop or at the program that started the agent.
-const NOT_INHERITED: [&str; 14] = [
+const NOT_INHERITED: [&str; 20] = [
     "DBUS_SESSION_BUS_ADDRESS",
     "DESKTOP_STARTUP_ID",
     "DISPLAY",
@@ -52,7 +57,13 @@ const NOT_INHERITED: [&str; 14] = [
     "INVOCATION_ID",
     "JOURNAL_STREAM",
     "NOTIFY_SOCKET",
+    "PIPEWIRE_NODE",
+    "PIPEWIRE_REMOTE",
+    "PIPEWIRE_RUNTIME_DIR",
+    "PULSE_RUNTIME_PATH",
     "PULSE_SERVER",
+    "PULSE_SINK",
+    "PULSE_SOURCE",
     "SESSION_MANAGER",
     "SWAYSOCK",
     "WAYLAND_DISPLAY",
@@ -94,6 +105,8 @@ struct Processes {
     display: String,
     // Fields are dropped in this order, so the directory goes last.
     app: Option<Child>,
+    /// Missing if the host has no PipeWire. Apps are silent then.
+    sound: Option<Sound>,
     bus: Option<Child>,
     weston: Child,
     directory: Directory,
@@ -117,6 +130,7 @@ impl Running {
             marks: Marks::new(&id, &path),
             display: String::new(),
             app: None,
+            sound: None,
             bus: None,
             weston,
             directory,
@@ -201,7 +215,7 @@ impl Running {
     }
 }
 
-type Environment = BTreeMap<OsString, OsString>;
+pub type Environment = BTreeMap<OsString, OsString>;
 
 impl Processes {
     fn path(&self) -> &Path {
@@ -216,6 +230,10 @@ impl Processes {
     ) -> Result<(), BackendError> {
         let environment = self.wait_for_weston(options).await?;
         self.start_bus(&environment).await?;
+        match Sound::start(self.path(), &environment).await {
+            Ok(sound) => self.sound = Some(sound),
+            Err(error) => warn!(%error, "this session has no sound"),
+        }
         self.start_app(&environment, launcher, id).await
     }
 
@@ -346,10 +364,8 @@ impl Processes {
         }
         signal_all(ours, Signal::KILL);
         // Weston removes its X11 socket and lock file if it can end by itself.
-        for child in [Some(&mut self.weston), self.bus.as_mut()]
-            .into_iter()
-            .flatten()
-        {
+        let sound = self.sound.iter_mut().flat_map(|sound| &mut sound.programs);
+        for child in sound.chain(&mut self.bus).chain([&mut self.weston]) {
             if let Some(pid) = child.id().and_then(|id| Pid::from_raw(id.cast_signed())) {
                 let _ = kill_process(pid, Signal::TERM);
             }
@@ -485,6 +501,8 @@ fn start_weston(
         // An inherited socket. Without it Weston would listen on the network.
         .env("USE_VSOCK", LISTENER.to_string())
         .env("WLOG_LEVEL", "ERROR")
+        .env("WESTON_RDP_AUDIO_PLAYBACK", "true")
+        .env("PULSE_AUDIO_RDP_SINK", sound::weston_socket(directory))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         // It has a log of its own.
@@ -495,7 +513,6 @@ fn start_weston(
         "WESTON_RDP_APPEND_DISTRONAME_TITLE",
         "WESTON_RDP_APPLIST",
         "WESTON_RDP_AUDIO_CAPTURE",
-        "WESTON_RDP_AUDIO_PLAYBACK",
         "WESTON_RDP_COPY_WARNING_TITLE",
         "WESTON_RDP_SHARED_MEMORY",
     ] {

@@ -125,6 +125,7 @@ fn options(details: &rdp::Details, login: Option<&Login>, local: SocketAddr) -> 
         format!("/u:{user}"),
         format!("/p:{password}"),
         "+clipboard".to_owned(),
+        "/sound".to_owned(),
         // It would open a UDP connection beside the encrypted one.
         "-multitransport".to_owned(),
         "/log-level:ERROR".to_owned(),

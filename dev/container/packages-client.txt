@@ -41,3 +41,8 @@ libsecret-tools
 wine
 wine64
 openssl
+# Something to play sound on, and to listen with
+pipewire
+pipewire-pulse
+wireplumber
+pulseaudio-utils

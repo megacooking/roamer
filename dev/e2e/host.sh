@@ -18,7 +18,10 @@ else
 	echo "$as_root" > /share/as-root
 fi
 python3 /e2e/relay.py host &
-as_dev $agent publish org.xfce.mousepad debian-xterm org.gnome.TextEditor org.gnome.Terminal
+apps=/tmp/home/.local/share/applications
+as_dev mkdir -p "$apps"
+printf '[Desktop Entry]\nType=Application\nName=Tone\nExec=xterm -T Tone -e python3 /e2e/tone.py\n' > "$apps/tone.desktop"
+as_dev $agent publish tone org.xfce.mousepad debian-xterm org.gnome.TextEditor org.gnome.Terminal
 as_dev $agent apps
 as_dev $agent pair | sed -n 's/Pairing code: //p' > /share/code
 as_dev $agent serve --listen 127.0.0.1:47600 $AGENT_OPTIONS &

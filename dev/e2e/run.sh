@@ -3,12 +3,12 @@
 # xfreerdp3. Needs both images from dev/container/build-rootfs.sh, and Weston in
 # the host image. The parts run at the same time, each with its own containers.
 #
-#   dev/e2e/run.sh [use] [cut] [share]
+#   dev/e2e/run.sh [use] [cut] [share] [sound]
 #
 # Screenshots and logs go to target/e2e/<part>.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-[ $# -gt 0 ] || set -- use cut share
+[ $# -gt 0 ] || set -- use cut share sound
 cargo build -q
 
 part() {
