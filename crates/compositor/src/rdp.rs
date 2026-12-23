@@ -14,6 +14,13 @@ use std::{
 
 use anyhow::Context;
 use ironrdp_acceptor::{Acceptor, RemoteAppCapabilities};
+use ironrdp_cliprdr::{
+    backend::{ClipboardMessage, CliprdrBackend, CliprdrBackendFactory},
+    pdu::{
+        ClipboardFormat, ClipboardGeneralCapabilityFlags, FileContentsRequest,
+        FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId,
+    },
+};
 use ironrdp_core::{decode, encode_vec, impl_as_any};
 use ironrdp_dvc::{DrdynvcServer, encode_dvc_messages};
 use ironrdp_egfx::{
@@ -28,9 +35,9 @@ use ironrdp_pdu::{
 };
 use ironrdp_rail::{ExecuteResult, ExecuteResultPdu, HandshakeExPdu, RailPdu};
 use ironrdp_server::{
-    ConnectionHandler, ConnectionInfo, DesktopSize, DisplayContext, DisplayUpdate,
-    DynamicChannelFactory, EgfxServerMessage, GfxContext, GfxDvcBridge, GfxServerFactory,
-    GfxServerHandle, KeyboardEvent, MouseEvent, RdpServer, RdpServerDisplay,
+    CliprdrServerFactory, ConnectionHandler, ConnectionInfo, DesktopSize, DisplayContext,
+    DisplayUpdate, DynamicChannelFactory, EgfxServerMessage, GfxContext, GfxDvcBridge,
+    GfxServerFactory, GfxServerHandle, KeyboardEvent, MouseEvent, RdpServer, RdpServerDisplay,
     RdpServerDisplayUpdates, RdpServerInputHandler, ServerEvent, ServerEventSender, ServerResult,
     StaticChannelFactory, WindowingOrders, WindowingOrdersStatus,
 };
@@ -40,6 +47,8 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use smithay::reexports::calloop::channel::Sender;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tracing::{debug, info, warn};
+
+use crate::clipboard::FromClipboard;
 
 /// The largest desktop a client can ask for, the limit of the protocol.
 const MAX_DESKTOP: DesktopSize = DesktopSize {
@@ -61,6 +70,7 @@ pub enum FromClient {
     Keyboard(KeyboardEvent),
     Mouse(MouseEvent),
     Rail(RailPdu),
+    Clipboard(FromClipboard),
 }
 
 pub struct Client {
@@ -122,6 +132,10 @@ impl Link {
             permit,
             is_current,
         });
+    }
+
+    pub fn clipboard(&self, message: ClipboardMessage) {
+        let _ = self.events.send(ServerEvent::Clipboard(message));
     }
 
     pub fn pointer(&self, update: DisplayUpdate) {
@@ -318,6 +332,7 @@ fn server(
         .with_remote_app(Some(capabilities))
         .with_static_channel_factory(Box::new(part()))
         .with_dynamic_channel_factory(Box::new(OneMouse))
+        .with_cliprdr_factory(Some(Box::new(part())))
         .with_gfx_factory(Some(Box::new(part())))
         .with_connection_handler(Some(Box::new(part())))
         .with_honor_client_desktop_size(Some(MAX_DESKTOP))
@@ -448,6 +463,68 @@ impl StaticChannelFactory for Part {
     fn attach(&self, acceptor: &mut Acceptor) {
         acceptor.attach_static_channel(RailChannel(self.arrival()));
     }
+}
+
+impl CliprdrBackendFactory for Part {
+    fn build_cliprdr_backend(&self) -> Box<dyn CliprdrBackend> {
+        Box::new(ClipboardChannel(self.to_main.clone()))
+    }
+}
+
+impl CliprdrServerFactory for Part {}
+
+/// The server's end of the clipboard channel. It has no files.
+struct ClipboardChannel(Sender<FromClient>);
+
+impl std::fmt::Debug for ClipboardChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClipboardChannel")
+    }
+}
+
+impl_as_any!(ClipboardChannel);
+
+impl ClipboardChannel {
+    fn send(&self, message: FromClipboard) {
+        let _ = self.0.send(FromClient::Clipboard(message));
+    }
+}
+
+impl CliprdrBackend for ClipboardChannel {
+    fn temporary_directory(&self) -> &str {
+        ""
+    }
+
+    fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
+        ClipboardGeneralCapabilityFlags::USE_LONG_FORMAT_NAMES
+    }
+
+    fn on_ready(&mut self) {}
+
+    fn on_request_format_list(&mut self) {}
+
+    fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
+
+    fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
+        self.send(FromClipboard::Copied(formats.to_vec()));
+    }
+
+    fn on_format_data_request(&mut self, request: FormatDataRequest) {
+        self.send(FromClipboard::Asked(request.format));
+    }
+
+    fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
+        let data = (!response.is_error()).then(|| response.into_data().into_owned());
+        self.send(FromClipboard::Answer(data));
+    }
+
+    fn on_file_contents_request(&mut self, _: FileContentsRequest) {}
+
+    fn on_file_contents_response(&mut self, _: FileContentsResponse<'_>) {}
+
+    fn on_lock(&mut self, _: LockDataId) {}
+
+    fn on_unlock(&mut self, _: LockDataId) {}
 }
 
 /// Leaves out the extra channel for the mouse. FreeRDP would send positions

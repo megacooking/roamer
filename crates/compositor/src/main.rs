@@ -4,6 +4,8 @@
 //! that connects through the agent. It never listens on the network, and it does
 //! not check who connects: the socket it inherits is in a private directory.
 
+mod clipboard;
+mod convert;
 mod cursor;
 mod flow;
 mod focus;
@@ -20,6 +22,7 @@ mod rdp;
 mod shown;
 mod state;
 mod title;
+mod transfer;
 mod video;
 mod window;
 mod xdg;

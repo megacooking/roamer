@@ -59,6 +59,7 @@ pub fn start(
         } => match X11Wm::start_wm(wm_handle.clone(), x11_socket, client.clone()) {
             Ok(xwm) => {
                 state.xwm = Some(xwm);
+                state.clipboard_for_x11();
                 tell(Some(display_number));
             }
             Err(error) => {
@@ -292,14 +293,26 @@ impl XwmHandler for State {
     }
 
     fn allow_selection_access(&mut self, _: XwmId, _: SelectionTarget) -> bool {
-        false
+        true
     }
 
-    fn send_selection(&mut self, _: XwmId, _: SelectionTarget, _: String, _: OwnedFd) {}
+    fn send_selection(&mut self, _: XwmId, target: SelectionTarget, name: String, fd: OwnedFd) {
+        self.provide(target, name, fd);
+    }
+
+    fn new_selection(&mut self, _: XwmId, target: SelectionTarget, types: Vec<String>) {
+        self.x11_copied(target, types);
+    }
+
+    fn cleared_selection(&mut self, _: XwmId, target: SelectionTarget) {
+        self.x11_forgot(target);
+    }
 
     fn disconnected(&mut self, _: XwmId) {
         warn!("Xwayland has ended, and all X11 apps with it");
         self.xwm = None;
+        self.x11_forgot(SelectionTarget::Clipboard);
+        self.x11_forgot(SelectionTarget::Primary);
         let is_x11 = |kind: &Kind| matches!(kind, Kind::X11(_));
         let windows = self.windows.iter().filter(|window| is_x11(&window.kind));
         for id in windows.map(|window| window.id).collect::<Vec<_>>() {

@@ -28,13 +28,15 @@ ironrdp-server-session = "0.2.0"
 ironrdp-svc = "0.11.0"
 rayon = "1"
 rustls.workspace = true
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["event", "fs", "pipe", "process"] }
 tokio.workspace = true
 tokio-rustls = { version = "0.26", default-features = false }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 xcursor = "0.3.12"
 yuv = "0.8.23"
+image = { version = "0.25.10", default-features = false, features = ["png", "bmp"] }
+ironrdp-cliprdr = "0.10.0"
 
 [dependencies.smithay]
 version = "0.7.1"

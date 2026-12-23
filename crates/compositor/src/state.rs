@@ -57,11 +57,11 @@ use smithay::{
         pointer_constraints::PointerConstraintsState,
         relative_pointer::RelativePointerManagerState,
         selection::{
-            SelectionHandler,
             data_device::{
                 ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
                 set_data_device_focus,
             },
+            primary_selection::set_primary_focus,
         },
         shell::xdg::{PopupSurface, XdgShellState, decoration::XdgDecorationState},
         shm::{ShmHandler, ShmState},
@@ -76,6 +76,7 @@ use smithay::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    clipboard::Clipboard,
     cursor::Cursor,
     focus::Focus,
     keys,
@@ -110,6 +111,7 @@ pub struct State {
     pub xdg_shell: XdgShellState,
     shm: ShmState,
     seats: SeatState<Self>,
+    pub seat: Seat<Self>,
     data_device: DataDeviceState,
     _globals: (
         OutputManagerState,
@@ -150,6 +152,7 @@ pub struct State {
     pub presenter: mpsc::Sender<ToPresenter>,
     wake: Option<(Instant, RegistrationToken)>,
     pub play: Play,
+    pub clipboard: Clipboard,
     /// Where the client's pointer was.
     pub last_position: Option<Point<f64, Logical>>,
     /// When apps last got what there was for them.
@@ -275,6 +278,7 @@ impl State {
         presenter: mpsc::Sender<ToPresenter>,
         max_fps: u32,
     ) -> anyhow::Result<Self> {
+        let clipboard = Clipboard::new(&display);
         let mut seats = SeatState::new();
         let mut seat = seats.new_wl_seat(&display, "seat0");
         // An app can start before any client is there, and some toolkits only
@@ -300,6 +304,7 @@ impl State {
             shm: ShmState::new::<Self>(&display, []),
             xwayland_shell: XWaylandShellState::new::<Self>(&display),
             seats,
+            seat,
             data_device: DataDeviceState::new::<Self>(&display),
             _globals: (
                 OutputManagerState::new_with_xdg_output::<Self>(&display),
@@ -333,6 +338,7 @@ impl State {
             wake: None,
             flushed: Instant::now(),
             play: Play::default(),
+            clipboard,
             last_position: None,
         };
         let first = rdp::FIRST_DESKTOP;
@@ -752,12 +758,14 @@ impl State {
                 self.cursor.forget();
                 self.cursor.send(self.link.as_ref());
                 self.fit_into_desktop();
+                self.clipboard_joined();
                 for window in &mut self.windows {
                     window.forget();
                 }
             }
             FromClient::Gone => {
                 self.link = None;
+                self.clipboard_left();
                 self.play = Play::default();
                 self.moving = None;
                 self.resizing = None;
@@ -770,6 +778,7 @@ impl State {
             FromClient::Keyboard(event) => self.keyboard_event(&event),
             FromClient::Mouse(event) => self.mouse_event(&event),
             FromClient::Rail(message) => self.rail_message(message),
+            FromClient::Clipboard(message) => self.clipboard_message(message),
         }
     }
 
@@ -1153,16 +1162,13 @@ impl SeatHandler for State {
     fn focus_changed(&mut self, seat: &Seat<Self>, focus: Option<&Focus>) {
         let surface = focus.and_then(smithay::wayland::seat::WaylandFocus::wl_surface);
         let client = surface.and_then(|surface| self.display.get_client(surface.id()).ok());
-        set_data_device_focus(&self.display, seat, client);
+        set_data_device_focus(&self.display, seat, client.clone());
+        set_primary_focus(&self.display, seat, client);
     }
 
     fn cursor_image(&mut self, _: &Seat<Self>, status: CursorImageStatus) {
         self.cursor.set(status, self.link.as_ref());
     }
-}
-
-impl SelectionHandler for State {
-    type SelectionUserData = ();
 }
 
 impl DataDeviceHandler for State {
