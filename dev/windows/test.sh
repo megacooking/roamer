@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Run the agent's tests as Windows programs, in Wine.
+# Run the tests of the agent and the client as Windows programs, in Wine.
 #
-#   dev/windows/test.sh [cargo arguments]      default: test -p roamer-agent
+#   dev/windows/test.sh [cargo arguments]      default: test for all but the compositor
 #
 # Wine lacks two socket options that Windows has and that quinn-udp insists on.
 # So this works on a copy in target/wine with a changed quinn-udp. The program
@@ -14,7 +14,7 @@
 # access control, so none of that is tested here.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-[ $# -gt 0 ] || set -- test -p roamer-agent
+[ $# -gt 0 ] || set -- test
 
 copy=target/wine/src
 mkdir -p "$copy"

@@ -1,4 +1,5 @@
-//! Shows `rdp` sessions with xfreerdp3.
+//! Shows `rdp` sessions with FreeRDP, which has one program for X11 and another
+//! one that can show single windows on Windows.
 
 use std::{
     net::SocketAddr,
@@ -19,20 +20,30 @@ use crate::{
     viewer::{ViewError, Viewer},
 };
 
-/// If xfreerdp3 fails within this time, it has probably never shown anything.
+#[cfg(not(windows))]
+const PROGRAM: &str = "xfreerdp3";
+#[cfg(not(windows))]
+const MISSING: &str = "On Debian it is in the package freerdp3-x11";
+
+#[cfg(windows)]
+const PROGRAM: &str = "sdl-freerdp";
+#[cfg(windows)]
+const MISSING: &str = "Keep it and its files beside roamer.exe";
+
+/// If it fails within this time, it has probably never shown anything.
 const STARTUP: Duration = Duration::from_secs(2);
 
 /// Its exit statuses for a login that did not work, from `xfreerdp.h`:
 /// authentication failure, logon failure and wrong password.
 const LOGIN_REFUSED: [i32; 3] = [132, 134, 154];
 
-/// Runs `xfreerdp3` from the search path.
+/// Runs the program from the search path. Windows looks beside this program first.
 #[derive(Debug)]
-pub struct XFreeRdp {
+pub struct FreeRdp {
     login: SavedLogin,
 }
 
-impl XFreeRdp {
+impl FreeRdp {
     pub fn new(host: Fingerprint) -> Self {
         Self {
             login: SavedLogin::of(host),
@@ -41,7 +52,7 @@ impl XFreeRdp {
 }
 
 #[async_trait]
-impl Viewer for XFreeRdp {
+impl Viewer for FreeRdp {
     fn backend(&self) -> &'static str {
         rdp::BACKEND
     }
@@ -59,7 +70,7 @@ impl Viewer for XFreeRdp {
                 Some(self.login.load().await?.ok_or_else(needed)?)
             }
         };
-        let mut child = Command::new("xfreerdp3")
+        let mut child = Command::new(PROGRAM)
             .arg("/args-from:stdin")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -67,12 +78,11 @@ impl Viewer for XFreeRdp {
             .kill_on_drop(true)
             .spawn()
             .map_err(|error| {
-                let hint = "On Debian it is in the package freerdp3-x11";
-                ViewError::Viewer(format!("could not start xfreerdp3: {error}. {hint}"))
+                ViewError::Viewer(format!("could not start {PROGRAM}: {error}. {MISSING}"))
             })?;
         let options = options(&details, login.as_ref(), local).join("\n") + "\n";
         if let Some(mut stdin) = child.stdin.take() {
-            // If xfreerdp3 is already gone, its exit status says more than this error.
+            // If it is already gone, its exit status says more than this error.
             let _ = stdin.write_all(options.as_bytes()).await;
         }
         // It reports harmless things as errors, so they only go to the log.
@@ -85,9 +95,9 @@ impl Viewer for XFreeRdp {
             });
         }
         let started = Instant::now();
-        let failed = |error| ViewError::Viewer(format!("lost track of xfreerdp3: {error}"));
+        let failed = |error| ViewError::Viewer(format!("lost track of {PROGRAM}: {error}"));
         let status = child.wait().await.map_err(failed)?;
-        debug!(%status, "xfreerdp3 ended");
+        debug!(%status, "{PROGRAM} ended");
         if login.is_some()
             && status
                 .code()
@@ -98,7 +108,7 @@ impl Viewer for XFreeRdp {
         // It also reports failure when a session that worked has ended.
         if !status.success() && started.elapsed() < STARTUP {
             let hint = "Set RUST_LOG=roamer_client_core=debug to see why";
-            let text = format!("xfreerdp3 could not show the app ({status}). {hint}");
+            let text = format!("{PROGRAM} could not show the app ({status}). {hint}");
             return Err(ViewError::Viewer(text));
         }
         Ok(())
@@ -116,7 +126,7 @@ fn options(details: &rdp::Details, login: Option<&Login>, local: SocketAddr) -> 
         // The agent has already decided that this client may connect.
         None => ("tls", "session", ""),
     };
-    vec![
+    let mut options = vec![
         format!("/v:{local}"),
         format!("/app:program:{}", details.program.as_str()),
         // Refuses every other certificate, and never asks.
@@ -131,7 +141,12 @@ fn options(details: &rdp::Details, login: Option<&Login>, local: SocketAddr) -> 
         // It would open a UDP connection beside the encrypted one.
         "-multitransport".to_owned(),
         "/log-level:ERROR".to_owned(),
-    ]
+    ];
+    if cfg!(windows) {
+        // It would show an error there and wait for a click.
+        options.push("-sdl-connection-dialog".to_owned());
+    }
+    options
 }
 
 #[cfg(test)]

@@ -9,10 +9,10 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use roamer_client_core::{
     Client, ClientError,
+    freerdp::FreeRdp,
     hosts::{Host, Hosts, with_port},
     logins::{Login, SavedLogin},
     viewer::{ViewError, Viewer, show},
-    xfreerdp::XFreeRdp,
 };
 use roamer_protocol::{
     identity::Fingerprint,
@@ -110,7 +110,7 @@ fn state_directory(chosen: Option<PathBuf>) -> Result<PathBuf> {
 }
 
 fn viewers(host: Fingerprint) -> Vec<Box<dyn Viewer>> {
-    vec![Box::new(XFreeRdp::new(host))]
+    vec![Box::new(FreeRdp::new(host))]
 }
 
 fn find(hosts: &Hosts, name: &str) -> Result<Host> {

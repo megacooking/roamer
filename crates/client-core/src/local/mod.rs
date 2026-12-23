@@ -5,6 +5,9 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
 };
 
+#[cfg(windows)]
+mod windows;
+
 use tokio::net::{TcpListener, TcpStream};
 use tracing::warn;
 
@@ -12,7 +15,7 @@ use tracing::warn;
 ///
 /// Everyone who is logged in on this machine can connect to such a port, and
 /// the session behind it asks for no password. So the port closes after the
-/// first connection, and on Linux that has to come from the same user.
+/// first connection, and that has to come from the same user.
 #[derive(Debug)]
 pub struct LocalPort(TcpListener);
 
@@ -46,11 +49,8 @@ fn is_same_user(peer: SocketAddr, here: SocketAddr) -> io::Result<bool> {
     Ok(owner(&table, peer, here) == Some(us))
 }
 
-// Finding the owner needs another API there. Closing after one connection still applies.
-#[cfg(not(target_os = "linux"))]
-fn is_same_user(_peer: SocketAddr, _here: SocketAddr) -> io::Result<bool> {
-    Ok(true)
-}
+#[cfg(windows)]
+use windows::is_same_user;
 
 /// Finds who owns the socket that goes from `peer` to `here`.
 #[cfg(target_os = "linux")]

@@ -1,6 +1,7 @@
 //! Logins for hosts whose apps need one, in the system's keychain.
 //!
-//! On Linux that is the Secret Service, for example KWallet or GNOME Keyring.
+//! On Linux that is the Secret Service, for example KWallet or GNOME Keyring. On
+//! Windows it is the Credential Manager.
 //! Nothing here writes a password anywhere else.
 
 use std::fmt;
@@ -56,7 +57,7 @@ impl SavedLogin {
     }
 
     pub async fn save(self, login: &Login) -> Result<(), LoginError> {
-        // xfreerdp3 reads one option per line.
+        // FreeRDP reads one option per line.
         let broken = |text: &str| text.is_empty() || text.contains(['\n', '\r', '\0']);
         if broken(&login.user) || broken(&login.password) {
             return Err(LoginError::Invalid);
