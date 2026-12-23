@@ -25,7 +25,7 @@ use crate::identity::Fingerprint;
 pub const VALID_FOR: Duration = Duration::from_secs(5 * 60);
 pub const MAX_ATTEMPTS: u8 = 3;
 
-const CONTEXT: &[u8] = b"remote-app-suite pairing v1";
+const CONTEXT: &[u8] = b"roamer pairing v1";
 const CREDENTIAL_ID: &[u8] = b"pairing-code";
 // Crockford's base 32. It has no I, L, O or U, so a code is easy to read out.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";

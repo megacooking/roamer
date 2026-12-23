@@ -9,7 +9,7 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 prefix=${1:-/opt/weston}
-work=${WESTON_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/remote-app-suite/weston-src}
+work=${WESTON_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/roamer/weston-src}
 
 repo=https://github.com/microsoft/weston-mirror.git
 port=01dc3633d5a9e5a6f443c2c1a647d44efcec8ecf  # user/benhill/freerdp-3x-port, 2026-05-19
@@ -22,8 +22,8 @@ for commit in "$port" "$fixes"; do
 	git cat-file -e "$commit^{commit}" 2>/dev/null || git fetch -q "$repo" "$commit"
 done
 
-export GIT_AUTHOR_NAME=remote-app-suite GIT_AUTHOR_EMAIL=ras@localhost
-export GIT_COMMITTER_NAME=remote-app-suite GIT_COMMITTER_EMAIL=ras@localhost
+export GIT_AUTHOR_NAME=roamer GIT_AUTHOR_EMAIL=roamer@localhost
+export GIT_COMMITTER_NAME=roamer GIT_COMMITTER_EMAIL=roamer@localhost
 git checkout -q --force --detach "$port"
 git am -q --keep-cr "$here"/patches/0001-*.patch
 # Patch 0001 already holds the one hunk that conflicts, so keeping our side loses nothing.

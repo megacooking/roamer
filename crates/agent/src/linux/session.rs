@@ -15,7 +15,7 @@ use std::{
 };
 
 use command_fds::{CommandFdExt, FdMapping};
-use ras_protocol::{
+use roamer_protocol::{
     identity::Fingerprint,
     message::{Session, SessionId},
     rdp,
@@ -42,7 +42,7 @@ const HAND_OVER: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
 const WAYLAND_SOCKET: &str = "wayland-0";
 /// Set for the app only, so that its processes can be found in `/proc`.
-const MARKER: &str = "REMOTE_APP_SESSION";
+const MARKER: &str = "ROAMER_SESSION";
 /// These point at the host's own desktop or at the program that started the agent.
 const NOT_INHERITED: [&str; 14] = [
     "DBUS_SESSION_BUS_ADDRESS",
@@ -434,7 +434,7 @@ fn failed(what: &'static str) -> impl Fn(io::Error) -> BackendError {
 fn make_directory(id: &str) -> io::Result<Directory> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|path| !path.is_empty());
     let runtime = runtime.ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is not set"))?;
-    let all = Path::new(&runtime).join("remote-app-suite");
+    let all = Path::new(&runtime).join("roamer");
     let mut builder = fs::DirBuilder::new();
     builder.mode(0o700).recursive(true).create(&all)?;
     let path = all.join(id);
@@ -586,16 +586,16 @@ mod tests {
     fn processes_are_found_by_a_whole_variable() {
         let mut child = std::process::Command::new("sleep")
             .arg("10")
-            .env("RAS_TEST_MARK", "a1")
+            .env("ROAMER_TEST_MARK", "a1")
             .spawn()
             .unwrap();
         let pid = Pid::from_child(&child);
         let with = |wanted: &'static [u8]| processes_with(move |variable| variable == wanted);
         std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(with(b"RAS_TEST_MARK=a1"), [pid]);
-        assert!(with(b"RAS_TEST_MARK=a").is_empty());
+        assert_eq!(with(b"ROAMER_TEST_MARK=a1"), [pid]);
+        assert!(with(b"ROAMER_TEST_MARK=a").is_empty());
         child.kill().unwrap();
         child.wait().unwrap();
-        assert!(with(b"RAS_TEST_MARK=a1").is_empty());
+        assert!(with(b"ROAMER_TEST_MARK=a1").is_empty());
     }
 }

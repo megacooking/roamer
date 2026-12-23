@@ -7,12 +7,12 @@ use std::{
 };
 
 use async_trait::async_trait;
-use ras_agent::{fake::FakeBackend, server::Agent, store::Store};
-use ras_client_core::{
+use roamer_agent::{fake::FakeBackend, server::Agent, store::Store};
+use roamer_client_core::{
     Client, ClientError,
     viewer::{ViewError, Viewer, show},
 };
-use ras_protocol::{
+use roamer_protocol::{
     frame::{self, FrameError, MAX_REPLY},
     identity::{Fingerprint, Identity},
     message::{Open, Refusal, Request, Session},
@@ -246,7 +246,7 @@ async fn hanging_up_early_still_costs_an_attempt() {
     let code = host.store.offer_pairing().unwrap();
     for _ in 0..MAX_ATTEMPTS {
         let (_endpoint, connection) = raw_connection(&me, &host.address).await;
-        let (_, request) = ras_protocol::pairing::ClientPairing::start(copy(&code)).unwrap();
+        let (_, request) = roamer_protocol::pairing::ClientPairing::start(copy(&code)).unwrap();
         let (mut send, mut receive) = connection.open_bi().await.unwrap();
         let open = Open::Request(Request::Pair {
             client_name: String::new(),

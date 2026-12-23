@@ -7,7 +7,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use ras_protocol::{message::Session, rdp};
+use roamer_protocol::{message::Session, rdp};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -63,7 +63,7 @@ impl Viewer for XFreeRdp {
         debug!(%status, "xfreerdp3 ended");
         // It also reports failure when a session that worked has ended.
         if !status.success() && started.elapsed() < STARTUP {
-            let hint = "Set RUST_LOG=ras_client_core=debug to see why";
+            let hint = "Set RUST_LOG=roamer_client_core=debug to see why";
             let text = format!("xfreerdp3 could not show the app ({status}). {hint}");
             return Err(ViewError::Viewer(text));
         }

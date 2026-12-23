@@ -1180,78 +1180,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ras-agent"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "clap",
- "command-fds",
- "directories",
- "freedesktop-desktop-entry",
- "hex",
- "quinn",
- "rand 0.8.8",
- "ras-client-core",
- "ras-protocol",
- "rcgen",
- "rustix",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "ras-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "directories",
- "ras-client-core",
- "ras-protocol",
- "tokio",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "ras-client-core"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "quinn",
- "ras-protocol",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "ras-protocol"
-version = "0.1.0"
-dependencies = [
- "hex",
- "opaque-ke",
- "quinn",
- "rand 0.8.8",
- "rcgen",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "tokio",
-]
-
-[[package]]
 name = "rcgen"
 version = "0.14.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1316,6 +1244,78 @@ dependencies = [
  "libc",
  "untrusted 0.9.0",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roamer-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clap",
+ "command-fds",
+ "directories",
+ "freedesktop-desktop-entry",
+ "hex",
+ "quinn",
+ "rand 0.8.8",
+ "rcgen",
+ "roamer-client-core",
+ "roamer-protocol",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "roamer-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "directories",
+ "roamer-client-core",
+ "roamer-protocol",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "roamer-client-core"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "quinn",
+ "roamer-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "roamer-protocol"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "opaque-ke",
+ "quinn",
+ "rand 0.8.8",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

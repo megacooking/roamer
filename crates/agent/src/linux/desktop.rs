@@ -11,7 +11,7 @@ use std::{
 };
 
 use freedesktop_desktop_entry::{DesktopEntry, get_languages_from_env};
-use ras_protocol::message::{App, AppId};
+use roamer_protocol::message::{App, AppId};
 use tracing::debug;
 
 /// How to start an app.

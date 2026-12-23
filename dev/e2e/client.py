@@ -1,27 +1,27 @@
 """Runs one part of the test in the client container, and looks at the result.
 
-Everything goes through `remote-app`, as it would for a user.
+Everything goes through `roamer`, as it would for a user.
 """
 import os, re, signal, subprocess, sys, time
 
 os.environ["DISPLAY"] = ":0"
-CLI = "/bin-debug/remote-app"
+CLI = "/bin-debug/roamer"
 quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 
 
 def run(*arguments, stdin="", ok=True):
     done = subprocess.run([CLI, *arguments], input=stdin, capture_output=True, text=True, timeout=30)
     text = done.stdout + done.stderr
-    print(f"$ remote-app {' '.join(arguments)}\n{text}", end="", flush=True)
+    print(f"$ roamer {' '.join(arguments)}\n{text}", end="", flush=True)
     assert (done.returncode == 0) == ok, f"exit status {done.returncode}"
     return text
 
 
 class Shown:
-    """A `remote-app launch` or `connect` that is still running."""
+    """A `roamer launch` or `connect` that is still running."""
 
     def __init__(self, *arguments):
-        print(f"$ remote-app {' '.join(arguments)} &", flush=True)
+        print(f"$ roamer {' '.join(arguments)} &", flush=True)
         self.process = subprocess.Popen([CLI, *arguments], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         line = self.process.stdout.readline()
         print(line, end="", flush=True)

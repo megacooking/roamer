@@ -5,14 +5,14 @@
 #   dev/container/build-rootfs.sh client   Debian sid, runs xfreerdp3 under a headless KWin
 #
 # Nothing is installed on the machine that runs this script. The only output is
-# ${RAS_CACHE:-~/.cache/remote-app-suite}/<image>. Remove it with dev/container/clean.sh,
+# ${ROAMER_CACHE:-~/.cache/roamer}/<image>. Remove it with dev/container/clean.sh,
 # because the files belong to subordinate user ids and a plain rm cannot delete them.
 set -euo pipefail
 PATH=$PATH:/usr/sbin:/sbin # chroot lives there, and Debian leaves it out of user PATHs
 
 here=$(cd "$(dirname "$0")" && pwd)
 image=${1:?usage: build-rootfs.sh host|client}
-cache=${RAS_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/remote-app-suite}
+cache=${ROAMER_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/roamer}
 packages=$here/packages-$image.txt
 [ -r "$packages" ] || { echo "unknown image: $image" >&2; exit 2; }
 

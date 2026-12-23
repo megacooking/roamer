@@ -43,11 +43,11 @@ weston/build.sh
 ## 3. Install the agent
 
 ```sh
-cargo build --release -p ras-agent
-install -D target/release/remote-app-agent ~/.local/bin/remote-app-agent
-install -D -m 644 dist/remote-app-agent.service ~/.config/systemd/user/remote-app-agent.service
+cargo build --release -p roamer-agent
+install -D target/release/roamer-agent ~/.local/bin/roamer-agent
+install -D -m 644 dist/roamer-agent.service ~/.config/systemd/user/roamer-agent.service
 systemctl --user daemon-reload
-systemctl --user enable --now remote-app-agent
+systemctl --user enable --now roamer-agent
 ```
 
 A user service stops when you log out. To keep it running with nobody logged in,
@@ -69,8 +69,8 @@ sudo ufw allow proto udp from 192.168.1.0/24 to any port 47600   # your own netw
 ## 5. Choose the apps
 
 ```sh
-remote-app-agent apps
-remote-app-agent publish org.kde.kate firefox-esr
+roamer-agent apps
+roamer-agent publish org.kde.kate firefox-esr
 ```
 
 Clients see and start only what you publish. **A terminal or a file manager can
@@ -78,12 +78,12 @@ start everything else.** Publish those only if you want that.
 
 ## Options
 
-Put options into the service with `systemctl --user edit remote-app-agent`:
+Put options into the service with `systemctl --user edit roamer-agent`:
 
 ```ini
 [Service]
 ExecStart=
-ExecStart=%h/.local/bin/remote-app-agent serve --scale 150
+ExecStart=%h/.local/bin/roamer-agent serve --scale 150
 ```
 
 - `--scale 150` makes text larger for a client with a high-resolution screen.
@@ -93,10 +93,10 @@ ExecStart=%h/.local/bin/remote-app-agent serve --scale 150
 ## Look for problems
 
 ```sh
-journalctl --user -u remote-app-agent
+journalctl --user -u roamer-agent
 ```
 
-Each running session has a directory in `$XDG_RUNTIME_DIR/remote-app-suite`,
+Each running session has a directory in `$XDG_RUNTIME_DIR/roamer`,
 with Weston's log in `weston.log`.
 
 ## Remove everything
@@ -104,12 +104,12 @@ with Weston's log in `weston.log`.
 This ends all sessions. Save your work first.
 
 ```sh
-systemctl --user disable --now remote-app-agent
-rm ~/.config/systemd/user/remote-app-agent.service ~/.local/bin/remote-app-agent
-rm -rf ~/.config/systemd/user/remote-app-agent.service.d
+systemctl --user disable --now roamer-agent
+rm ~/.config/systemd/user/roamer-agent.service ~/.local/bin/roamer-agent
+rm -rf ~/.config/systemd/user/roamer-agent.service.d
 systemctl --user daemon-reload
-rm -r ~/.local/state/remote-app-suite/agent   # the key, the paired clients and the list of apps
-rm -rf ~/.cache/remote-app-suite/weston-src   # Weston's source
+rm -r ~/.local/state/roamer/agent      # the key, the paired clients and the list of apps
+rm -rf ~/.cache/roamer/weston-src      # Weston's source
 ```
 
 Then undo the system changes that you made:

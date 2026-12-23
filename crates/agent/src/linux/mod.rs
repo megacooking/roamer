@@ -7,7 +7,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use ras_protocol::message::{App, AppId, Session, SessionId};
+use roamer_protocol::message::{App, AppId, Session, SessionId};
 
 use crate::backend::{Backend, BackendError, Stream};
 

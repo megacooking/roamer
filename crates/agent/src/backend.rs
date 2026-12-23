@@ -1,7 +1,7 @@
 //! What a backend has to do. Adding one does not change the protocol.
 
 use async_trait::async_trait;
-use ras_protocol::message::{App, AppId, Session, SessionId};
+use roamer_protocol::message::{App, AppId, Session, SessionId};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// A byte stream to a session's display server.

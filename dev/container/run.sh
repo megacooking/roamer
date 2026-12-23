@@ -26,7 +26,7 @@ while [[ ${1:-} == --* ]]; do
 	esac
 done
 image=${1:?missing image}; shift
-cache=${RAS_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/remote-app-suite}
+cache=${ROAMER_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/roamer}
 root=$cache/$image
 
 case $user in
@@ -45,7 +45,7 @@ exec unshare --map-auto --map-root-user \
 	bwrap --bind "$root" / --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp \
 	--perms 1777 --dir /tmp/.X11-unix \
 	--perms 0755 --dir /run/user --perms 0700 --dir "/run/user/$uid" --chmod 1777 /tmp \
-	--unshare-pid --unshare-ipc --unshare-uts --hostname "ras-$image" --die-with-parent --new-session \
+	--unshare-pid --unshare-ipc --unshare-uts --hostname "roamer-$image" --die-with-parent --new-session \
 	--cap-add ALL --clearenv --setenv PATH /opt/weston/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
 	--setenv HOME "$home" --setenv USER "$user" --setenv LOGNAME "$user" --setenv LANG C.UTF-8 \
 	--setenv XDG_RUNTIME_DIR "/run/user/$uid" \

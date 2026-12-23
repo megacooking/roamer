@@ -29,7 +29,7 @@ Open PowerShell **as administrator**.
 3. Publish one app, Character Map:
 
    ```powershell
-   $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList\Applications\ras-test'
+   $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList\Applications\roamer-test'
    New-Item $key -Force | Out-Null
    New-ItemProperty $key -Name Name -Value 'Character Map' | Out-Null
    New-ItemProperty $key -Name Path -Value 'C:\Windows\System32\charmap.exe' | Out-Null
@@ -55,7 +55,7 @@ Open PowerShell **as administrator**.
    password is not in the command. If it asks for a domain, press Enter.
 
    ```sh
-   xfreerdp3 /v:PC-ADDRESS /u:'USER' /app:program:'||ras-test' \
+   xfreerdp3 /v:PC-ADDRESS /u:'USER' /app:program:'||roamer-test' \
      /cert:deny,fingerprint:sha256:FINGERPRINT +clipboard -multitransport
    ```
 
@@ -85,7 +85,7 @@ fingerprint is not needed.**
 ## Undo
 
 ```powershell
-Remove-Item 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList\Applications\ras-test'
+Remove-Item 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList\Applications\roamer-test'
 ```
 
 If Remote Desktop was off before, turn it off again in Settings > System > Remote

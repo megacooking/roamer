@@ -6,7 +6,7 @@ use std::{
 };
 
 use quinn::{Connection, Endpoint, RecvStream, SendStream, VarInt};
-use ras_protocol::{
+use roamer_protocol::{
     frame::{self, FrameError, MAX_REPLY},
     identity::{Fingerprint, Identity},
     message::{

@@ -3,7 +3,7 @@
 ```
  your computer                                 the host
  ┌────────────────────────────┐                ┌──────────────────────────────┐
- │ remote-app                 │      QUIC      │ remote-app-agent             │
+ │ roamer                     │      QUIC      │ roamer-agent                 │
  │   client core ─────────────┼────────────────┼─ checks ── backend           │
  │      │ 127.0.0.1:random    │  UDP 47600     │               │ Unix socket  │
  │   xfreerdp3                │                │            Weston ── the app │
@@ -15,10 +15,10 @@ project does not contain RDP code or cryptography.
 
 | Crate | What it does |
 |---|---|
-| `ras-protocol` | Messages, QUIC with pinned certificates, pairing |
-| `ras-agent` | The service on the host. All access checks are in `server.rs` |
-| `ras-client-core` | Everything a client needs. A later GUI uses the same crate |
-| `ras-cli` | The command `remote-app` |
+| `roamer-protocol` | Messages, QUIC with pinned certificates, pairing |
+| `roamer-agent` | The service on the host. All access checks are in `server.rs` |
+| `roamer-client-core` | Everything a client needs. A later GUI uses the same crate |
+| `roamer-cli` | The command `roamer` |
 
 ## Protocol
 
@@ -101,4 +101,4 @@ had conflicts and was being split up. It is the better base once it is merged.
 - Two sessions of one app share its settings and files. Firefox, for example,
   needs a second profile for that.
 - An app that hands over to a D-Bus service can leave its session running after
-  its last window is closed. `remote-app close` ends it.
+  its last window is closed. `roamer close` ends it.

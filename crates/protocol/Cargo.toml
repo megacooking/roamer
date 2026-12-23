@@ -1,5 +1,5 @@
 [package]
-name = "ras-protocol"
+name = "roamer-protocol"
 description = "Messages, encryption and pairing shared by the agent and its clients"
 version.workspace = true
 edition.workspace = true

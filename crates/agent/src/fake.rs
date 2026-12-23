@@ -6,7 +6,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use ras_protocol::message::{App, AppId, Connection, Session, SessionId};
+use roamer_protocol::message::{App, AppId, Connection, Session, SessionId};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 

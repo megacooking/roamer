@@ -1,5 +1,5 @@
 [package]
-name = "ras-cli"
+name = "roamer-cli"
 description = "The command-line client"
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "remote-app"
+name = "roamer"
 path = "src/main.rs"
 
 [lints]
@@ -18,7 +18,7 @@ workspace = true
 anyhow.workspace = true
 clap.workspace = true
 directories.workspace = true
-ras-client-core.workspace = true
-ras-protocol.workspace = true
+roamer-client-core.workspace = true
+roamer-protocol.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true

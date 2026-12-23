@@ -1,4 +1,4 @@
-//! The `remote-app` command.
+//! The `roamer` command.
 
 use std::{
     io::{IsTerminal, Write},
@@ -7,13 +7,13 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use ras_client_core::{
+use roamer_client_core::{
     Client, ClientError,
     hosts::{Host, Hosts, with_port},
     viewer::{Viewer, show},
     xfreerdp::XFreeRdp,
 };
-use ras_protocol::{
+use roamer_protocol::{
     message::{AppId, Refusal, Session, SessionId},
     pairing::Code,
 };
@@ -32,7 +32,7 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Pair with a host. Get a code there first, with: remote-app-agent pair
+    /// Pair with a host. Get a code there first, with: roamer-agent pair
     Pair {
         /// The host's name or IP address, with a port if it is not 47600
         address: String,
@@ -43,7 +43,7 @@ enum Command {
     /// List the paired hosts
     Hosts,
     /// Forget a host. To also remove this client there, run on the host:
-    /// remote-app-agent unpair
+    /// roamer-agent unpair
     Forget { host: String },
     /// List the apps that a host has published
     Apps { host: String },
@@ -98,7 +98,7 @@ fn state_directory(chosen: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(chosen) = chosen {
         return Ok(chosen);
     }
-    let directories = directories::ProjectDirs::from("", "", "remote-app-suite")
+    let directories = directories::ProjectDirs::from("", "", "roamer")
         .context("could not find your home directory. Use --state")?;
     let state = directories.state_dir();
     Ok(state.unwrap_or(directories.data_local_dir()).join("client"))
@@ -110,7 +110,7 @@ fn viewers() -> Vec<Box<dyn Viewer>> {
 
 async fn open(hosts: &Hosts, name: &str) -> Result<Client> {
     let host = hosts.get(name)?.with_context(|| {
-        format!("no paired host is called \"{name}\". List them with: remote-app hosts")
+        format!("no paired host is called \"{name}\". List them with: roamer hosts")
     })?;
     Ok(Client::connect(&hosts.identity()?, &host.address, host.fingerprint).await?)
 }
@@ -133,7 +133,7 @@ async fn pair(hosts: &Hosts, address: &str, name: Option<String>) -> Result<()> 
         fingerprint,
     };
     hosts.save(&name, host)?;
-    println!("Paired. See its apps with: remote-app apps {name}");
+    println!("Paired. See its apps with: roamer apps {name}");
     Ok(())
 }
 
@@ -146,7 +146,7 @@ fn this_computer() -> String {
 fn list_hosts(hosts: &Hosts) -> Result<()> {
     let all = hosts.all()?;
     if all.is_empty() {
-        println!("No host is paired. Pair one with: remote-app pair ADDRESS");
+        println!("No host is paired. Pair one with: roamer pair ADDRESS");
     }
     for (name, host) in all {
         println!("{name:<20} {}", host.address);
@@ -159,10 +159,7 @@ fn forget(hosts: &Hosts, name: &str) -> Result<()> {
         bail!("no paired host is called \"{name}\"");
     }
     println!("Forgot {name}. It still trusts this computer until you run there:");
-    println!(
-        "  remote-app-agent unpair {}",
-        hosts.identity()?.fingerprint()
-    );
+    println!("  roamer-agent unpair {}", hosts.identity()?.fingerprint());
     Ok(())
 }
 
@@ -231,7 +228,7 @@ async fn view(client: Client, host: &str, session: &Session) -> Result<()> {
     let Ok(running) = client.sessions().await else {
         bail!(
             "lost the connection to {host}. {app} was not closed. \
-             To show it again: remote-app connect {host} {id}"
+             To show it again: roamer connect {host} {id}"
         );
     };
     client.disconnect().await;
@@ -240,8 +237,8 @@ async fn view(client: Client, host: &str, session: &Session) -> Result<()> {
         return Ok(());
     }
     println!("Disconnected. {app} keeps running on {host}.");
-    println!("  Show it again:  remote-app connect {host} {id}");
-    println!("  End it:         remote-app close {host} {id}");
+    println!("  Show it again:  roamer connect {host} {id}");
+    println!("  End it:         roamer close {host} {id}");
     Ok(shown?)
 }
 

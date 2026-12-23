@@ -1,5 +1,5 @@
 From c16d5f815366c98cbe17f915273c13a5f45aa8a7 Mon Sep 17 00:00:00 2001
-From: remote-app-suite <ras@localhost>
+From: roamer <roamer@localhost>
 Date: Wed, 23 Dec 2026 08:57:30 +0700
 Subject: [PATCH] rdp-backend: create windows that appear while a client
  connects

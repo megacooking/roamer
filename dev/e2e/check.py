@@ -5,7 +5,7 @@ and starts with "ok" or says what is wrong.
 """
 import glob, os, re, shutil, signal, socket, subprocess, time
 
-SESSIONS = "/run/user/1000/remote-app-suite"
+SESSIONS = "/run/user/1000/roamer"
 
 
 def output(*command):
@@ -97,11 +97,11 @@ def nothing_left():
 
 
 def stop():
-    pid = output("pgrep", "-f", "remote-app-agent serve").split()
+    pid = output("pgrep", "-f", "roamer-agent serve").split()
     for one in pid:
         os.kill(int(one), signal.SIGTERM)
     end = time.time() + 15
-    while output("pgrep", "-f", "remote-app-agent serve") and time.time() < end:
+    while output("pgrep", "-f", "roamer-agent serve") and time.time() < end:
         time.sleep(0.1)
     return ([] if pid else ["the agent was not running"]) + nothing_left()
 

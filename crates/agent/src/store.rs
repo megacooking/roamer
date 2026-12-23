@@ -1,6 +1,6 @@
 //! What the agent remembers, in one directory that only this user can read.
 //!
-//! The `remote-app-agent` commands and the running service share these files.
+//! The `roamer-agent` commands and the running service share these files.
 //! The service reads them for every request, so a change counts at once.
 
 use std::{
@@ -9,7 +9,7 @@ use std::{
     time::SystemTime,
 };
 
-use ras_protocol::{
+use roamer_protocol::{
     files::{FileError, PrivateDirectory},
     identity::{Fingerprint, Identity, IdentityError},
     message::AppId,

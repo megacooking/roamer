@@ -24,9 +24,9 @@ use rustls::{
 use crate::identity::{Fingerprint, Identity};
 
 /// Goes into the TLS handshake. It identifies nothing: the fingerprint does.
-pub const SERVER_NAME: &str = "remote-app-suite";
+pub const SERVER_NAME: &str = "roamer";
 // Has no version in it. A TLS error could not say which versions are involved.
-const ALPN: &[u8] = b"remote-app-suite";
+const ALPN: &[u8] = b"roamer";
 /// How long a connection can be silent before both sides give up on it.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 const KEEP_ALIVE: Duration = Duration::from_secs(5);

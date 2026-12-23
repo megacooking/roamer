@@ -1,5 +1,5 @@
 [package]
-name = "ras-agent"
+name = "roamer-agent"
 description = "The service on the host that starts apps and lets paired clients reach them"
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "remote-app-agent"
+name = "roamer-agent"
 path = "src/main.rs"
 
 [lints]
@@ -22,7 +22,7 @@ directories.workspace = true
 quinn.workspace = true
 rand.workspace = true
 hex.workspace = true
-ras-protocol.workspace = true
+roamer-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -37,5 +37,5 @@ rcgen.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-ras-client-core.workspace = true
+roamer-client-core.workspace = true
 tempfile.workspace = true

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, net::Ipv6Addr, path::Path};
 
-use ras_protocol::{
+use roamer_protocol::{
     files::{FileError, PrivateDirectory},
     identity::{Fingerprint, Identity, IdentityError},
 };

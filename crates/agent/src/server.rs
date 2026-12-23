@@ -3,7 +3,7 @@
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use quinn::{Connection, Endpoint, Incoming, RecvStream, SendStream};
-use ras_protocol::{
+use roamer_protocol::{
     frame::{self, FrameError, MAX_REQUEST},
     identity::Fingerprint,
     message::{App, AppId, Open, PairChallenge, PairFinish, Paired, Refusal, Request, SessionId},
@@ -203,7 +203,7 @@ impl ClientStream {
         &self,
         app: AppId,
         take_over: bool,
-    ) -> Result<ras_protocol::message::Session, Refusal> {
+    ) -> Result<roamer_protocol::message::Session, Refusal> {
         // An unpublished app and a missing one look the same to the client.
         let apps = self.shared.published_apps().await?;
         if !apps.iter().any(|published| published.id == app) {

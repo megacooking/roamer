@@ -6,7 +6,7 @@ as_dev() {
 	setpriv --reuid 1000 --regid 1000 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs \
 		env -i PATH="$PATH" LANG=C.UTF-8 USER=dev LOGNAME=dev HOME=/tmp/home XDG_RUNTIME_DIR=/run/user/1000 "$@"
 }
-agent=/bin-debug/remote-app-agent
+agent=/bin-debug/roamer-agent
 # A new home every time. Apps remember things from one run to the next.
 install -d -o 1000 -g 1000 -m 700 /run/user/1000 /tmp/home
 chmod 755 /run/user

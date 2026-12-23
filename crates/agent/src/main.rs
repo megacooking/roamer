@@ -1,4 +1,4 @@
-//! The `remote-app-agent` command.
+//! The `roamer-agent` command.
 
 use std::{
     io::{IsTerminal, Write},
@@ -10,9 +10,9 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 #[cfg(target_os = "linux")]
-use ras_agent::linux::{LinuxBackend, Options};
-use ras_agent::{backend::Backend, fake::FakeBackend, server::Agent, store::Store};
-use ras_protocol::{
+use roamer_agent::linux::{LinuxBackend, Options};
+use roamer_agent::{backend::Backend, fake::FakeBackend, server::Agent, store::Store};
+use roamer_protocol::{
     message::AppId,
     pairing::{MAX_ATTEMPTS, VALID_FOR},
 };
@@ -125,7 +125,7 @@ fn state_directory(chosen: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(chosen) = chosen {
         return Ok(chosen);
     }
-    let directories = directories::ProjectDirs::from("", "", "remote-app-suite")
+    let directories = directories::ProjectDirs::from("", "", "roamer")
         .context("could not find your home directory. Use --state")?;
     let state = directories.state_dir();
     Ok(state.unwrap_or(directories.data_local_dir()).join("agent"))
@@ -188,7 +188,7 @@ async fn apps(store: &Store, backend: &dyn Backend) -> Result<()> {
     {
         println!("? {gone:<40} (published, but not installed)");
     }
-    println!("\n* means published. Publish an app with: remote-app-agent publish APP");
+    println!("\n* means published. Publish an app with: roamer-agent publish APP");
     Ok(())
 }
 
@@ -198,7 +198,7 @@ async fn publish(store: &Store, backend: &dyn Backend, apps: Vec<AppId>) -> Resu
         .iter()
         .find(|id| installed.iter().all(|app| app.id != **id))
     {
-        bail!("there is no app \"{missing}\". List them with: remote-app-agent apps");
+        bail!("there is no app \"{missing}\". List them with: roamer-agent apps");
     }
     for app in apps {
         println!("published {app}");
@@ -222,7 +222,7 @@ fn pair(store: &Store) -> Result<()> {
     let minutes = VALID_FOR.as_secs() / 60;
     println!("Pairing code: {}", code.show());
     println!("It works once, for {minutes} minutes and {MAX_ATTEMPTS} attempts.");
-    println!("On the other computer, run: remote-app pair ADDRESS-OF-THIS-COMPUTER");
+    println!("On the other computer, run: roamer pair ADDRESS-OF-THIS-COMPUTER");
     std::io::stdout().flush()?;
     Ok(())
 }
@@ -230,7 +230,7 @@ fn pair(store: &Store) -> Result<()> {
 fn clients(store: &Store) -> Result<()> {
     let clients = store.clients()?;
     if clients.is_empty() {
-        println!("No client is paired. Pair one with: remote-app-agent pair");
+        println!("No client is paired. Pair one with: roamer-agent pair");
     }
     for client in clients {
         println!("{}  {}", client.fingerprint, client.name);
