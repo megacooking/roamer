@@ -87,3 +87,10 @@ dev/container/run.sh --user root --net host --bind "$PWD:/src" host /src/weston/
 dev/e2e/run.sh
 dev/container/clean.sh                     # deletes the containers
 ```
+
+## Licence
+
+Apache License 2.0. See [LICENSE](LICENSE).
+
+The patches in `weston/patches` contain parts of Weston. Those parts keep
+Weston's own licence, which is in [weston/COPYING](weston/COPYING).

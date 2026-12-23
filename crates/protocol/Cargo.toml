@@ -4,6 +4,7 @@ description = "Messages, encryption and pairing shared by the agent and its clie
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]
