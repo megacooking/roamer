@@ -1,0 +1,12 @@
+# A user service. docs/linux-host.md says how to install and remove it.
+[Unit]
+Description=Runs apps for paired remote-app clients
+
+[Service]
+ExecStart=%h/.local/bin/remote-app-agent serve
+Restart=on-failure
+# The agent ends its sessions itself, apps first. systemd ends what is left.
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

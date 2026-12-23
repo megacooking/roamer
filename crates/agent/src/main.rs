@@ -37,7 +37,8 @@ struct Arguments {
         default_value = "/opt/weston/bin/weston"
     )]
     weston: PathBuf,
-    /// Make apps larger, for a client with a high-resolution screen. In percent
+    /// The size of text in GTK apps, and of everything in Qt apps, in percent. For
+    /// a client with a high-resolution screen. Other apps ignore it
     #[cfg(target_os = "linux")]
     #[arg(long, global = true, value_name = "PERCENT", default_value_t = 100)]
     #[arg(value_parser = clap::value_parser!(u16).range(100..=300))]

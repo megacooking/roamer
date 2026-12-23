@@ -3,6 +3,7 @@ name = "ras-client-core"
 description = "Everything a client does, for the command line now and for GUIs later"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 
 [lints]

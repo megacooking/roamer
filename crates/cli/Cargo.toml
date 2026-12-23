@@ -3,6 +3,7 @@ name = "ras-cli"
 description = "The command-line client"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 
 [[bin]]
