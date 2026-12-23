@@ -549,9 +549,7 @@ impl State {
         if focused.is_some() && self.windows.iter().any(has_focus) {
             return;
         }
-        let top = |window: &&Window| {
-            window.is_shown() && !window.is_popup() && window.mode != Mode::Minimized
-        };
+        let top = |window: &&Window| window.is_shown() && !window.is_popup() && !window.minimized;
         match self.windows.iter().rfind(top).map(|window| window.id) {
             Some(id) => self.activate(id),
             None => self.focus(None),
@@ -592,36 +590,39 @@ impl State {
         if window.mode == mode || window.is_popup() {
             return;
         }
-        // Coming back from the task bar does not change the window itself.
-        let was_minimized = window.mode == Mode::Minimized;
         if window.mode == Mode::Normal && !window.size.is_empty() {
             window.normal = Some(Rectangle::new(window.position, window.size));
         }
         window.mode = mode;
         window.changed = true;
-        if mode == Mode::Minimized {
-            return self.focus_below(id);
-        }
         let area = match mode {
             Mode::Maximized => Some(work_area),
             Mode::Fullscreen => Some(desktop),
-            Mode::Normal | Mode::Minimized => window.normal,
+            Mode::Normal => window.normal,
         };
         if let Some(area) = area {
             window.position = area.loc;
         }
         window.configure(area.map(|area| area.size));
-        if was_minimized {
+    }
+
+    pub fn set_minimized(&mut self, id: u32, minimized: bool) {
+        let window = self.window_mut(id).filter(|window| !window.is_popup());
+        let Some(window) = window.filter(|window| window.minimized != minimized) else {
+            return;
+        };
+        window.minimized = minimized;
+        window.changed = true;
+        if minimized {
+            self.focus_below(id);
+        } else {
             self.activate(id);
         }
     }
 
     fn focus_below(&mut self, id: u32) {
         let next = |window: &&Window| {
-            window.id != id
-                && window.is_shown()
-                && !window.is_popup()
-                && window.mode != Mode::Minimized
+            window.id != id && window.is_shown() && !window.is_popup() && !window.minimized
         };
         match self.windows.iter().rfind(next).map(|window| window.id) {
             Some(id) => self.activate(id),
@@ -635,7 +636,7 @@ impl State {
             return;
         };
         // Only we place popups.
-        if window.is_popup() || area.is_empty() || window.mode == Mode::Minimized {
+        if window.is_popup() || window.minimized {
             return;
         }
         let Some(told) = &mut window.told else { return };
@@ -765,6 +766,10 @@ impl State {
                 self.fit_into_desktop();
                 self.clipboard_joined();
                 for window in &mut self.windows {
+                    // Whoever connects wants to see them. xfreerdp3 sometimes
+                    // misses it when a new window starts out minimized, and
+                    // then never tells that it was brought back.
+                    window.minimized = false;
                     window.forget();
                 }
             }
@@ -795,7 +800,7 @@ impl State {
             let area = match window.mode {
                 Mode::Maximized => work_area,
                 Mode::Fullscreen => desktop,
-                Mode::Normal | Mode::Minimized => {
+                Mode::Normal => {
                     let corner = |position: i32, start: i32, length: i32| {
                         position.min(start + length - 2 * CASCADE).max(start)
                     };
@@ -820,29 +825,29 @@ impl State {
             }
             RailPdu::SystemCommand(command) => match command.command {
                 SystemCommand::Close => self.close(command.window_id),
-                SystemCommand::Minimize => self.set_mode(command.window_id, Mode::Minimized),
-                SystemCommand::Maximize => self.set_mode(command.window_id, Mode::Maximized),
+                SystemCommand::Minimize => self.set_minimized(command.window_id, true),
+                SystemCommand::Maximize => {
+                    self.set_minimized(command.window_id, false);
+                    self.set_mode(command.window_id, Mode::Maximized);
+                }
                 SystemCommand::Restore => self.restore(command.window_id),
                 _ => {}
             },
             RailPdu::WindowMove(change) => {
                 let area = change.rectangle;
-                let (left, top) = (i32::from(area.left), i32::from(area.top));
-                let size = (i32::from(area.right) - left, i32::from(area.bottom) - top);
-                let area = Rectangle::new((left, top).into(), size.into());
-                self.moved_by_client(change.window_id, area);
+                if let Some(area) = from_edges(area.left, area.top, area.right, area.bottom) {
+                    self.moved_by_client(change.window_id, area);
+                }
             }
             RailPdu::ClientSystemParameters(parameters) => {
                 use ironrdp_rail::ClientSystemParameter::WorkArea;
-                if let WorkArea(area) = parameters.parameter {
-                    let (left, top) = (i32::from(area.left), i32::from(area.top));
-                    let size = (i32::from(area.right) - left, i32::from(area.bottom) - top);
-                    let area = Rectangle::new((left, top).into(), size.into());
-                    if let Some(area) = area.intersection(self.desktop()) {
-                        debug!(?area, "the client has this much room");
-                        self.work_area = area;
-                        self.fit_into_desktop();
-                    }
+                if let WorkArea(area) = parameters.parameter
+                    && let Some(area) = from_edges(area.left, area.top, area.right, area.bottom)
+                    && let Some(area) = area.intersection(self.desktop())
+                {
+                    debug!(?area, "the client has this much room");
+                    self.work_area = area;
+                    self.fit_into_desktop();
                 }
             }
             other => debug!(?other, "nothing to do for this message"),
@@ -853,9 +858,9 @@ impl State {
         let Some(window) = self.window(id) else {
             return;
         };
-        // A window that was maximized before it was minimized gets a message
-        // of its own for that.
-        if matches!(window.mode, Mode::Minimized | Mode::Maximized) {
+        if window.minimized {
+            self.set_minimized(id, false);
+        } else if window.mode == Mode::Maximized {
             self.set_mode(id, Mode::Normal);
         }
     }
@@ -906,7 +911,7 @@ impl State {
             let window = &self.windows[at];
             let place = self.area(window).loc;
             let seen = self.link.is_some()
-                && window.mode != Mode::Minimized
+                && !window.minimized
                 && self.has_screen(window.id, window.owner);
             let on_screen = self.play.window.is_some().then_some(place);
             let window = &mut self.windows[at];
@@ -1044,6 +1049,18 @@ impl State {
             self.remove(id);
         }
     }
+}
+
+/// Gives nothing if the client sent something that is not an area.
+fn from_edges<T: Into<i32>>(
+    left: T,
+    top: T,
+    right: T,
+    bottom: T,
+) -> Option<Rectangle<i32, Logical>> {
+    let (left, top) = (left.into(), top.into());
+    let (width, height) = (right.into() - left, bottom.into() - top);
+    (width > 0 && height > 0).then(|| Rectangle::new((left, top).into(), (width, height).into()))
 }
 
 pub fn clamp(value: i32) -> i16 {
@@ -1208,6 +1225,15 @@ pub fn new_client_data() -> Arc<ClientState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_real_areas_are_taken_from_the_client() {
+        let area = Rectangle::new((-5, 10).into(), (15, 20).into());
+        assert_eq!(from_edges(-5_i16, 10, 10, 30), Some(area));
+        assert_eq!(from_edges(0_u16, 900, 1300, 0), None);
+        assert_eq!(from_edges(i16::MAX, 0, i16::MIN, 10), None);
+        assert_eq!(from_edges(3_i16, 3, 3, 30), None);
+    }
 
     fn dragged(edge: MoveSizeType, x: i32, y: i32) -> (i32, i32, i32, i32) {
         let change = Resize {

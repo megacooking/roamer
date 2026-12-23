@@ -51,7 +51,6 @@ pub enum Role {
 pub enum Mode {
     #[default]
     Normal,
-    Minimized,
     Maximized,
     Fullscreen,
 }
@@ -60,6 +59,7 @@ pub enum Mode {
 pub struct Shown {
     pub area: Rectangle<i32, Logical>,
     pub mode: Mode,
+    pub minimized: bool,
     pub role: Role,
     pub title: String,
     pub owner: Option<u32>,
@@ -88,8 +88,8 @@ impl Shown {
 
     fn show_state(&self) -> ShowState {
         match self.mode {
+            _ if self.minimized => ShowState::Minimized,
             Mode::Normal | Mode::Fullscreen => ShowState::Show,
-            Mode::Minimized => ShowState::Minimized,
             Mode::Maximized => ShowState::Maximized,
         }
     }
@@ -236,6 +236,7 @@ mod tests {
         Shown {
             area: Rectangle::new((10, 20).into(), (width, 100).into()),
             mode: Mode::Normal,
+            minimized: false,
             role: Role::Window,
             title: "A window".to_owned(),
             owner: None,

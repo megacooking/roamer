@@ -85,7 +85,7 @@ impl State {
 
     pub fn window_under(&self, position: Point<f64, Logical>) -> Option<u32> {
         let under = |window: &&crate::window::Window| {
-            window.mode != Mode::Minimized && self.area(window).to_f64().contains(position)
+            !window.minimized && self.area(window).to_f64().contains(position)
         };
         self.windows.iter().rfind(under).map(|window| window.id)
     }
@@ -176,7 +176,7 @@ impl State {
                 .window(id)
                 .is_some_and(|window| window.mode == Mode::Maximized);
             match part {
-                Part::Minimize => self.set_mode(id, Mode::Minimized),
+                Part::Minimize => self.set_minimized(id, true),
                 Part::Maximize if is_maximized => self.set_mode(id, Mode::Normal),
                 Part::Maximize => self.set_mode(id, Mode::Maximized),
                 Part::Close => self.close(id),

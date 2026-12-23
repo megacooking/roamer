@@ -277,11 +277,15 @@ impl XwmHandler for State {
     }
 
     fn minimize_request(&mut self, _: XwmId, surface: X11Surface) {
-        self.set_x11_mode(&surface, Mode::Minimized);
+        if let Some(id) = self.find_x11(&surface) {
+            self.set_minimized(id, true);
+        }
     }
 
     fn unminimize_request(&mut self, _: XwmId, surface: X11Surface) {
-        self.set_x11_mode(&surface, Mode::Normal);
+        if let Some(id) = self.find_x11(&surface) {
+            self.set_minimized(id, false);
+        }
     }
 
     fn resize_request(&mut self, _: XwmId, surface: X11Surface, _: u32, edge: ResizeEdge) {

@@ -109,7 +109,7 @@ impl XdgShellHandler for State {
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         if let Some(id) = self.window_of(surface.wl_surface()) {
-            self.set_mode(id, Mode::Minimized);
+            self.set_minimized(id, true);
         }
     }
 

@@ -6,8 +6,10 @@ use std::{
     fs::File,
     io::BufReader,
     os::unix::net::UnixListener,
+    panic::AssertUnwindSafe,
     path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    task::Poll,
     thread,
     time::{Duration, Instant},
 };
@@ -294,15 +296,15 @@ async fn serve(
         let events = server.event_sender().clone();
         info!("a client connects");
         {
-            let mut connection = std::pin::pin!(server.run_connection(stream));
+            let mut connection = std::pin::pin!(survive(server.run_connection(stream)));
             tokio::select! {
-                result = &mut connection => report(&result),
+                result = &mut connection => report(result.as_ref()),
                 next = listener.accept() => {
                     waiting = Some(next?.0);
                     info!("another client takes over");
                     let _ = events.send(ServerEvent::EvictedByOtherConnection);
                     match tokio::time::timeout(LEAVE_TIMEOUT, connection).await {
-                        Ok(result) => report(&result),
+                        Ok(result) => report(result.as_ref()),
                         Err(_) => debug!("the old client did not answer"),
                     }
                 }
@@ -312,11 +314,25 @@ async fn serve(
     }
 }
 
-fn report(result: &ServerResult<()>) {
+fn report(result: Option<&ServerResult<()>>) {
     match result {
-        Ok(()) => info!("the client has left"),
-        Err(error) => info!(%error, "lost the client"),
+        Some(Ok(())) => info!("the client has left"),
+        Some(Err(error)) => info!(%error, "lost the client"),
+        None => warn!("lost the client, because serving it failed"),
     }
+}
+
+/// A connection must never take the apps with it. Gives nothing after a panic.
+async fn survive<T>(connection: impl Future<Output = T>) -> Option<T> {
+    let mut connection = std::pin::pin!(connection);
+    std::future::poll_fn(|context| {
+        let poll = AssertUnwindSafe(|| connection.as_mut().poll(context));
+        match std::panic::catch_unwind(poll) {
+            Ok(poll) => poll.map(Some),
+            Err(_) => Poll::Ready(None),
+        }
+    })
+    .await
 }
 
 /// A server for one connection. It shares nothing with the one before.
@@ -632,4 +648,19 @@ impl SvcServerProcessor for RailChannel {}
 
 fn message(pdu: RailPdu) -> SvcMessage {
     SvcMessage::from(pdu).with_flags(ChannelFlags::SHOW_PROTOCOL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failure_ends_only_the_connection() {
+        assert_eq!(survive(async { 1 }).await, Some(1));
+        let broken = async {
+            tokio::task::yield_now().await;
+            panic!("as if a message were broken");
+        };
+        assert_eq!(survive::<()>(broken).await, None);
+    }
 }

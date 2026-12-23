@@ -137,8 +137,15 @@ def use():
     assert editor.id not in left and terminal.id in left
     passed("closing needs a yes, ends one app, and leaves the other")
 
+    _, x, y, w, h = screen.wait_for(lambda w: len(w) == 1, "the terminal")[0]
+    screen.drag(x + 100, y + 15, x - 300, y + 15)
+    _, x, y, w, h = screen.windows()[0]
+    screen.click(x + w - 76, y + 15)
+    screen.wait_for(lambda w: len(w) == 0, "the terminal is minimized")
     terminal = Shown("connect", "box", terminal.id)
     windows = screen.wait_for(lambda w: len(w) == 1, "the terminal is back")
+    assert screen.count((255, 255, 255)) > 100_000
+    passed("connecting again shows a minimized window")
     _, x, y, w, h = windows[0]
     screen.click(x + w // 2, y + h // 2)
     screen.type("exit")

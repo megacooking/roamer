@@ -25,7 +25,7 @@ use tracing::info;
 use crate::{
     focus::Focus,
     present::ToPresenter,
-    shown::{self, Mode},
+    shown,
     state::{self, State},
 };
 
@@ -131,7 +131,7 @@ impl State {
             .filter(|_| self.link.is_some());
         let is_shown = self.play.window.is_none_or(|id| {
             self.window(id)
-                .is_some_and(|window| window.is_shown() && window.mode != Mode::Minimized)
+                .is_some_and(|window| window.is_shown() && !window.minimized)
         });
         let pressed = !self.buttons.is_empty();
         match self.play.next(holder, is_shown, pressed, now) {

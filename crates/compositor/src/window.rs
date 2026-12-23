@@ -59,6 +59,8 @@ pub struct Window {
     /// as long as there is nothing to show.
     pub size: Size<i32, Logical>,
     pub mode: Mode,
+    /// The mode is what it comes back to.
+    pub minimized: bool,
     pub title: String,
     /// It has the keyboard, or one of its menus has.
     active: bool,
@@ -91,6 +93,7 @@ impl Window {
             position: Point::default(),
             size: Size::default(),
             mode: Mode::Normal,
+            minimized: false,
             title: String::new(),
             active: false,
             hover: None,
@@ -222,6 +225,7 @@ impl Window {
         Shown {
             area,
             mode: self.mode,
+            minimized: self.minimized,
             role: match (self.is_popup(), self.owner) {
                 (true, _) => Role::Popup,
                 (false, Some(_)) => Role::Dialog,
