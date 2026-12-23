@@ -1,0 +1,64 @@
+# Tools
+ca-certificates
+passwd
+git
+build-essential
+meson
+ninja-build
+pkgconf
+procps
+iproute2
+strace
+python3
+x11-utils
+gdb
+util-linux
+# Weston build dependencies
+libwayland-dev
+wayland-protocols
+libxkbcommon-dev
+libpixman-1-dev
+libinput-dev
+libevdev-dev
+libudev-dev
+libdrm-dev
+libcairo2-dev
+libpango1.0-dev
+libpng-dev
+libjpeg-dev
+libwebp-dev
+librsvg2-dev
+libglib2.0-dev
+libdbus-1-dev
+libssl-dev
+freerdp3-dev
+libwinpr3-dev
+libpulse-dev
+libxcb1-dev
+libxcb-composite0-dev
+libxcb-xfixes0-dev
+libxcb-xkb-dev
+libxcb-shape0-dev
+libx11-dev
+libx11-xcb-dev
+libxcursor-dev
+# Runtime
+xwayland
+# Xwayland aborts at start without these
+libegl1
+libgl1-mesa-dri
+xkb-data
+dbus
+dbus-user-session
+dbus-x11
+adwaita-icon-theme
+fonts-dejavu-core
+# Test applications. gnome-text-editor is a single-instance D-Bus app.
+foot
+mousepad
+gnome-text-editor
+x11-apps
+xterm
+zenity
+wl-clipboard
+xclip

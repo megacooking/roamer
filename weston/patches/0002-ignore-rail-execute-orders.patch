@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: remote-app-suite <ras@localhost>
+Date: Wed, 23 Dec 2026 08:09:48 +0700
+Subject: [PATCH] Ignore RAIL execute orders from the RDP client
+
+The RDP client could name any executable on the host and the shell
+started it. Only the process that owns the compositor may start apps.
+---
+ include/libweston/backend-rdp.h |  4 --
+ libweston/backend-rdp/rdp.h     |  2 -
+ libweston/backend-rdp/rdprail.c | 91 ++++-----------------------------
+ rdprail-shell/shell.c           |  8 ---
+ 4 files changed, 10 insertions(+), 95 deletions(-)
+
+diff --git a/include/libweston/backend-rdp.h b/include/libweston/backend-rdp.h
+index 2140ac05..5fb0de8e 100644
+--- a/include/libweston/backend-rdp.h
++++ b/include/libweston/backend-rdp.h
+@@ -110,10 +110,6 @@ struct weston_rdprail_shell_api {
+ 	  */
+ 	void (*request_window_icon)(struct weston_surface *surface);
+ 
+-	/** Request launch shell process
+-	  */
+-	struct wl_client* (*request_launch_shell_process)(void *shell_context, char *exec_name);
+-
+ 	/** Query window geometry
+ 	  */
+ 	void (*get_window_geometry)(struct weston_surface *surface, struct weston_geometry *geometry);
+diff --git a/libweston/backend-rdp/rdp.h b/libweston/backend-rdp/rdp.h
+index 245c2f5f..bfa903d6 100644
+--- a/libweston/backend-rdp/rdp.h
++++ b/libweston/backend-rdp/rdp.h
+@@ -247,8 +247,6 @@ struct rdp_peer_context {
+ 	uint32_t currentFrameId;
+ 	uint32_t acknowledgedFrameId;
+ 	bool isAcknowledgedSuspended;
+-	struct wl_client *clientExec;
+-	struct wl_listener clientExec_destroy_listener;
+ 	struct weston_surface *cursorSurface;
+ 
+ 	// list of outstanding event_source sent from FreeRDP thread to display loop.
+diff --git a/libweston/backend-rdp/rdprail.c b/libweston/backend-rdp/rdprail.c
+index 812d540d..46a62131 100644
+--- a/libweston/backend-rdp/rdprail.c
++++ b/libweston/backend-rdp/rdprail.c
+@@ -158,20 +158,6 @@ rail_client_Handshake(RailServerContext *context, const RAIL_HANDSHAKE_ORDER *ha
+ 	return CHANNEL_RC_OK;
+ }
+ 
+-static void
+-rail_ClientExec_destroy(struct wl_listener *listener, void *data)
+-{
+-	RdpPeerContext *peer_ctx = container_of(listener, RdpPeerContext,
+-						clientExec_destroy_listener);
+-	struct rdp_backend *b = peer_ctx->rdpBackend;
+-
+-	rdp_debug(b, "Client ExecOrder program terminated\n");
+-
+-	wl_list_remove(&peer_ctx->clientExec_destroy_listener.link);
+-	peer_ctx->clientExec_destroy_listener.notify = NULL;
+-	peer_ctx->clientExec = NULL;
+-}
+-
+ static void
+ rail_client_Exec_callback(bool freeOnly, void *arg)
+ {
+@@ -180,81 +166,29 @@ rail_client_Exec_callback(bool freeOnly, void *arg)
+ 	freerdp_peer *client = data->client;
+ 	RdpPeerContext *peer_ctx = (RdpPeerContext *)client->context;
+ 	struct rdp_backend *b = peer_ctx->rdpBackend;
+-	const struct weston_rdprail_shell_api *api = b->rdprail_shell_api;
+-	UINT result = RAIL_EXEC_E_FAIL;
+ 	RAIL_EXEC_RESULT_ORDER orderResult = {};
+-	/* RemoteApplicationProgram is `const char *` in the 3.x rail.h struct
+-	 * even though the buffer we receive here is one we own (allocated and
+-	 * strcpy'd by rail_client_Exec below before dispatch). Track it as a
+-	 * mutable pointer so we can free/replace it without warnings. */
+-	char *remoteProgramAndArgs = (char *)exec->RemoteApplicationProgram;
+-
+-	rdp_debug(b, "Client ExecOrder:0x%08X, Program:%s, WorkingDir:%s, RemoteApplicationArguments:%s\n",
+-		  (UINT)exec->flags,
+-		  exec->RemoteApplicationProgram,
+-		  exec->RemoteApplicationWorkingDir,
+-		  exec->RemoteApplicationArguments);
+-
+-	assert_compositor_thread(peer_ctx->rdpBackend);
+-
+-	if (!freeOnly &&
+-	    exec->RemoteApplicationProgram) {
+-		if (!utf8_string_to_rail_string(exec->RemoteApplicationProgram, &orderResult.exeOrFile))
+-			goto send_result;
+-
+-		if (exec->RemoteApplicationArguments) {
+-			/* construct remote program path and arguments */
+-			remoteProgramAndArgs = malloc(strlen(exec->RemoteApplicationProgram) +
+-						      strlen(exec->RemoteApplicationArguments) +
+-						      2); /* space between program and args + null terminate. */
+-			if (!remoteProgramAndArgs)
+-				goto send_result;
+-			sprintf(remoteProgramAndArgs, "%s %s", exec->RemoteApplicationProgram, exec->RemoteApplicationArguments);
+-		}
+-
+-		/* TODO: server state machine, wait until activation complated */
+-		while (!peer_ctx->activationRailCompleted)
+-			usleep(10000);
+ 
+-		/* launch the process specified by RDP client. */
+-		rdp_debug(b, "Client ExecOrder launching %s\n", remoteProgramAndArgs);
+-		if (api && api->request_launch_shell_process) {
+-			peer_ctx->clientExec =
+-				api->request_launch_shell_process(b->rdprail_shell_context,
+-								  remoteProgramAndArgs);
+-		}
+-		if (peer_ctx->clientExec) {
+-			assert(!peer_ctx->clientExec_destroy_listener.notify);
+-			peer_ctx->clientExec_destroy_listener.notify = rail_ClientExec_destroy;
+-			wl_client_add_destroy_listener(peer_ctx->clientExec,
+-						       &peer_ctx->clientExec_destroy_listener);
+-			result = RAIL_EXEC_S_OK;
+-		} else {
+-			rdp_debug_error(b, "%s: fail to launch shell process %s\n",
+-					__func__, remoteProgramAndArgs);
+-		}
+-	}
++	assert_compositor_thread(b);
+ 
+-send_result:
++	/* Never start a program because the RDP client asked for it. The
++	 * process that owns this compositor decides what runs. RemoteApp
++	 * clients always send this order and disconnect when it fails, so
++	 * report success without doing anything. */
++	rdp_debug(b, "Client ExecOrder ignored\n");
+ 
+-	if (!freeOnly) {
++	if (!freeOnly && exec->RemoteApplicationProgram &&
++	    utf8_string_to_rail_string(exec->RemoteApplicationProgram, &orderResult.exeOrFile)) {
+ 		orderResult.flags = exec->flags;
+-		orderResult.execResult = result;
++		orderResult.execResult = RAIL_EXEC_S_OK;
+ 		orderResult.rawResult = 0;
+ 		peer_ctx->rail_server_context->ServerExecResult(peer_ctx->rail_server_context,
+-							       &orderResult);
++								&orderResult);
+ 	}
+ 
+ 	free(orderResult.exeOrFile.string);
+-	if (remoteProgramAndArgs != exec->RemoteApplicationProgram)
+-		free(remoteProgramAndArgs);
+-	/* These buffers were xmalloc'd by rail_client_Exec; the const-ness of
+-	 * the struct fields is a 3.x rail.h contract for the caller, not for
+-	 * ourselves as the owner. Cast away const to free. */
+ 	free((char *)exec->RemoteApplicationProgram);
+ 	free((char *)exec->RemoteApplicationWorkingDir);
+ 	free((char *)exec->RemoteApplicationArguments);
+-
+ 	free(data);
+ }
+ 
+@@ -4040,11 +3974,6 @@ rdp_rail_peer_context_free(freerdp_peer *client, RdpPeerContext *context)
+ 		context->rail_server_context = NULL;
+ 	}
+ 
+-	if (context->clientExec_destroy_listener.notify) {
+-		wl_list_remove(&context->clientExec_destroy_listener.link);
+-		context->clientExec_destroy_listener.notify = NULL;
+-	}
+-
+ 	if (context->idle_listener.notify) {
+ 		wl_list_remove(&context->idle_listener.link);
+ 		context->idle_listener.notify = NULL;
+diff --git a/rdprail-shell/shell.c b/rdprail-shell/shell.c
+index 75fc8367..50f8e0da 100644
+--- a/rdprail-shell/shell.c
++++ b/rdprail-shell/shell.c
+@@ -4875,13 +4875,6 @@ shell_backend_request_window_icon(struct weston_surface *surface)
+ 	shsurf->icon.is_default_icon_used = false;
+ }
+ 
+-static struct wl_client *
+-shell_backend_launch_shell_process(void *shell_context, char *exec_name)
+-{
+-	struct desktop_shell *shell = (struct desktop_shell *)shell_context;
+-	return weston_client_start(shell->compositor, exec_name);
+-}
+-
+ static void
+ shell_backend_get_window_geometry(struct weston_surface *surface, struct weston_geometry *geometry)
+ {
+@@ -4923,7 +4916,6 @@ static const struct weston_rdprail_shell_api rdprail_shell_api = {
+ 	.start_app_list_update = shell_backend_start_app_list_update,
+ 	.stop_app_list_update = shell_backend_stop_app_list_update,
+ 	.request_window_icon = shell_backend_request_window_icon,
+-	.request_launch_shell_process = shell_backend_launch_shell_process,
+ 	.get_window_geometry = shell_backend_get_window_geometry,
+ 	.request_window_minmax_info = shell_send_minmax_info,
+ };
+-- 
+2.55.0
+

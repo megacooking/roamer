@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: remote-app-suite <ras@localhost>
+Date: Wed, 23 Dec 2026 08:09:08 +0700
+Subject: [PATCH] rdp-backend: clear audio pointers after teardown
+
+---
+ libweston/backend-rdp/rdp.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/libweston/backend-rdp/rdp.c b/libweston/backend-rdp/rdp.c
+index 0c0dbcd9..6189e373 100644
+--- a/libweston/backend-rdp/rdp.c
++++ b/libweston/backend-rdp/rdp.c
+@@ -1270,10 +1270,14 @@ xf_peer_activate(freerdp_peer* client)
+ error_exit:
+ 
+ 	rdp_clipboard_destroy(peerCtx);
+-	if (freerdp_settings_get_bool(settings, FreeRDP_AudioPlayback) && peerCtx->audio_out_private)
++	if (freerdp_settings_get_bool(settings, FreeRDP_AudioPlayback) && peerCtx->audio_out_private) {
+ 		b->audio_out_teardown(peerCtx->audio_out_private);
+-	if (freerdp_settings_get_bool(settings, FreeRDP_AudioCapture) && peerCtx->audio_in_private)
++		peerCtx->audio_out_private = NULL;
++	}
++	if (freerdp_settings_get_bool(settings, FreeRDP_AudioCapture) && peerCtx->audio_in_private) {
+ 		b->audio_in_teardown(peerCtx->audio_in_private);
++		peerCtx->audio_in_private = NULL;
++	}
+ 	rdp_rail_peer_context_free(client, peerCtx);
+ 	rdp_drdynvc_destroy(peerCtx);
+ 
+-- 
+2.55.0
+
