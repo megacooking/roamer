@@ -137,8 +137,13 @@ dev/container/clean.sh                 # deletes the containers
 
 ## Licence
 
-Apache License 2.0. See [LICENSE](LICENSE).
+| Part | Licence |
+|---|---|
+| `roamer-compositor`, in `crates/compositor` | GNU General Public License, version 3 or any later version. See [its LICENSE](crates/compositor/LICENSE) |
+| Everything else | Apache License 2.0. See [LICENSE](LICENSE) |
 
-`roamer-compositor` uses FFmpeg's libavcodec from the host. Many distributions,
-Debian among them, build that with parts under the GPL, such as x264. This matters
-if you want to give away the compositor together with those libraries.
+The compositor uses FFmpeg's libavcodec from the host. Many distributions, Debian
+among them, build that with parts under the GPL, such as x264. A built compositor
+that comes with those libraries is under the GPL anyway, so its source is too.
+
+The agent starts the compositor as a separate program and shares no code with it.

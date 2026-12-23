@@ -4,7 +4,7 @@ description = "A Wayland compositor that shows every window of a session on an R
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "GPL-3.0-or-later"
 publish.workspace = true
 
 [lints]
