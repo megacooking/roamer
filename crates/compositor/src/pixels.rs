@@ -19,7 +19,6 @@ pub const BYTES: usize = 4;
 pub enum Pixels {
     /// Of an app, which gets it back when this is dropped.
     Buffer(Buffer),
-    #[cfg_attr(not(test), expect(dead_code))]
     Image(Arc<Image>),
 }
 

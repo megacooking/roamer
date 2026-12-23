@@ -5,7 +5,10 @@
 
 use std::{
     collections::HashMap,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
     thread,
     time::Instant,
 };
@@ -19,9 +22,10 @@ use smithay::{
 use tracing::{debug, warn};
 
 use crate::{
-    pixels::{Canvas, Layer},
+    pixels::{Canvas, Image, Layer, Pixels},
     planar,
     rdp::Link,
+    title::{self, Painter, TitleBar},
 };
 
 pub enum ToPresenter {
@@ -39,6 +43,8 @@ pub struct Frame {
     pub size: Size<i32, Logical>,
     /// From the bottom to the top.
     pub layers: Vec<Layer>,
+    /// Drawn at the top, over the layers.
+    pub title_bar: Option<TitleBar>,
     /// The changed parts, in the window's coordinates.
     pub damage: Vec<Rectangle<i32, Logical>>,
 }
@@ -58,6 +64,7 @@ struct Presenter {
     to_main: Sender<Done>,
     link: Option<Link>,
     windows: HashMap<u32, Window>,
+    painter: Painter,
     started: Instant,
 }
 
@@ -66,6 +73,7 @@ struct Window {
     canvas: Canvas,
     /// The client's surface, which has the size of the canvas.
     surface: Option<u16>,
+    title_bar: Option<(TitleBar, Arc<Image>)>,
     /// Waits until the client has shown earlier frames.
     waiting: Option<Frame>,
 }
@@ -76,6 +84,7 @@ impl Presenter {
             to_main,
             link: None,
             windows: HashMap::new(),
+            painter: Painter::default(),
             started: Instant::now(),
         }
     }
@@ -163,6 +172,10 @@ impl Presenter {
             .iter()
             .filter_map(|area| area.intersection(whole))
             .collect();
+        if let Some(title_bar) = frame.title_bar.take() {
+            let layer = window.title_layer(title_bar, &mut self.painter);
+            frame.layers.push(layer);
+        }
         for area in &damage {
             window.canvas.draw(&frame.layers, *area);
         }
@@ -186,6 +199,26 @@ impl Presenter {
             }
         }
         self.done(id);
+    }
+}
+
+impl Window {
+    fn title_layer(&mut self, bar: TitleBar, painter: &mut Painter) -> Layer {
+        let width = bar.width;
+        let image = match &self.title_bar {
+            Some((old, image)) if *old == bar => image.clone(),
+            _ => {
+                let image = Arc::new(painter.paint(&bar));
+                self.title_bar = Some((bar, image.clone()));
+                image
+            }
+        };
+        let area = Rectangle::from_size((width, title::HEIGHT).into());
+        Layer {
+            pixels: Pixels::Image(image),
+            source: area.to_f64(),
+            area,
+        }
     }
 }
 

@@ -11,6 +11,7 @@ use smithay::{
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{IsAlive, Serial},
     wayland::seat::WaylandFocus,
+    xwayland::X11Surface,
 };
 
 use crate::state::State;
@@ -18,12 +19,14 @@ use crate::state::State;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Focus {
     Wayland(WlSurface),
+    X11(X11Surface),
 }
 
 impl Focus {
     fn target(&self) -> &dyn Target {
         match self {
             Self::Wayland(surface) => surface,
+            Self::X11(surface) => surface,
         }
     }
 }
@@ -136,6 +139,7 @@ impl IsAlive for Focus {
     fn alive(&self) -> bool {
         match self {
             Self::Wayland(surface) => surface.alive(),
+            Self::X11(surface) => surface.alive(),
         }
     }
 }
@@ -144,6 +148,7 @@ impl WaylandFocus for Focus {
     fn wl_surface(&self) -> Option<Cow<'_, WlSurface>> {
         match self {
             Self::Wayland(surface) => Some(Cow::Borrowed(surface)),
+            Self::X11(surface) => surface.wl_surface().map(Cow::Owned),
         }
     }
 }

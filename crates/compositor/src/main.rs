@@ -14,7 +14,10 @@ mod present;
 mod rdp;
 mod shown;
 mod state;
+mod title;
 mod window;
+mod xdg;
+mod xwayland;
 
 use std::{
     io::Write,
@@ -76,6 +79,8 @@ fn main() -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let arguments = Arguments::parse();
+    // Nobody else may connect to a socket that is made here.
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     // SAFETY: the one who started this passed the descriptor for this purpose,
     // and nothing else here uses it.
     #[expect(unsafe_code)]
@@ -146,8 +151,14 @@ fn main() -> anyhow::Result<()> {
         shown,
     )?;
 
-    println!("ready");
-    std::io::stdout().flush()?;
+    // Whoever started this waits for a line with the X display, if there is one.
+    xwayland::start(&handle, &state.display, |display| {
+        match display {
+            Some(number) => println!("ready :{number}"),
+            None => println!("ready"),
+        }
+        let _ = std::io::stdout().flush();
+    });
     events.run(None, &mut state, State::refresh)?;
     Ok(())
 }

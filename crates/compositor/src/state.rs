@@ -23,21 +23,18 @@ use smithay::{
             LoopHandle, RegistrationToken,
             timer::{TimeoutAction, Timer},
         },
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
             Client, DisplayHandle, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
-            protocol::{
-                wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
-            },
+            protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
         },
     },
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size, Transform},
     wayland::{
         buffer::BufferHandler,
         compositor::{
             CompositorClientState, CompositorHandler, CompositorState, get_parent,
-            is_sync_subsurface, with_states,
+            is_sync_subsurface,
         },
         cursor_shape::CursorShapeManagerState,
         output::{OutputHandler, OutputManagerState},
@@ -48,15 +45,14 @@ use smithay::{
                 set_data_device_focus,
             },
         },
-        shell::xdg::{
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            XdgToplevelSurfaceData,
-        },
+        shell::xdg::{PopupSurface, XdgShellState, decoration::XdgDecorationState},
         shm::{ShmHandler, ShmState},
         single_pixel_buffer::SinglePixelBufferState,
         tablet_manager::TabletSeatHandler,
         viewporter::ViewporterState,
+        xwayland_shell::XWaylandShellState,
     },
+    xwayland::{X11Wm, XWaylandClientData},
 };
 use tracing::{debug, info, warn};
 
@@ -67,6 +63,7 @@ use crate::{
     present::ToPresenter,
     rdp::{self, FromClient, Link},
     shown::{self, Mode},
+    title::Part,
     window::{Kind, Window},
 };
 
@@ -78,8 +75,6 @@ const UNSEEN_INTERVAL: Duration = Duration::from_millis(200);
 const CASCADE: i32 = 32;
 /// How far the pointer goes before a maximized window comes off.
 const DRAG_START: i32 = 8;
-/// How long an app may take to draw itself in a new size.
-const RESIZE_TIME: Duration = Duration::from_millis(500);
 
 pub struct State {
     pub handle: LoopHandle<'static, Self>,
@@ -89,7 +84,7 @@ pub struct State {
     interval: Duration,
 
     compositor: CompositorState,
-    xdg_shell: XdgShellState,
+    pub xdg_shell: XdgShellState,
     shm: ShmState,
     seats: SeatState<Self>,
     data_device: DataDeviceState,
@@ -98,6 +93,7 @@ pub struct State {
         ViewporterState,
         SinglePixelBufferState,
         CursorShapeManagerState,
+        XdgDecorationState,
     ),
     pub keyboard: KeyboardHandle<Self>,
     pub pointer: PointerHandle<Self>,
@@ -106,25 +102,29 @@ pub struct State {
     output: Output,
 
     /// The part of the desktop that panels leave free.
-    work_area: Rectangle<i32, Logical>,
+    pub work_area: Rectangle<i32, Logical>,
     /// From the bottom to the top.
     pub windows: Vec<Window>,
     next_id: u32,
     placed: i32,
     /// Popups that close when the user clicks elsewhere, the newest last.
-    grabs: Vec<PopupSurface>,
-    moving: Option<Move>,
+    pub grabs: Vec<PopupSurface>,
+    pub moving: Option<Move>,
+    /// The last press on one of our frames.
+    pub pressed: Option<((u32, Part), Instant)>,
     resizing: Option<Resize>,
 
-    cursor: Cursor,
+    pub cursor: Cursor,
     pub link: Option<Link>,
+    pub xwm: Option<X11Wm>,
+    pub xwayland_shell: XWaylandShellState,
     presenter: mpsc::Sender<ToPresenter>,
     wake: Option<(Instant, RegistrationToken)>,
 }
 
 /// The user drags a window. We move it, because the client would not say exactly
 /// where it ends up.
-struct Move {
+pub struct Move {
     window: u32,
     /// Where the pointer is in the window.
     inside: Point<i32, Logical>,
@@ -210,6 +210,7 @@ impl State {
             compositor: CompositorState::new_v6::<Self>(&display),
             xdg_shell: XdgShellState::new::<Self>(&display),
             shm: ShmState::new::<Self>(&display, []),
+            xwayland_shell: XWaylandShellState::new::<Self>(&display),
             seats,
             data_device: DataDeviceState::new::<Self>(&display),
             _globals: (
@@ -217,6 +218,7 @@ impl State {
                 ViewporterState::new::<Self>(&display),
                 SinglePixelBufferState::new::<Self>(&display),
                 CursorShapeManagerState::new::<Self>(&display),
+                XdgDecorationState::new::<Self>(&display),
             ),
             display,
             keyboard,
@@ -229,9 +231,11 @@ impl State {
             placed: 0,
             grabs: Vec::new(),
             moving: None,
+            pressed: None,
             resizing: None,
             cursor: Cursor::new(),
             link: None,
+            xwm: None,
             presenter,
             wake: None,
         };
@@ -281,7 +285,7 @@ impl State {
     }
 
     /// The window that a surface belongs to, at any depth.
-    fn window_of(&self, surface: &WlSurface) -> Option<u32> {
+    pub fn window_of(&self, surface: &WlSurface) -> Option<u32> {
         let mut root = surface.clone();
         while let Some(parent) = get_parent(&root) {
             root = parent;
@@ -297,13 +301,13 @@ impl State {
         id
     }
 
-    fn remove(&mut self, id: u32) {
+    pub fn remove(&mut self, id: u32) {
         let Some(at) = self.windows.iter().position(|window| window.id == id) else {
             return;
         };
         let window = self.windows.remove(at);
         let focus = self.keyboard.current_focus();
-        let had_focus = focus.is_some() && focus == window.surface().map(Focus::Wayland);
+        let had_focus = focus.is_some() && focus == window.focus();
         self.hide(window.id, window.told.is_some());
         for other in &mut self.windows {
             if other.owner == Some(id) {
@@ -332,11 +336,11 @@ impl State {
     pub fn area(&self, window: &Window) -> Rectangle<i32, Logical> {
         let mut position = window.position;
         let mut window_or_owner = window;
-        while window_or_owner.is_popup() {
+        while let Kind::Popup(_) = window_or_owner.kind {
             let Some(owner) = window_or_owner.owner.and_then(|id| self.window(id)) else {
                 break;
             };
-            position += owner.position;
+            position += owner.position + Point::from((0, owner.bar_height()));
             window_or_owner = owner;
         }
         Rectangle::new(position, window.size)
@@ -384,18 +388,29 @@ impl State {
             }
         }
         self.windows.sort_by_key(|window| ids.contains(&window.id));
+        let Some(xwm) = &mut self.xwm else { return };
+        for window in self
+            .windows
+            .iter()
+            .filter(|window| ids.contains(&window.id))
+        {
+            // Xwayland decides by its own order which window the pointer is in.
+            if let Kind::X11(surface) = &window.kind
+                && let Err(error) = xwm.raise_window(surface)
+            {
+                warn!(%error, "could not raise an X11 window");
+            }
+        }
     }
 
     pub fn activate(&mut self, id: u32) {
         let Some(window) = self.window(id).filter(|window| !window.is_popup()) else {
             return;
         };
-        let Some(surface) = window.surface() else {
-            return;
-        };
+        let focus = window.focus();
         self.raise(id);
         if self.grabs.is_empty() {
-            self.focus(Some(Focus::Wayland(surface)));
+            self.focus(focus);
         }
     }
 
@@ -407,6 +422,7 @@ impl State {
         // The window of a menu stays the active one.
         let mut active = match &focus {
             Some(Focus::Wayland(surface)) => self.window_of(surface),
+            Some(Focus::X11(surface)) => self.find_x11(surface),
             None => None,
         };
         while let Some(popup) = active
@@ -415,19 +431,8 @@ impl State {
         {
             active = popup.owner;
         }
-        for other in &self.windows {
-            if let Kind::Toplevel(toplevel) = &other.kind {
-                toplevel.with_pending_state(|pending| {
-                    if active == Some(other.id) {
-                        pending.states.set(xdg_toplevel::State::Activated);
-                    } else {
-                        pending.states.unset(xdg_toplevel::State::Activated);
-                    }
-                });
-                if toplevel.is_initial_configure_sent() {
-                    toplevel.send_pending_configure();
-                }
-            }
+        for window in &mut self.windows {
+            window.set_active(active == Some(window.id));
         }
         keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
     }
@@ -450,6 +455,11 @@ impl State {
         match self.window(id).map(|window| &window.kind) {
             Some(Kind::Toplevel(toplevel)) => toplevel.send_close(),
             Some(Kind::Popup(popup)) => popup.send_popup_done(),
+            Some(Kind::X11(surface)) => {
+                if let Err(error) = surface.close() {
+                    warn!(%error, "could not close an X11 window");
+                }
+            }
             None => {}
         }
     }
@@ -527,7 +537,7 @@ impl State {
         }
     }
 
-    fn start_move(&mut self, id: u32) {
+    pub fn start_move(&mut self, id: u32) {
         let Some(window) = self.window(id) else {
             return;
         };
@@ -572,7 +582,7 @@ impl State {
     }
 
     /// Lets the client's window manager resize a window.
-    fn start_resize(&mut self, id: u32, edge: MoveSizeType) {
+    pub fn start_resize(&mut self, id: u32, edge: MoveSizeType) {
         let Some(window) = self.window(id) else {
             return;
         };
@@ -599,7 +609,7 @@ impl State {
             return;
         };
         if window.mode == Mode::Normal && pointer != change.pointer {
-            let area = change.result(pointer, window.min_size());
+            let area = change.result(pointer, window.size_limits().0);
             if let Some(told) = &mut window.told {
                 told.resized_by_client(area, Instant::now());
             }
@@ -760,6 +770,7 @@ impl State {
                 Some(end) => later(end),
                 None => {}
             }
+            window.place_x11(area.loc);
             let shown = window.shown(area);
             if self.link.is_some() {
                 let (order, retry) = shown::update(window.id, &mut window.told, &shown, now);
@@ -838,7 +849,7 @@ impl State {
 
     // ---- Apps ----
 
-    fn committed(&mut self, surface: &WlSurface) {
+    pub fn committed(&mut self, surface: &WlSurface) {
         let Some(id) = self.window_of(surface) else {
             return;
         };
@@ -856,6 +867,7 @@ impl State {
                     toplevel.send_configure();
                 }
             }
+            Kind::X11(_) => {}
             Kind::Popup(popup) => {
                 if !popup.is_initial_configure_sent() && popup.send_configure().is_err() {
                     debug!("a popup changed that was not allowed to");
@@ -866,7 +878,7 @@ impl State {
             with_renderer_surface_state(&root, |state| state.buffer().is_some()).unwrap_or(false);
         let was_shown = window.is_shown();
         let size = if has_buffer {
-            window.geometry().size
+            window.geometry().size + Size::from((0, window.bar_height()))
         } else {
             Size::default()
         };
@@ -893,29 +905,11 @@ impl State {
         }
     }
 
-    fn remove_surface(&mut self, surface: &WlSurface) {
+    pub fn remove_surface(&mut self, surface: &WlSurface) {
         self.grabs.retain(|popup| popup.wl_surface() != surface);
         if let Some(id) = self.window_of(surface) {
             self.remove(id);
         }
-    }
-
-    /// Keeps a popup on the desktop.
-    fn unconstrain(
-        &self,
-        popup: &PopupSurface,
-        positioner: PositionerState,
-    ) -> Option<Point<i32, Logical>> {
-        let owner = self.window_of(&popup.get_parent_surface()?)?;
-        let owner = self.window(owner)?;
-        let mut target = self.work_area;
-        target.loc -= self.area(owner).loc;
-        let geometry = positioner.get_unconstrained_geometry(target);
-        popup.with_pending_state(|pending| {
-            pending.geometry = geometry;
-            pending.positioner = positioner;
-        });
-        Some(geometry.loc)
     }
 }
 
@@ -966,48 +960,15 @@ fn begin(link: &Link) {
     link.windows(orders.map(order).into());
 }
 
-impl Window {
-    /// Follows the client.
-    fn take_area(&mut self, area: Rectangle<i32, Logical>) {
-        self.position = area.loc;
-        if self.size != area.size {
-            self.configure(Some(area.size));
-            self.resizing = Some(Instant::now() + RESIZE_TIME);
-        }
-    }
-
-    /// Asks the app for a size and tells it about the mode.
-    fn configure(&self, size: Option<Size<i32, Logical>>) {
-        let Kind::Toplevel(toplevel) = &self.kind else {
-            return;
-        };
-        toplevel.with_pending_state(|pending| {
-            let mut set = |state, on| {
-                if on {
-                    pending.states.set(state)
-                } else {
-                    pending.states.unset(state)
-                }
-            };
-            set(xdg_toplevel::State::Maximized, self.mode == Mode::Maximized);
-            set(
-                xdg_toplevel::State::Fullscreen,
-                self.mode == Mode::Fullscreen,
-            );
-            pending.size = size;
-        });
-        if toplevel.is_initial_configure_sent() {
-            toplevel.send_pending_configure();
-        }
-    }
-}
-
 impl CompositorHandler for State {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.compositor
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        if let Some(xwayland) = client.get_data::<XWaylandClientData>() {
+            return &xwayland.compositor_state;
+        }
         let state = client.get_data::<ClientState>();
         &state.expect("every app gets one").compositor
     }
@@ -1028,138 +989,6 @@ impl BufferHandler for State {
 impl ShmHandler for State {
     fn shm_state(&self) -> &ShmState {
         &self.shm
-    }
-}
-
-impl XdgShellHandler for State {
-    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
-        &mut self.xdg_shell
-    }
-
-    fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        self.add(Kind::Toplevel(surface));
-    }
-
-    fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
-        let position = self.unconstrain(&surface, positioner);
-        let owner = surface
-            .get_parent_surface()
-            .and_then(|parent| self.window_of(&parent));
-        let id = self.add(Kind::Popup(surface));
-        if let Some(window) = self.window_mut(id) {
-            window.owner = owner;
-            window.position = position.unwrap_or_default();
-        }
-    }
-
-    fn grab(&mut self, surface: PopupSurface, _: WlSeat, _: Serial) {
-        self.focus(Some(Focus::Wayland(surface.wl_surface().clone())));
-        self.grabs.push(surface);
-    }
-
-    fn reposition_request(
-        &mut self,
-        surface: PopupSurface,
-        positioner: PositionerState,
-        token: u32,
-    ) {
-        let position = self.unconstrain(&surface, positioner);
-        surface.send_repositioned(token);
-        let id = self.window_of(surface.wl_surface());
-        if let (Some(position), Some(window)) = (position, id.and_then(|id| self.window_mut(id))) {
-            window.position = position;
-        }
-    }
-
-    fn move_request(&mut self, surface: ToplevelSurface, _: WlSeat, _: Serial) {
-        if let Some(id) = self.window_of(surface.wl_surface()) {
-            self.start_move(id);
-        }
-    }
-
-    fn resize_request(
-        &mut self,
-        surface: ToplevelSurface,
-        _: WlSeat,
-        _: Serial,
-        edges: xdg_toplevel::ResizeEdge,
-    ) {
-        use xdg_toplevel::ResizeEdge;
-        let edge = match edges {
-            ResizeEdge::Top => MoveSizeType::Top,
-            ResizeEdge::Bottom => MoveSizeType::Bottom,
-            ResizeEdge::Left => MoveSizeType::Left,
-            ResizeEdge::TopLeft => MoveSizeType::TopLeft,
-            ResizeEdge::BottomLeft => MoveSizeType::BottomLeft,
-            ResizeEdge::Right => MoveSizeType::Right,
-            ResizeEdge::TopRight => MoveSizeType::TopRight,
-            ResizeEdge::BottomRight => MoveSizeType::BottomRight,
-            _ => return,
-        };
-        if let Some(id) = self.window_of(surface.wl_surface()) {
-            self.start_resize(id, edge);
-        }
-    }
-
-    fn maximize_request(&mut self, surface: ToplevelSurface) {
-        self.request_mode(&surface, Mode::Maximized);
-    }
-
-    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
-        self.request_mode(&surface, Mode::Normal);
-    }
-
-    fn fullscreen_request(&mut self, surface: ToplevelSurface, _: Option<WlOutput>) {
-        self.request_mode(&surface, Mode::Fullscreen);
-    }
-
-    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
-        self.request_mode(&surface, Mode::Normal);
-    }
-
-    fn minimize_request(&mut self, surface: ToplevelSurface) {
-        if let Some(id) = self.window_of(surface.wl_surface()) {
-            self.set_mode(id, Mode::Minimized);
-        }
-    }
-
-    fn title_changed(&mut self, surface: ToplevelSurface) {
-        let title = with_states(surface.wl_surface(), |states| {
-            let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
-            data.lock().ok()?.title.clone()
-        });
-        let id = self.window_of(surface.wl_surface());
-        if let Some(window) = id.and_then(|id| self.window_mut(id)) {
-            window.title = title.unwrap_or_default();
-        }
-    }
-
-    fn parent_changed(&mut self, surface: ToplevelSurface) {
-        let owner = surface.parent().and_then(|parent| self.window_of(&parent));
-        let id = self.window_of(surface.wl_surface());
-        if let Some(window) = id.and_then(|id| self.window_mut(id)) {
-            window.owner = owner.filter(|owner| *owner != window.id);
-        }
-    }
-
-    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        self.remove_surface(surface.wl_surface());
-    }
-
-    fn popup_destroyed(&mut self, surface: PopupSurface) {
-        self.remove_surface(surface.wl_surface());
-    }
-}
-
-impl State {
-    /// The protocol wants an answer even if nothing changes.
-    fn request_mode(&mut self, surface: &ToplevelSurface, mode: Mode) {
-        if let Some(id) = self.window_of(surface.wl_surface()) {
-            self.set_mode(id, mode);
-        }
-        if surface.is_initial_configure_sent() {
-            surface.send_configure();
-        }
     }
 }
 
@@ -1207,7 +1036,7 @@ smithay::delegate_seat!(State);
 smithay::delegate_shm!(State);
 smithay::delegate_single_pixel_buffer!(State);
 smithay::delegate_viewporter!(State);
-smithay::delegate_xdg_shell!(State);
+smithay::delegate_xwayland_shell!(State);
 
 pub fn new_client_data() -> Arc<ClientState> {
     Arc::default()

@@ -1,20 +1,25 @@
 //! What the user does with the keyboard and the mouse.
 
+use std::time::{Duration, Instant};
+
+use ironrdp_rail::MoveSizeType;
 use ironrdp_server::{KeyboardEvent, MouseButton, MouseEvent};
 use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, KeyState},
     input::{
         keyboard::{FilterResult, Keycode, ModifiersState},
-        pointer::{AxisFrame, ButtonEvent, MotionEvent},
+        pointer::{AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, MotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 
-use crate::{keys, shown::Mode, state::State};
+use crate::{keys, shown::Mode, state::State, title::Part};
 
 /// The buttons have numbers from `linux/input-event-codes.h`.
 const BUTTON_LEFT: u32 = 0x110;
+/// The most time between two clicks that belong together.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// One step of a mouse wheel, in RDP and in Wayland.
 const WHEEL_STEP: i32 = 120;
 /// How far one step scrolls, in pixels.
@@ -70,6 +75,9 @@ impl State {
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         let window = self.window_under(position)?;
         let window = self.window(window)?;
+        if self.part_under(position).is_some() {
+            return None;
+        }
         let origin = self.area(window).loc.to_f64();
         let (surface, start) = window.surface_at(position - origin)?;
         Some((surface, start + origin))
@@ -80,6 +88,12 @@ impl State {
             window.mode != Mode::Minimized && self.area(window).to_f64().contains(position)
         };
         self.windows.iter().rfind(under).map(|window| window.id)
+    }
+
+    /// The part of one of our frames at a position.
+    fn part_under(&self, position: Point<f64, Logical>) -> Option<Part> {
+        let window = self.window(self.window_under(position)?)?;
+        window.part_at(position - self.area(window).loc.to_f64())
     }
 
     fn move_pointer(&mut self, x: u16, y: u16) {
@@ -95,8 +109,75 @@ impl State {
             serial: SERIAL_COUNTER.next_serial(),
             time: self.time(),
         };
+        self.hover(location, under.is_some());
         pointer.motion(self, under, &event);
         pointer.frame(self);
+    }
+
+    /// Shows what a click on one of our frames would do.
+    fn hover(&mut self, location: Point<f64, Logical>, on_app: bool) {
+        let part = self.part_under(location);
+        let window = self.window_under(location);
+        for other in &mut self.windows {
+            let hover = part.filter(|_| Some(other.id) == window);
+            other.set_hover(hover);
+        }
+        // Over an app, the app chooses.
+        if !on_app && self.moving.is_none() {
+            let icon = match part {
+                Some(Part::Edge(edge)) => edge_icon(edge),
+                _ => CursorIcon::Default,
+            };
+            let status = CursorImageStatus::Named(icon);
+            self.cursor.set(status, self.link.as_ref());
+        }
+    }
+
+    /// A click on one of our frames.
+    fn frame_button(&mut self, pressed: bool) {
+        let location = self.pointer.current_location();
+        let part = self.part_under(location);
+        let (Some(part), Some(id)) = (part, self.window_under(location)) else {
+            self.pressed = None;
+            return;
+        };
+        let now = Instant::now();
+        let before = self.pressed.take();
+        let same = before.filter(|(before, _)| *before == (id, part));
+        if !pressed {
+            let Some((_, time)) = same else { return };
+            let is_maximized = self
+                .window(id)
+                .is_some_and(|window| window.mode == Mode::Maximized);
+            match part {
+                Part::Minimize => self.set_mode(id, Mode::Minimized),
+                Part::Maximize if is_maximized => self.set_mode(id, Mode::Normal),
+                Part::Maximize => self.set_mode(id, Mode::Maximized),
+                Part::Close => self.close(id),
+                // The next click may be the second of two.
+                Part::Title => self.pressed = Some(((id, part), time)),
+                Part::Edge(_) => {}
+            }
+            return;
+        }
+        match part {
+            Part::Edge(edge) => self.start_resize(id, edge),
+            Part::Title => {
+                let is_double = same.is_some_and(|(_, time)| now - time < DOUBLE_CLICK);
+                let window = self.window(id);
+                if is_double && let Some(window) = window {
+                    match window.mode {
+                        Mode::Maximized => self.set_mode(id, Mode::Normal),
+                        _ if window.is_resizable() => self.set_mode(id, Mode::Maximized),
+                        _ => {}
+                    }
+                    return;
+                }
+                self.start_move(id);
+            }
+            _ => {}
+        }
+        self.pressed = Some(((id, part), now));
     }
 
     fn button(&mut self, button: u32, pressed: bool) {
@@ -124,8 +205,11 @@ impl State {
         };
         pointer.button(self, &event);
         pointer.frame(self);
-        if button == BUTTON_LEFT && !pressed {
-            self.finish_drag();
+        if button == BUTTON_LEFT {
+            if !pressed {
+                self.finish_drag();
+            }
+            self.frame_button(pressed);
         }
     }
 
@@ -169,5 +253,15 @@ impl State {
             }
             _ => {}
         }
+    }
+}
+
+fn edge_icon(edge: MoveSizeType) -> CursorIcon {
+    match edge {
+        MoveSizeType::Left | MoveSizeType::Right => CursorIcon::EwResize,
+        MoveSizeType::Top | MoveSizeType::Bottom => CursorIcon::NsResize,
+        MoveSizeType::TopLeft | MoveSizeType::BottomRight => CursorIcon::NwseResize,
+        MoveSizeType::TopRight | MoveSizeType::BottomLeft => CursorIcon::NeswResize,
+        _ => CursorIcon::Default,
     }
 }

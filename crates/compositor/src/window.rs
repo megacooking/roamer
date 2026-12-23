@@ -5,29 +5,46 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ironrdp_rail::MoveSizeType;
 use smithay::{
     backend::renderer::utils::{CommitCounter, RendererSurfaceStateUserData, SurfaceView},
     desktop::{
         WindowSurfaceType,
         utils::{bbox_from_surface_tree, under_from_surface_tree},
     },
-    reexports::wayland_server::{Resource, backend::ObjectId, protocol::wl_surface::WlSurface},
+    reexports::{
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
+            shell::server::xdg_toplevel,
+        },
+        wayland_server::{Resource, backend::ObjectId, protocol::wl_surface::WlSurface},
+    },
     utils::{Logical, Point, Rectangle, Size},
     wayland::{
         compositor::{TraversalAction, with_states, with_surface_tree_upward},
         shell::xdg::{PopupSurface, SurfaceCachedState, ToplevelSurface},
     },
+    xwayland::X11Surface,
 };
+use tracing::warn;
 
 use crate::{
+    focus::Focus,
     pixels::{Layer, Pixels},
     present::Frame,
     shown::{Mode, Role, Shown, Told},
+    title::{self, Part, TitleBar},
 };
+
+/// How much of the edge of a window is for resizing it.
+const HANDLE: i32 = 4;
+/// How long an app may take to draw itself in a new size.
+const RESIZE_TIME: Duration = Duration::from_millis(500);
 
 pub enum Kind {
     Toplevel(ToplevelSurface),
     Popup(PopupSurface),
+    X11(X11Surface),
 }
 
 pub struct Window {
@@ -42,6 +59,10 @@ pub struct Window {
     pub size: Size<i32, Logical>,
     pub mode: Mode,
     pub title: String,
+    /// It has the keyboard, or one of its menus has.
+    active: bool,
+    /// What the pointer is on in our title bar.
+    hover: Option<Part>,
     /// Where to go back to from another mode.
     pub normal: Option<Rectangle<i32, Logical>>,
     pub told: Option<Told>,
@@ -49,6 +70,7 @@ pub struct Window {
     pub resizing: Option<Instant>,
     /// What the presenter has of every surface.
     presented: HashMap<ObjectId, (CommitCounter, Rectangle<i32, Logical>)>,
+    presented_bar: Option<TitleBar>,
     /// Something was committed since the last frame.
     pub changed: bool,
     /// The presenter still works on a frame.
@@ -67,10 +89,13 @@ impl Window {
             size: Size::default(),
             mode: Mode::Normal,
             title: String::new(),
+            active: false,
+            hover: None,
             normal: None,
             told: None,
             resizing: None,
             presented: HashMap::new(),
+            presented_bar: None,
             changed: false,
             busy: false,
             due: Instant::now(),
@@ -81,11 +106,89 @@ impl Window {
         match &self.kind {
             Kind::Toplevel(toplevel) => Some(toplevel.wl_surface().clone()),
             Kind::Popup(popup) => Some(popup.wl_surface().clone()),
+            Kind::X11(surface) => surface.wl_surface(),
+        }
+    }
+
+    pub fn focus(&self) -> Option<Focus> {
+        match &self.kind {
+            Kind::X11(surface) => Some(Focus::X11(surface.clone())),
+            _ => self.surface().map(Focus::Wayland),
         }
     }
 
     pub fn is_popup(&self) -> bool {
-        matches!(self.kind, Kind::Popup(_))
+        match &self.kind {
+            Kind::Toplevel(_) => false,
+            Kind::Popup(_) => true,
+            Kind::X11(surface) => surface.is_override_redirect(),
+        }
+    }
+
+    /// The height of the title bar that we draw, if we do.
+    pub fn bar_height(&self) -> i32 {
+        let is_ours = match &self.kind {
+            Kind::Toplevel(toplevel) => {
+                toplevel.current_state().decoration_mode == Some(DecorationMode::ServerSide)
+            }
+            Kind::Popup(_) => false,
+            Kind::X11(surface) => !surface.is_override_redirect() && !surface.is_decorated(),
+        };
+        if is_ours && self.mode != Mode::Fullscreen {
+            title::HEIGHT
+        } else {
+            0
+        }
+    }
+
+    pub fn is_resizable(&self) -> bool {
+        let (min, max) = self.size_limits();
+        !self.is_popup() && self.mode == Mode::Normal && (min != max || min.is_empty())
+    }
+
+    pub fn title_bar(&self) -> Option<TitleBar> {
+        (self.bar_height() > 0).then(|| {
+            let (min, max) = self.size_limits();
+            TitleBar {
+                text: self.title.clone(),
+                width: self.size.w,
+                active: self.active,
+                maximized: self.mode == Mode::Maximized,
+                is_dialog: self.owner.is_some(),
+                is_resizable: min != max || min.is_empty(),
+                hover: self.hover,
+            }
+        })
+    }
+
+    pub fn set_hover(&mut self, hover: Option<Part>) {
+        self.changed |= self.hover != hover;
+        self.hover = hover;
+    }
+
+    pub fn set_active(&mut self, active: bool) {
+        self.changed |= self.active != active;
+        self.active = active;
+        match &self.kind {
+            Kind::Toplevel(toplevel) => {
+                toplevel.with_pending_state(|pending| {
+                    if active {
+                        pending.states.set(xdg_toplevel::State::Activated);
+                    } else {
+                        pending.states.unset(xdg_toplevel::State::Activated);
+                    }
+                });
+                if toplevel.is_initial_configure_sent() {
+                    toplevel.send_pending_configure();
+                }
+            }
+            Kind::X11(surface) if !surface.is_override_redirect() => {
+                if let Err(error) = surface.set_activated(active) {
+                    warn!(%error, "could not tell an X11 window about the focus");
+                }
+            }
+            Kind::Popup(_) | Kind::X11(_) => {}
+        }
     }
 
     pub fn is_shown(&self) -> bool {
@@ -132,11 +235,16 @@ impl Window {
         position: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         let geometry = self.geometry();
+        let bar = Point::from((0.0, f64::from(self.bar_height())));
+        let position = position - bar;
         let mut inside = position;
+        if position.y < 0.0 {
+            return None;
+        }
         if matches!(self.kind, Kind::Toplevel(_)) && self.mode == Mode::Normal {
             let start = Point::default() - geometry.loc;
             let whole = bbox_from_surface_tree(&self.surface()?, start);
-            inside = onto_border(position, whole, self.size);
+            inside = onto_border(position, whole, geometry.size);
         }
         let (surface, start) = under_from_surface_tree(
             &self.surface()?,
@@ -144,19 +252,32 @@ impl Window {
             Point::default() - geometry.loc,
             WindowSurfaceType::ALL,
         )?;
-        Some((surface, start.to_f64() + (position - inside)))
+        Some((surface, start.to_f64() + (position - inside) + bar))
+    }
+
+    /// Finds the part of our frame at a position relative to the window.
+    pub fn part_at(&self, position: Point<f64, Logical>) -> Option<Part> {
+        let bar = self.title_bar()?;
+        if self.is_resizable()
+            && let Some(edge) = edge_at(position, self.size)
+        {
+            return Some(Part::Edge(edge));
+        }
+        (position.y < f64::from(title::HEIGHT)).then(|| bar.part_at(position.x))
     }
 
     /// The client has forgotten everything.
     pub fn forget(&mut self) {
         self.told = None;
         self.presented.clear();
+        self.presented_bar = None;
         self.changed = true;
     }
 
     /// Collects what is new since the last frame.
     pub fn frame(&mut self) -> Option<Frame> {
-        let start = Point::default() - self.geometry().loc;
+        let bar = Point::from((0, self.bar_height()));
+        let start = bar - self.geometry().loc;
         let mut layers = Vec::new();
         let mut damage = Vec::new();
         let mut presented = HashMap::with_capacity(self.presented.len());
@@ -214,6 +335,14 @@ impl Window {
             }
         }
         self.presented = presented;
+        let title_bar = self.title_bar();
+        if title_bar != self.presented_bar {
+            let height = title_bar.as_ref().or(self.presented_bar.as_ref());
+            if height.is_some() {
+                damage.push(Rectangle::from_size((self.size.w, title::HEIGHT).into()));
+            }
+            self.presented_bar.clone_from(&title_bar);
+        }
         self.changed = false;
         let whole = Rectangle::from_size(self.size);
         let damage = merge(damage.iter().filter_map(|area| area.intersection(whole)));
@@ -221,18 +350,98 @@ impl Window {
             window: self.id,
             size: self.size,
             layers,
+            title_bar,
             damage,
         })
     }
 
-    pub fn min_size(&self) -> Size<i32, Logical> {
-        let Kind::Toplevel(toplevel) = &self.kind else {
-            return Size::default();
+    /// The smallest and the largest size. Zero is no limit.
+    pub fn size_limits(&self) -> (Size<i32, Logical>, Size<i32, Logical>) {
+        let (min, max) = match &self.kind {
+            Kind::Toplevel(toplevel) => with_states(toplevel.wl_surface(), |states| {
+                let mut state = states.cached_state.get::<SurfaceCachedState>();
+                (state.current().min_size, state.current().max_size)
+            }),
+            Kind::Popup(_) => Default::default(),
+            Kind::X11(surface) => (
+                surface.min_size().unwrap_or_default(),
+                surface.max_size().unwrap_or_default(),
+            ),
         };
-        with_states(toplevel.wl_surface(), |states| {
-            let mut state = states.cached_state.get::<SurfaceCachedState>();
-            state.current().min_size
-        })
+        let with_bar = |mut size: Size<i32, Logical>| {
+            if size.h > 0 {
+                size.h += self.bar_height();
+            }
+            size
+        };
+        (with_bar(min), with_bar(max))
+    }
+
+    /// X11 apps need to know where they are.
+    pub fn place_x11(&self, position: Point<i32, Logical>) {
+        let Kind::X11(surface) = &self.kind else {
+            return;
+        };
+        let area = surface.geometry();
+        let position = position + Point::from((0, self.bar_height()));
+        if area.loc != position && !surface.is_override_redirect() {
+            let area = Rectangle::new(position, area.size);
+            if let Err(error) = surface.configure(area) {
+                warn!(%error, "could not place an X11 window");
+            }
+        }
+    }
+
+    /// Follows the client.
+    pub fn take_area(&mut self, area: Rectangle<i32, Logical>) {
+        self.position = area.loc;
+        if self.size != area.size {
+            self.configure(Some(area.size));
+            self.resizing = Some(Instant::now() + RESIZE_TIME);
+        }
+    }
+
+    /// Asks the app for a size and tells it about the mode.
+    pub fn configure(&self, size: Option<Size<i32, Logical>>) {
+        let size = size.map(|size| {
+            let height = size.h - self.bar_height();
+            Size::from((size.w.max(1), height.max(1)))
+        });
+        let toplevel = match &self.kind {
+            Kind::Toplevel(toplevel) => toplevel,
+            Kind::Popup(_) => return,
+            Kind::X11(surface) => return self.configure_x11(surface, size),
+        };
+        toplevel.with_pending_state(|pending| {
+            let mut set = |state, on| {
+                if on {
+                    pending.states.set(state)
+                } else {
+                    pending.states.unset(state)
+                }
+            };
+            set(xdg_toplevel::State::Maximized, self.mode == Mode::Maximized);
+            set(
+                xdg_toplevel::State::Fullscreen,
+                self.mode == Mode::Fullscreen,
+            );
+            pending.size = size;
+        });
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+    }
+    fn configure_x11(&self, surface: &X11Surface, size: Option<Size<i32, Logical>>) {
+        let position = self.position + Point::from((0, self.bar_height()));
+        let area = Rectangle::new(position, size.unwrap_or(surface.geometry().size));
+        let done = surface
+            .set_maximized(self.mode == Mode::Maximized)
+            .and_then(|()| surface.set_fullscreen(self.mode == Mode::Fullscreen))
+            .map_err(Into::into)
+            .and_then(|()| surface.configure(area));
+        if let Err(error) = done {
+            warn!(%error, "could not resize an X11 window");
+        }
     }
 
     pub fn wait(&mut self, now: Instant, interval: Duration) {
@@ -250,7 +459,6 @@ fn onto_border(
     whole: Rectangle<i32, Logical>,
     size: Size<i32, Logical>,
 ) -> Point<f64, Logical> {
-    const HANDLE: i32 = 4;
     let shift = |position: f64, whole_start: i32, whole_length: i32, length: i32| {
         if position < f64::from(HANDLE) && whole_start <= -HANDLE {
             position - f64::from(HANDLE)
@@ -286,6 +494,31 @@ fn project(
         (right - left, bottom - top).into(),
     );
     change.intersection(area)
+}
+
+/// The edge or corner of a window at a position in it.
+fn edge_at(position: Point<f64, Logical>, size: Size<i32, Logical>) -> Option<MoveSizeType> {
+    let handle = f64::from(HANDLE);
+    let near = |position: f64, length: i32| {
+        if position < handle {
+            -1
+        } else if position >= f64::from(length) - handle {
+            1
+        } else {
+            0
+        }
+    };
+    Some(match (near(position.x, size.w), near(position.y, size.h)) {
+        (0, 0) => return None,
+        (-1, 0) => MoveSizeType::Left,
+        (1, 0) => MoveSizeType::Right,
+        (0, -1) => MoveSizeType::Top,
+        (0, _) => MoveSizeType::Bottom,
+        (-1, -1) => MoveSizeType::TopLeft,
+        (_, -1) => MoveSizeType::TopRight,
+        (-1, _) => MoveSizeType::BottomLeft,
+        (_, _) => MoveSizeType::BottomRight,
+    })
 }
 
 /// Makes a few areas out of many. Two become one if that adds little.
