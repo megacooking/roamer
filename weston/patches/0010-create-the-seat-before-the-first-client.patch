@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: remote-app-suite <ras@localhost>
+Date: Wed, 23 Dec 2026 08:28:00 +0700
+Subject: [PATCH] rdp-backend: create the seat before the first client connects
+
+GTK 3 apps that start without a seat never accept input. An app can start
+before its client connects, so the seat must already exist.
+---
+ libweston/backend-rdp/rdp.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/libweston/backend-rdp/rdp.c b/libweston/backend-rdp/rdp.c
+index b9192ac4..ba495921 100644
+--- a/libweston/backend-rdp/rdp.c
++++ b/libweston/backend-rdp/rdp.c
+@@ -2331,6 +2331,17 @@ rdp_backend_create(struct weston_compositor *compositor,
+ 	if (rdp_rail_backend_create(b, config) < 0)
+ 		goto err_output;
+ 
++	if (b->enable_persistent_rail_seat) {
++		/* Apps can start before the first client connects. GTK 3 never
++		 * accepts input if there is no seat when it starts. The
++		 * keyboard and the pointer are added when a client connects. */
++		b->persistent_rail_seat = zalloc(sizeof(*b->persistent_rail_seat));
++		if (!b->persistent_rail_seat)
++			goto err_output;
++		weston_seat_init(b->persistent_rail_seat, compositor,
++				 "RDP Remote Application Client");
++	}
++
+ 	compositor->capabilities |= WESTON_CAP_ARBITRARY_MODES;
+ 
+ 	if (!config->env_socket) {

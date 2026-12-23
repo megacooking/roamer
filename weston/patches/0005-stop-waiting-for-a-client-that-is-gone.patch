@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: remote-app-suite <ras@localhost>
+Date: Wed, 23 Dec 2026 08:16:53 +0700
+Subject: [PATCH] rdp-backend: stop waiting for a client that is gone
+
+These loops block the compositor, and with it every app, while they wait
+for the client. They ignored a closed connection and ran for up to 100
+seconds. Stop as soon as the connection fails.
+---
+ libweston/backend-rdp/rdprail.c | 14 ++++++++++----
+ 1 file changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/libweston/backend-rdp/rdprail.c b/libweston/backend-rdp/rdprail.c
+index 46a62131..cf7488a3 100644
+--- a/libweston/backend-rdp/rdprail.c
++++ b/libweston/backend-rdp/rdprail.c
+@@ -1802,7 +1802,8 @@ rdp_rail_destroy_window(struct wl_listener *listener, void *data)
+ 						break;
+ 					}
+ 					usleep(10000); /* wait 0.01 sec. */
+-					client->CheckFileDescriptor(client);
++					if (!client->CheckFileDescriptor(client))
++						break;
+ 					WTSVirtualChannelManagerCheckFileDescriptor(peer_ctx->vcm);
+ 				}
+ 			}
+@@ -3377,7 +3378,8 @@ rdp_rail_peer_activate(freerdp_peer* client)
+ 		if (++waitRetry > 10000) /* timeout after 100 sec. */
+ 			goto error_exit;
+ 		usleep(10000); /* wait 0.01 sec. */
+-		client->CheckFileDescriptor(client);
++		if (!client->CheckFileDescriptor(client))
++			goto error_exit;
+ 		WTSVirtualChannelManagerCheckFileDescriptor(peer_ctx->vcm);
+ 	}
+ 
+@@ -3473,7 +3475,8 @@ rdp_rail_peer_activate(freerdp_peer* client)
+ 		if (++waitRetry > 10000) /* timeout after 100 sec. */
+ 			goto error_exit;
+ 		usleep(10000); /* wait 0.01 sec. */
+-		client->CheckFileDescriptor(client);
++		if (!client->CheckFileDescriptor(client))
++			goto error_exit;
+ 		WTSVirtualChannelManagerCheckFileDescriptor(peer_ctx->vcm);
+ 	}
+ 
+@@ -4029,7 +4032,10 @@ rdp_drdynvc_init(freerdp_peer *client)
+ 				return FALSE;
+ 			}
+ 			usleep(10000); /* wait 0.01 sec. */
+-			client->CheckFileDescriptor(client);
++			if (!client->CheckFileDescriptor(client)) {
++				rdp_drdynvc_destroy(peer_ctx);
++				return false;
++			}
+ #if FREERDP_VERSION_MAJOR >= 3
+ 			/* FreeRDP 3 asserts on calling CheckFileDescriptor before drdynvc has joined */
+ 			if (WTSVirtualChannelManagerIsChannelJoined(peer_ctx->vcm, "drdynvc"))
+-- 
+2.55.0
+

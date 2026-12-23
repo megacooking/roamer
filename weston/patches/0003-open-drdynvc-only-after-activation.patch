@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: remote-app-suite <ras@localhost>
+Date: Wed, 23 Dec 2026 08:15:50 +0700
+Subject: [PATCH] rdp-backend: open drdynvc only after activation
+
+xfreerdp 3.34 skips the channel join sequence, so drdynvc counts as
+joined before licensing. Opening it then made the client disconnect.
+---
+ libweston/backend-rdp/rdp.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/libweston/backend-rdp/rdp.c b/libweston/backend-rdp/rdp.c
+index 6189e373..ff1294d3 100644
+--- a/libweston/backend-rdp/rdp.c
++++ b/libweston/backend-rdp/rdp.c
+@@ -851,7 +851,10 @@ rdp_client_activity(int fd, uint32_t mask, void *data)
+ 		if (!WTSVirtualChannelManagerIsChannelJoined(peerCtx->vcm, "drdynvc"))
+ 			return 0;
+ #endif
+-		if (!WTSVirtualChannelManagerCheckFileDescriptor(peerCtx->vcm)) {
++		/* Do not open drdynvc before activation. Clients that skip the
++		 * channel join sequence have it joined before licensing, and
++		 * they disconnect if channel data arrives that early. */
++		if (!WTSVirtualChannelManagerCheckFileDescriptorEx(peerCtx->vcm, client->activated)) {
+ 			rdp_debug_error(rdpBackend, "failed to check FreeRDP WTS VC file descriptor for %p\n", client);
+ 			goto out_clean;
+         	}
+-- 
+2.55.0
+

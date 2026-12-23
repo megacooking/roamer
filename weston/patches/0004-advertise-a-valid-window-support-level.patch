@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: remote-app-suite <ras@localhost>
+Date: Wed, 23 Dec 2026 08:16:53 +0700
+Subject: [PATCH] rdp-backend: advertise a valid window support level
+
+FreeRDP 3 defaults to level 3, which the protocol does not define.
+xfreerdp then rejected the first window order and disconnected.
+---
+ libweston/backend-rdp/rdp.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/libweston/backend-rdp/rdp.c b/libweston/backend-rdp/rdp.c
+index ff1294d3..b9192ac4 100644
+--- a/libweston/backend-rdp/rdp.c
++++ b/libweston/backend-rdp/rdp.c
+@@ -1920,6 +1920,10 @@ rdp_peer_init(freerdp_peer *client, struct rdp_backend *b)
+ 		RAIL_LEVEL_LANGUAGE_IME_SYNC_SUPPORTED |
+ 		RAIL_LEVEL_SERVER_TO_CLIENT_IME_SYNC_SUPPORTED |
+ 		RAIL_LEVEL_HANDSHAKE_EX_SUPPORTED);
++	/* WINDOW_LEVEL_SUPPORTED_EX from [MS-RDPERP] 2.2.1.1.2. The FreeRDP 3
++	 * default is 3, which is not a defined level, and FreeRDP clients
++	 * reject every window order after they receive it. */
++	(void)freerdp_settings_set_uint32(settings, FreeRDP_RemoteWndSupportLevel, 2);
+ 	(void)freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, TRUE);
+ 	(void)freerdp_settings_set_bool(settings, FreeRDP_SupportMonitorLayoutPdu, TRUE);
+ 	(void)freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, TRUE);
+-- 
+2.55.0
+

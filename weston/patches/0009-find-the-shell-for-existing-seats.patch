@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: remote-app-suite <ras@localhost>
+Date: Wed, 23 Dec 2026 08:28:46 +0700
+Subject: [PATCH] rdprail-shell: find the shell for seats that already exist
+
+The handler derives the shell from its listener, but startup passed NULL.
+A seat created before the shell got a garbage shell pointer, and the
+first focus change crashed Weston.
+---
+ rdprail-shell/shell.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/rdprail-shell/shell.c b/rdprail-shell/shell.c
+index 8ebc7350..4e38c11b 100644
+--- a/rdprail-shell/shell.c
++++ b/rdprail-shell/shell.c
+@@ -5016,7 +5016,7 @@ wet_shell_init(struct weston_compositor *ec,
+ 	shell->child.client = NULL;
+ 
+ 	wl_list_for_each(seat, &ec->seat_list, link)
+-		handle_seat_created(NULL, seat);
++		handle_seat_created(&shell->seat_create_listener, seat);
+ 	shell->seat_create_listener.notify = handle_seat_created;
+ 	wl_signal_add(&ec->seat_created_signal, &shell->seat_create_listener);
+ 

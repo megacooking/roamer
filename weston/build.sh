@@ -28,7 +28,7 @@ git checkout -q --force --detach "$port"
 git am -q --keep-cr "$here"/patches/0001-*.patch
 # Patch 0001 already holds the one hunk that conflicts, so keeping our side loses nothing.
 git merge -q -X ours -m "Merge fixes from working" "$fixes"
-git am -q --keep-cr "$here"/patches/0002-*.patch
+find "$here/patches" -name "*.patch" ! -name "0001-*" | sort | xargs git am -q --keep-cr
 
 # Bake in the library path. LD_LIBRARY_PATH would leak into every app that Weston starts.
 export LDFLAGS="-Wl,-rpath,$prefix/lib -Wl,-rpath,$prefix/lib/weston"
