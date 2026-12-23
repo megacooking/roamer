@@ -24,6 +24,7 @@ To run it:
 
 ```sh
 sudo apt install xwayland libegl1 libgl1-mesa-dri xkb-data dbus-daemon adwaita-icon-theme
+sudo apt install pipewire wireplumber          # for sound. Without them apps are silent
 ```
 
 Write down which packages apt says are new. You need the list to undo this step.
@@ -98,6 +99,22 @@ journalctl --user -u roamer-agent
 
 Each running session has a directory in `$XDG_RUNTIME_DIR/roamer`,
 with Weston's log in `weston.log`.
+
+**No sound?** The agent's log says `this session has no sound` if PipeWire is
+missing. An app that knows only ALSA also needs the package `pipewire-alsa`.
+
+## Update
+
+Build Weston and the agent again as in steps 2 and 3. Restarting the agent ends
+all sessions, so save your work first:
+
+```sh
+weston/build.sh
+cargo build --release -p roamer-agent
+systemctl --user stop roamer-agent
+install -D target/release/roamer-agent ~/.local/bin/roamer-agent
+systemctl --user start roamer-agent
+```
 
 ## Remove everything
 

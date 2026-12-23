@@ -130,6 +130,7 @@ that differs.
 1. Sign out at the PC. On Debian run `roamer launch pc notepad`. **Only the window
    of the app appears, without a Windows desktop.**
 2. Open a menu and a file dialog, resize the window, and copy text both ways.
+   Play a sound in an app, too. **You hear it on Debian, and not on the PC.**
 3. Type some text and press Ctrl+C in the terminal. `roamer sessions pc` still
    shows the session.
 4. Run the `roamer connect` line that it printed. **The window comes back with the
@@ -147,6 +148,12 @@ that differs.
 9. Restart the PC and do not sign in. `roamer apps pc` works.
 10. In a PowerShell that is **not** opened as administrator, this is refused:
     `Get-Content 'C:\Program Files\Roamer\state\identity.json'`
+
+If there is no sound, a policy may forbid it: `Allow audio and video playback
+redirection`, in the Group Policy Editor under Computer Configuration >
+Administrative Templates > Windows Components > Remote Desktop Services > Remote
+Desktop Session Host > Device and Resource Redirection. Windows allows it unless
+that is set.
 
 If something fails, look at `C:\Program Files\Roamer\state\agent.log`. It holds
 no passwords. For more on Debian, start the command with `RUST_LOG=debug`.

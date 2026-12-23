@@ -97,6 +97,21 @@ stops. A lost connection does not end it. Some apps leave their window to a D-Bu
 service and exit. Then the session lasts as long as something is connected to its
 displays.
 
+### Sound
+
+Each session has its own PipeWire and WirePlumber. They know no sound card, and
+do not read or change the user's own settings. So an app cannot play on the
+host's speakers, and sessions do not hear each other. Apps find PipeWire, or its
+PulseAudio interface, in the session's runtime directory.
+
+PipeWire writes the sound into a pipe. The agent passes it on to a Unix socket of
+Weston, which sends it uncompressed over RDP, about 1.4 Mbit/s and only while
+something plays. While no client is connected, the sound is thrown away. If the
+network stalls, late sound is dropped instead of played later.
+
+Weston expects this from a plugin for Microsoft's own PulseAudio, which Debian
+does not have. The agent does what that plugin does.
+
 ### Weston
 
 Weston is Microsoft's fork for WSLg, because only that one can send every window
@@ -107,7 +122,9 @@ had conflicts and was being split up. It is the better base once it is merged.
 
 ### Known limits
 
-- Sessions have no sound.
+- Sound arrives about 0.3 seconds late, which shows in videos. Most of that is the
+  buffer of xfreerdp3.
+- Microphones do not work.
 - With several windows in one session, switching to another one with Alt+Tab or
   the taskbar may leave the keyboard with the old one. A click fixes it.
   xfreerdp3 3.34 does not tell the host about the switch.

@@ -50,6 +50,9 @@ roamer close box 1a2b3c4d              # end it. Asks first, because unsaved wor
 **Ctrl+C only disconnects.** The app keeps running, and so it does if you lose
 the network. Closing the app's window ends the app, as usual.
 
+**Sound** plays on your computer. When you disconnect, it stops there and the app
+plays on unheard. Microphones are not passed on.
+
 A Windows host also needs a user name and a password. `roamer` asks for them once
 and keeps them in your system's keychain, such as KWallet or GNOME Keyring. To
 change them, run `roamer login pc`. All apps of a Windows host share one session,
