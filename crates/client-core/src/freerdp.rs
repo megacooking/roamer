@@ -2,6 +2,7 @@
 //! one that can show single windows on Windows.
 
 use std::{
+    io,
     net::SocketAddr,
     process::Stdio,
     time::{Duration, Instant},
@@ -26,9 +27,9 @@ const PROGRAM: &str = "xfreerdp3";
 const MISSING: &str = "On Debian it is in the package freerdp3-x11";
 
 #[cfg(windows)]
-const PROGRAM: &str = "sdl-freerdp";
+const PROGRAM: &str = "sdl-freerdp.exe";
 #[cfg(windows)]
-const MISSING: &str = "Keep it and its files beside roamer.exe";
+const MISSING: &str = "Keep its folder freerdp beside roamer.exe";
 
 /// If it fails within this time, it has probably never shown anything.
 const STARTUP: Duration = Duration::from_secs(2);
@@ -37,10 +38,30 @@ const STARTUP: Duration = Duration::from_secs(2);
 /// authentication failure, logon failure and wrong password.
 const LOGIN_REFUSED: [i32; 3] = [132, 134, 154];
 
-/// Runs the program from the search path. Windows looks beside this program first.
 #[derive(Debug)]
 pub struct FreeRdp {
     login: SavedLogin,
+}
+
+/// Finds the program on the search path.
+#[cfg(not(windows))]
+fn program() -> io::Result<Command> {
+    Ok(Command::new(PROGRAM))
+}
+
+/// Finds the program in the folder `freerdp` beside this one, and nowhere else.
+#[cfg(windows)]
+fn program() -> io::Result<Command> {
+    let place = std::env::current_exe()?.with_file_name("freerdp");
+    let mut command = Command::new(place.join(PROGRAM));
+    command
+        // FreeRDP then does the login itself, as it does on Linux. For that,
+        // OpenSSL needs its module `legacy.dll`.
+        .env("WINPR_NATIVE_SSPI", "0")
+        .env("OPENSSL_MODULES", &place)
+        // Another program may have set this for all. There is no such file here.
+        .env("OPENSSL_CONF", place.join("openssl.cnf"));
+    Ok(command)
 }
 
 impl FreeRdp {
@@ -70,16 +91,18 @@ impl Viewer for FreeRdp {
                 Some(self.login.load().await?.ok_or_else(needed)?)
             }
         };
-        let mut child = Command::new(PROGRAM)
-            .arg("/args-from:stdin")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| {
-                ViewError::Viewer(format!("could not start {PROGRAM}: {error}. {MISSING}"))
-            })?;
+        let child = program().and_then(|mut command| {
+            command
+                .arg("/args-from:stdin")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+        });
+        let mut child = child.map_err(|error| {
+            ViewError::Viewer(format!("could not start {PROGRAM}: {error}. {MISSING}"))
+        })?;
         let options = options(&details, login.as_ref(), local).join("\n") + "\n";
         if let Some(mut stdin) = child.stdin.take() {
             // If it is already gone, its exit status says more than this error.

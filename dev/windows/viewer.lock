@@ -1,0 +1,69 @@
+0fcdc93058a9b937e4f4faa0d6b03aa901c2ef568f5bb68ed88bd9c05a7a33f7 mingw-w64-ucrt-x86_64-aom-3.15.3-1-any.pkg.tar.zst bin/libaom.dll
+bbb3902c8d814bb32e8dee71859ec8742f74ed94ef3e8d2da23518caf329e168 mingw-w64-ucrt-x86_64-brotli-1.2.1-2-any.pkg.tar.zst bin/libbrotlicommon.dll bin/libbrotlidec.dll bin/libbrotlienc.dll
+f03a2174034ddd2d96cecd34f617c5f8e2ef86c812b8d2bb3b8875257f2c8bfa mingw-w64-ucrt-x86_64-bzip2-1.0.8-4-any.pkg.tar.zst bin/libbz2-1.dll
+021c0a4d1df463d08d0cac170818a7cbaccaa5b09ac6edc7948e461cb5a46e85 mingw-w64-ucrt-x86_64-cairo-1.18.6-2-any.pkg.tar.zst bin/libcairo-2.dll bin/libcairo-gobject-2.dll
+47dc4b9873657a4dfa35f0efe5746b172ee4ae622a12b93be00981a9c17911cd mingw-w64-ucrt-x86_64-cjson-1.7.19-1-any.pkg.tar.zst bin/libcjson-1.dll
+9c52b6d0beb6f1b82107be11d7f98be5b8132b00c787949eba59d5cddc415b84 mingw-w64-ucrt-x86_64-dav1d-1.5.5-1-any.pkg.tar.zst bin/libdav1d-7.dll
+7bdbb4069fa5540252e03dd91e4914278d1f3735514da7adf45396fba071e7a7 mingw-w64-ucrt-x86_64-expat-2.11.0-1-any.pkg.tar.zst bin/libexpat-1.dll
+bab3d20a1fe44f160fc6bf270e393c71857f486b7b341b3398003a5c8e781df5 mingw-w64-ucrt-x86_64-ffmpeg-9.1-3-any.pkg.tar.zst bin/avcodec-63.dll bin/avutil-61.dll bin/swresample-7.dll bin/swscale-10.dll
+27e97626d0c9198f4967a8256c98f3ed4f46ec82956dc671cbc2c1de631e45de mingw-w64-ucrt-x86_64-fontconfig-2.18.4-1-any.pkg.tar.zst bin/libfontconfig-1.dll
+31f7e2f4c056062a4757198eee365a21402cf612d6ef784465c32c4ed86c29a4 mingw-w64-ucrt-x86_64-freerdp-3.34.2-1-any.pkg.tar.zst bin/libfreerdp-client3.dll bin/libfreerdp3.dll bin/libwinpr3.dll bin/sdl-freerdp.exe
+a9a691f71d1a553099c54ca666e611abfb2b4ff08dae24f2a5af72e22a7e5feb mingw-w64-ucrt-x86_64-freetype-2.15.0-1-any.pkg.tar.zst bin/libfreetype-6.dll
+4837d3626349c617aaa2db3d116f9b7ea208b11644f507a6a83eab36bb3ac920 mingw-w64-ucrt-x86_64-fribidi-1.0.18-1-any.pkg.tar.zst bin/libfribidi-0.dll
+aacfe4bdf635b1ad5bd50ffe9b106f9256e5aee567aec37d4fabe142a0353419 mingw-w64-ucrt-x86_64-gdk-pixbuf2-2.44.8-1-any.pkg.tar.zst bin/libgdk_pixbuf-2.0-0.dll
+ba693dda4ac375af76ce481ff3a6e7481286546cc7dc6d56c7021dae34084157 mingw-w64-ucrt-x86_64-gettext-runtime-1.0-1-any.pkg.tar.zst bin/libintl-8.dll
+4ac92b7196ad96467ce4606133bcc116dc22de52035bba3f1979ed9780105701 mingw-w64-ucrt-x86_64-glib2-2.90.3-1-any.pkg.tar.zst bin/libgio-2.0-0.dll bin/libglib-2.0-0.dll bin/libgmodule-2.0-0.dll bin/libgobject-2.0-0.dll
+34ca1f88bff10ef182a6b1c8e5622d5029f13b05748e361af13b552b422ea849 mingw-w64-ucrt-x86_64-graphite2-1.3.15-1-any.pkg.tar.zst bin/libgraphite2.dll
+13a27cb11190c7c7c75fa9d1b227bad9044c70a2430ea87931773daca32a13b1 mingw-w64-ucrt-x86_64-gsm-1.0.24-1-any.pkg.tar.zst bin/libgsm.dll
+70fc614d535313c5b5476b79f3febf8486172b8e3cb99ef42f0f8cb9aa4642a1 mingw-w64-ucrt-x86_64-harfbuzz-15.2.0-2-any.pkg.tar.zst bin/libharfbuzz-0.dll
+4d2ed7c528c2323e1bf05921963181412b7a33eee1cde798fdd7e613f59b2ab3 mingw-w64-ucrt-x86_64-highway-1.4.0-3-any.pkg.tar.zst bin/libhwy.dll
+19cca297cc393036972d6cef1c42e63271241a3334df4e573c980f05b2a825ad mingw-w64-ucrt-x86_64-jbigkit-2.2-1-any.pkg.tar.zst bin/libjbig-0.dll
+62680c16fdcc8f1498551c9fca8996852de020af3e6294ee291781214a9520c0 mingw-w64-ucrt-x86_64-lame-4.1-1-any.pkg.tar.zst bin/libmp3lame-0.dll
+4e1d12047e72c63832f2b50c2fc87c7ec9d2e5a8bd40ce6e820ccbeedf2e7b8f mingw-w64-ucrt-x86_64-lcms2-2.20-1-any.pkg.tar.zst bin/liblcms2-2.dll
+80336f65b73bf6eaa3e84581dc1ddfce8b6bdba2f53031c128bb764501bf9ed0 mingw-w64-ucrt-x86_64-lerc-4.3.1-1-any.pkg.tar.zst bin/libLerc.dll
+ea92777801ad325278193a362967540752ae37035016df2f6bcee2d89928a195 mingw-w64-ucrt-x86_64-libdatrie-0.2.14-1-any.pkg.tar.zst bin/libdatrie-1.dll
+eb22af2c0fa5c4873073fbc5f3741cc153a494d9e39fbadf33f0d8983f69bbe4 mingw-w64-ucrt-x86_64-libdeflate-1.27-1-any.pkg.tar.zst bin/libdeflate.dll
+b34142533d04a900377450afd19f634a520cb2bd22d44ab42bdd6de4c35191f5 mingw-w64-ucrt-x86_64-libffi-3.8.3-1-any.pkg.tar.zst bin/libffi-8.dll
+433e7e569d38ceae215c996aa60ed3c0a554c83e021799d942895ab2bf47f517 mingw-w64-ucrt-x86_64-libgcc-16.2.0-8-any.pkg.tar.zst bin/libgcc_s_seh-1.dll
+6b0b0fd93348bdfcb2d297599751c9f196fe620d95bfb784f7b45d4168fc9a3b mingw-w64-ucrt-x86_64-libgomp-16.2.0-8-any.pkg.tar.zst bin/libgomp-1.dll
+8a45dc317a285a036bddd79e01505d67b79e44ff49fc3f6e7177a5ea98d098cf mingw-w64-ucrt-x86_64-libiconv-1.19.1-1-any.pkg.tar.zst bin/libiconv-2.dll
+9506260ab33fe5dcee87ae6832d8308f5978863ca968a2fdc6f8c5ceec434953 mingw-w64-ucrt-x86_64-libjpeg-turbo-3.2.2-1-any.pkg.tar.zst bin/libjpeg-8.dll
+85c7c2d81b153a3219072cca8a9fd331a0829a8ecc15b891df995460d4e4ffee mingw-w64-ucrt-x86_64-libjxl-0.13.0-1-any.pkg.tar.zst bin/libjxl.dll bin/libjxl_cms.dll bin/libjxl_threads.dll
+e97b0b2f9d7b9e5452f883e01cbad504624f4fb036fe889ddd3ba6cec254c5aa mingw-w64-ucrt-x86_64-liblc3-1.1.3-1-any.pkg.tar.zst bin/liblc3-1.dll
+110a34239e8f122da15e041b2601e2f3c6d4c909d738bdf978700601e0f64449 mingw-w64-ucrt-x86_64-libogg-1.3.6-1-any.pkg.tar.zst bin/libogg-0.dll
+6cc296f5029220e1a226c4bc50294212b20ab8fcabeb00b5a002667f4a882edc mingw-w64-ucrt-x86_64-libpng-1.6.59-2-any.pkg.tar.zst bin/libpng16-16.dll
+c8c9555e4d8d5b9a98eb95e16215f7f51700b3fa7ace2657462cc3e3ff188765 mingw-w64-ucrt-x86_64-librsvg-2.63.5-1-any.pkg.tar.zst bin/librsvg-2-2.dll
+29ace511f4ca8c2f58a218837478eb15b99246690849ef8e6d679cc7fc70fe69 mingw-w64-ucrt-x86_64-libsoxr-0.1.3-6-any.pkg.tar.zst bin/libsoxr.dll
+6da2ca3989e0f9c35ba9e7caad102a4d616d579985c68dd0f03169c950a524af mingw-w64-ucrt-x86_64-libstdc++-16.2.0-8-any.pkg.tar.zst bin/libstdc++-6.dll
+c90ebbca3e7b4c34f4b3ffa501ba8d00cdaf6340cff7db3c46d79d5e01ef207c mingw-w64-ucrt-x86_64-libthai-0.1.30-1-any.pkg.tar.zst bin/libthai-0.dll
+c02d4c2dd88103e1689e4b873b1d1b0f8550378717dcee1a6044f9986b8f99a5 mingw-w64-ucrt-x86_64-libtheora-1.2.0-2-any.pkg.tar.zst bin/libtheoradec-2.dll bin/libtheoraenc-2.dll
+258e08a91e6b1703d41730ffe6080c2a40968fe90896b45716c1b41042775076 mingw-w64-ucrt-x86_64-libtiff-4.7.2-2-any.pkg.tar.zst bin/libtiff-6.dll
+20106e6ff31b4581bb111b28a68b6b79a50dc3e5fc3033944e1c4b3ff8cd812e mingw-w64-ucrt-x86_64-libusb-1.0.30-1-any.pkg.tar.zst bin/libusb-1.0.dll
+bd3c2aabe37534f17aaa11a5d846034b56b6890767abcbfb2e8c3fd9153a1a6f mingw-w64-ucrt-x86_64-libva-2.24.1-1-any.pkg.tar.zst bin/libva.dll bin/libva_win32.dll
+d013d2c7489b175299f9ea8bd9b70cf456337943b0f13e6eb470beb6c3fc251f mingw-w64-ucrt-x86_64-libvorbis-1.3.7-3-any.pkg.tar.zst bin/libvorbis-0.dll bin/libvorbisenc-2.dll
+ae9c80f22fa62e533fbef09d4650e1152588e905b9a42b8f7ae4a2c12c27ae77 mingw-w64-ucrt-x86_64-libvpl-2.17.0-1-any.pkg.tar.zst bin/libvpl-2.dll
+8ff6919dbb88ea26ce28d22fd81d6f0d6e200cf56a4dd81ffc2d33124fe98024 mingw-w64-ucrt-x86_64-libvpx-1.17.0-1-any.pkg.tar.zst bin/libvpx-1.dll
+34ff8396c403d484c8777ad49ad0fc06dfb94fadf6f14bcf84d50c45bc6fd17e mingw-w64-ucrt-x86_64-libwebp-1.6.0-1-any.pkg.tar.zst bin/libsharpyuv-0.dll bin/libwebp-7.dll bin/libwebpmux-3.dll
+521ff237e112e56378d0a29457e88dabdccc1d8d1718d26cd813ab22e25ea875 mingw-w64-ucrt-x86_64-libwinpthread-14.0.0.r777.g38da246f8-2-any.pkg.tar.zst bin/libwinpthread-1.dll
+10d3817153fc05832643ebc5da9aec940b4ae2d9dadb6643ac3c282985880434 mingw-w64-ucrt-x86_64-libx264-0.165.r3222.b35605a-3-any.pkg.tar.zst bin/libx264-165.dll
+e774c85139c004ce9b4085474d6b3450526c718d2e8c555a87e47adc11f376b1 mingw-w64-ucrt-x86_64-libxml2-2.15.4-3-any.pkg.tar.zst bin/libxml2-16.dll
+1525d88d026995ca728e402e44077ed44617cc67d3234f56e81993ccd0401571 mingw-w64-ucrt-x86_64-mpg123-1.34.1-1-any.pkg.tar.zst bin/libmpg123-0.dll
+65c6b5a2795ff12fd1839fa52b59785210ca1c2154fcbb73d7ea39767ea11fc4 mingw-w64-ucrt-x86_64-opencore-amr-0.1.6-1-any.pkg.tar.zst bin/libopencore-amrnb-0.dll bin/libopencore-amrwb-0.dll
+2a4c148052b6f8e47abe5e98b29fd8942e2e3c17722ff00f172b1630897a10b9 mingw-w64-ucrt-x86_64-openjpeg2-2.5.4-2-any.pkg.tar.zst bin/libopenjp2-7.dll
+1359ca71bb15cabd8104a0421eaf88af72e3fbaec56c8789fcb28678908e9a12 mingw-w64-ucrt-x86_64-openssl-4.1.1-3-any.pkg.tar.zst bin/libcrypto-4-x64.dll bin/libssl-4-x64.dll lib/ossl-modules/legacy.dll
+bb114bcf26225f50f874497ebfd6b8224fff2a20bda3f8ee45cd07ce5f02657b mingw-w64-ucrt-x86_64-opus-1.6.1-2-any.pkg.tar.zst bin/libopus-0.dll
+28358ded1df195f4c9838f4be0de12a5762299709a97c5850b160399899316ed mingw-w64-ucrt-x86_64-pango-1.59.0-1-any.pkg.tar.zst bin/libpango-1.0-0.dll bin/libpangocairo-1.0-0.dll bin/libpangoft2-1.0-0.dll bin/libpangowin32-1.0-0.dll
+27d024ddb232d43f899f7f0e858a27606d4948b97b206d9cd1046b0bffc3e9c2 mingw-w64-ucrt-x86_64-pcre2-10.50-2-any.pkg.tar.zst bin/libpcre2-8-0.dll
+4c01b986563d2b5f7ad6fcec2d0ec9915d2f242ddac5eacddc19971964241cc5 mingw-w64-ucrt-x86_64-pixman-0.46.4-3-any.pkg.tar.zst bin/libpixman-1-0.dll
+00a03a734f96f66405ad79bae2ffb1c5cf2b050ef90a4ffa508ddbfdb64c0fb1 mingw-w64-ucrt-x86_64-rav1e-0.8.1-1-any.pkg.tar.zst bin/librav1e.dll
+88f52d2cee6fd5aaa91a3389ba974e0fe089005d5f8bd36867997ca59f1cfa81 mingw-w64-ucrt-x86_64-sdl3-3.4.22-1-any.pkg.tar.zst bin/SDL3.dll
+a1cab94de3659790ee2f6deee6bdfe9e407e380f5d3df32464b11ca0b5071d0e mingw-w64-ucrt-x86_64-sdl3-ttf-3.2.2-3-any.pkg.tar.zst bin/SDL3_ttf.dll
+bed78c12555879a6463a6585b01fea72746143c0e98d7015ae99b8e9bb8daba4 mingw-w64-ucrt-x86_64-speex-1.2.1-1-any.pkg.tar.zst bin/libspeex-1.dll
+ee06ad6b0d5bd4539ed7404fb2adb307e8323e50cb2387d33bb394268945335d mingw-w64-ucrt-x86_64-svt-av1-4.3.1-1-any.pkg.tar.zst bin/libSvtAv1Enc-4.dll
+39babde7daaf554da8122f6adb2fbc3c51f1b2261b4e1f3e3ecc1874d966c8aa mingw-w64-ucrt-x86_64-uriparser-1.0.3-1-any.pkg.tar.zst bin/liburiparser-1.dll
+1ad04233ceaed4d46a4047ad0c81ea06bf4016ad487f6c3a3e39c60f18ba3721 mingw-w64-ucrt-x86_64-x265-4.4-1-any.pkg.tar.zst bin/libx265-224.dll
+4aa825b97f073dafc328e0c1f6e7d2574b42dc0c0e91eb71f908ded6926a1284 mingw-w64-ucrt-x86_64-xvidcore-1.3.7-5-any.pkg.tar.zst bin/xvidcore.dll
+7e4c5483916e2e8419c0804a570ddc1cf1e437f4ec88e245d8c4ebad8e30102d mingw-w64-ucrt-x86_64-xz-5.8.5-1-any.pkg.tar.zst bin/liblzma-5.dll
+6fdf77245cf360cb487e5494178092fc6108fdc6271f8c058af84cf679be9356 mingw-w64-ucrt-x86_64-zlib-1.4-3-any.pkg.tar.zst bin/libz-1.dll bin/zlib1.dll
+d3595d9ea9f2f8dc40c497c7386a4a666479833d9b46cc3a4ea8b70cf524e0e5 mingw-w64-ucrt-x86_64-zstd-1.6.0-1-any.pkg.tar.zst bin/libzstd.dll
+310c6ca10acdb65f0ac974216a0476b29ae97e2ed138128ca17bea1263263f7e mingw-w64-ucrt-x86_64-zvbi-0.2.46-1-any.pkg.tar.zst bin/libzvbi-0.dll
