@@ -66,6 +66,22 @@ session has a new RDP certificate, and xfreerdp3 accepts no other.
 the published apps can do. Another program of the same user, on either side, can
 reach the sessions. Root can too.
 
+**Windows logins.** The agent tells the client which account to use, and never
+sees the password. It is in the client's keychain, under the fingerprint of the
+host, and xfreerdp3 reads it from a pipe. After a refused login the client does
+not try again by itself, because Windows locks accounts.
+
+**RemoteApp.** Publishing an app adds its path to Windows' list `TSAppAllowList`.
+The arguments of its shortcut are fixed there, and all others are ignored. The
+agent never sets `fAllowUnlistedRemotePrograms`, and warns in its log if it is
+set. The tunnel leads to Remote Desktop itself, so **a paired client that knows
+the Windows password can also open the whole desktop** of that account. Without
+the password it gets nothing.
+
+**The Windows service** runs as the system, because signing somebody out needs
+that. Only the system and administrators can open its directory. It starts no
+apps. Windows does that, as the account that signs in.
+
 ## Linux sessions
 
 Every launch makes a session with its own Weston, runtime directory and D-Bus
@@ -102,3 +118,24 @@ had conflicts and was being split up. It is the better base once it is merged.
   needs a second profile for that.
 - An app that hands over to a D-Bus service can leave its session running after
   its last window is closed. `roamer close` ends it.
+
+## Windows sessions
+
+Windows Pro has one session for each account and one active user. So all apps
+share a session, and the agent has at most one. A launch only answers with the
+connection details. Windows starts the app when xfreerdp3 connects.
+
+The agent asks Windows who is signed in, for every request. If it is somebody
+else, the client has to confirm. If Windows does not answer, nothing starts. The
+session counts as ended once the account is signed out, or if nobody connects for
+10 minutes after a launch.
+
+`close` signs the account out. If it was signed in before the first launch, the
+agent refuses, because other work may be open there.
+
+The certificate of Remote Desktop comes from Windows' certificate store when a
+session is launched or listed. The client gets it over the pinned connection.
+
+The code that calls Windows is in `windows/system.rs`, and the only unsafe code
+of this project is there and in `windows/service.rs`. Wine cannot run two of the
+calls, those that list who is signed in and that sign somebody out.

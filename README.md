@@ -4,12 +4,13 @@ Runs apps on another computer and shows each of their windows on your desktop.
 
 - **Client:** Debian. There is a command, `roamer`. A GUI may come later.
 - **Linux hosts** work. See the limits in [docs/architecture.md](docs/architecture.md).
-- **Windows hosts** do not work yet. [docs/windows-remoteapp-test.md](docs/windows-remoteapp-test.md)
-  is the test that comes first.
+- **Windows Pro hosts** are new. The agent has been tested in Wine, but not yet on
+  a real PC. See the checks in [docs/windows-host.md](docs/windows-host.md).
 
 ## Set up
 
-**On each host:** follow [docs/linux-host.md](docs/linux-host.md).
+**On each host:** follow [docs/linux-host.md](docs/linux-host.md) or
+[docs/windows-host.md](docs/windows-host.md).
 
 **On your computer:** install xfreerdp3 and the command. You need Rust 1.89 or
 newer.
@@ -49,12 +50,17 @@ roamer close box 1a2b3c4d              # end it. Asks first, because unsaved wor
 **Ctrl+C only disconnects.** The app keeps running, and so it does if you lose
 the network. Closing the app's window ends the app, as usual.
 
+A Windows host also needs a user name and a password. `roamer` asks for them once
+and keeps them in your system's keychain, such as KWallet or GNOME Keyring. To
+change them, run `roamer login pc`. All apps of a Windows host share one session,
+so `roamer close` ends all of them.
+
 ## Remove
 
 To end the trust between two computers, do both:
 
 ```sh
-roamer forget box                      # on your computer
+roamer forget box                      # on your computer. Also deletes a saved password
 roamer-agent clients                   # on the host, shows a fingerprint for each client
 roamer-agent unpair FINGERPRINT        # on the host
 ```
@@ -67,7 +73,8 @@ rm -r ~/.local/state/roamer/client
 sudo apt purge freerdp3-x11
 ```
 
-To remove a host, see the end of [docs/linux-host.md](docs/linux-host.md).
+To remove a host, see the end of [docs/linux-host.md](docs/linux-host.md) or
+[docs/windows-host.md](docs/windows-host.md).
 
 ## Develop
 
@@ -78,13 +85,17 @@ cargo test
 ```
 
 `cargo test` needs no other programs. The end-to-end test runs real apps in two
-containers, and needs about 3 GB:
+containers, and needs about 5 GB:
 
 ```sh
 dev/container/build-rootfs.sh host
 dev/container/build-rootfs.sh client
 dev/container/run.sh --user root --net host --bind "$PWD:/src" host /src/weston/build.sh
 dev/e2e/run.sh
+dev/container/build-rootfs.sh windows  # for the Windows agent, about 4 GB more
+dev/windows/build.sh                   # builds roamer-agent.exe
+dev/windows/test.sh                    # runs its tests in Wine
+dev/e2e/windows.sh                     # the agent in Wine with the real client
 dev/container/clean.sh                 # deletes the containers
 ```
 
