@@ -4,14 +4,22 @@
 //! edge of the screen. The client can do that only while it shows a desktop. So
 //! a window that holds the pointer for a while gets the client's whole screen,
 //! and all windows come back when it lets go.
+//!
+//! xfreerdp3 then reports the mouse itself. FreeRDP's SDL client reports how its
+//! pointer moves, which ends at the edge. So its pointer, which nobody sees, is
+//! put back into the middle.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ironrdp_pdu::window::{DesktopOrder, WindowingOrder};
+use ironrdp_pdu::{
+    pointer::PointerPositionAttribute,
+    window::{DesktopOrder, WindowingOrder},
+};
+use ironrdp_server::DisplayUpdate;
 use smithay::{
     input::pointer::{PointerHandle, RelativeMotionEvent},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Point},
+    utils::{Logical, Point, Size},
     wayland::{
         pointer_constraints::{
             PointerConstraint, PointerConstraintsHandler, with_pointer_constraint,
@@ -25,6 +33,7 @@ use tracing::info;
 use crate::{
     focus::Focus,
     present::ToPresenter,
+    rdp::Link,
     shown,
     state::{self, State},
 };
@@ -41,6 +50,9 @@ pub struct Play {
     pub window: Option<u32>,
     /// The window that should have it, and since when it is so.
     wanted: Option<(Option<u32>, Instant)>,
+    /// How far the client's pointer is from the middle of the screen, once it
+    /// has been put there.
+    strayed: Option<Point<f64, Logical>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -73,6 +85,17 @@ impl Play {
         }
         self.wanted = None;
         Next::Give(holder)
+    }
+
+    /// Returns whether the client's pointer comes too close to the edge.
+    ///
+    /// Half of the way is left for what the mouse does in the meantime.
+    fn strays(&mut self, delta: Point<f64, Logical>, desktop: Size<f64, Logical>) -> bool {
+        let Some(strayed) = &mut self.strayed else {
+            return true;
+        };
+        *strayed += delta;
+        strayed.x.abs() > desktop.w / 4.0 || strayed.y.abs() > desktop.h / 4.0
     }
 }
 
@@ -123,12 +146,36 @@ impl State {
         pointer.relative_motion(self, under, &event);
     }
 
+    /// The client has reported how far its pointer has moved.
+    pub fn keep_from_edge(&mut self, delta: Point<f64, Logical>) {
+        let desktop = self.desktop().size.to_f64();
+        if self.play.window.is_some() && self.play.strays(delta, desktop) {
+            self.center_pointer();
+        }
+    }
+
+    fn center_pointer(&mut self) {
+        self.play.strayed = Some(Point::default());
+        let middle = self.desktop().size / 2;
+        if let Some(link) = self.link.as_ref().filter(|link| link.pointer_has_edges) {
+            let position = PointerPositionAttribute {
+                x: u16::try_from(middle.w).unwrap_or(0),
+                y: u16::try_from(middle.h).unwrap_or(0),
+            };
+            // After two in quick succession SDL knows that this is a game, and
+            // reports the mouse itself from then on.
+            for _ in 0..2 {
+                link.pointer(DisplayUpdate::PointerPosition(position));
+            }
+        }
+    }
+
     /// Returns when to look again.
     pub fn play(&mut self, now: Instant) -> Option<Instant> {
         let held = self.hold().filter(|(_, hold)| *hold == Hold::Locked);
         let holder = held
             .and_then(|(surface, _)| self.window_of(&surface))
-            .filter(|_| self.link.is_some());
+            .filter(|_| self.link.as_ref().is_some_and(Link::is_started));
         let is_shown = self.play.window.is_none_or(|id| {
             self.window(id)
                 .is_some_and(|window| window.is_shown() && !window.minimized)
@@ -169,6 +216,8 @@ impl State {
         self.last_position = None;
         self.cursor.forget();
         self.cursor.send(Some(&link));
+        // Only the first motion shows that the client is ready to move it.
+        self.play.strayed = None;
     }
 
     /// Whether the client can see it, as far as [`Play`] is concerned.
@@ -247,7 +296,7 @@ mod tests {
         let start = Instant::now();
         let playing = || Play {
             window: Some(1),
-            wanted: None,
+            ..Play::default()
         };
         let mut play = playing();
         assert_eq!(
@@ -259,5 +308,23 @@ mod tests {
         assert_eq!(play.next(None, true, false, due), Next::Look(due + REST));
         assert_eq!(play.next(None, true, false, due + REST), Next::Give(None));
         assert_eq!(playing().next(None, false, false, start), Next::Give(None));
+    }
+
+    #[test]
+    fn a_pointer_strays_in_any_direction() {
+        let desktop = Size::from((1000.0, 600.0));
+        assert!(Play::default().strays((0.0, 1.0).into(), desktop));
+        let centered = || Play {
+            strayed: Some(Point::default()),
+            ..Play::default()
+        };
+        for (step, steps) in [((-50.0, 0.0), 6), ((0.0, 50.0), 4), ((50.0, -1.0), 6)] {
+            let mut play = centered();
+            let strays = |_: &i32| play.strays(step.into(), desktop);
+            assert_eq!((1..).find(strays), Some(steps));
+        }
+        let mut play = centered();
+        let mut back_and_forth = [50.0, -50.0].into_iter().cycle().take(100);
+        assert!(!back_and_forth.any(|x| play.strays((x, 0.0).into(), desktop)));
     }
 }

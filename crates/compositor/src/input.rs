@@ -108,6 +108,7 @@ impl State {
         let delta = Point::from((f64::from(x), f64::from(y)));
         let desktop = self.desktop().to_f64();
         let location = (self.pointer.current_location() + delta).constrain(desktop);
+        self.keep_from_edge(delta);
         self.move_pointer(location, delta);
     }
 

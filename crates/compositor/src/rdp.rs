@@ -8,7 +8,10 @@ use std::{
     os::unix::net::UnixListener,
     panic::AssertUnwindSafe,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     task::Poll,
     thread,
     time::{Duration, Instant},
@@ -32,7 +35,9 @@ use ironrdp_egfx::{
 use ironrdp_pdu::{
     PduResult,
     gcc::ChannelName,
-    rdp::capability_sets::{Rail, RailSupportLevel, WindowList, WindowSupportLevel},
+    rdp::capability_sets::{
+        MinorPlatformType, Rail, RailSupportLevel, WindowList, WindowSupportLevel,
+    },
     window::WindowingOrder,
 };
 use ironrdp_rail::{ExecuteResult, ExecuteResultPdu, HandshakeExPdu, RailPdu};
@@ -96,9 +101,20 @@ pub struct Link {
     graphics: GfxServerHandle,
     runtime: tokio::runtime::Handle,
     permits: Arc<Semaphore>,
+    /// The client can only report what its pointer does, not the mouse itself.
+    pub pointer_has_edges: bool,
+    started: Arc<AtomicBool>,
 }
 
 impl Link {
+    /// Whether the client has got the answer to its wish to start a program.
+    ///
+    /// The answer makes it show single windows. So whoever wants to show the
+    /// whole screen has to wait for that.
+    pub fn is_started(&self) -> bool {
+        self.started.load(Ordering::Acquire)
+    }
+
     pub fn windows(&self, orders: Vec<WindowingOrder>) {
         if orders.is_empty() {
             return;
@@ -183,12 +199,20 @@ struct Arrival {
     shown: Arc<dyn Fn(Shown) + Send + Sync>,
     events: mpsc::UnboundedSender<ServerEvent>,
     runtime: tokio::runtime::Handle,
+    started: Arc<AtomicBool>,
     parts: Mutex<Parts>,
+}
+
+#[derive(Clone, Copy)]
+struct Info {
+    desktop: DesktopSize,
+    keyboard_layout: u32,
+    pointer_has_edges: bool,
 }
 
 #[derive(Default)]
 struct Parts {
-    info: Option<(DesktopSize, u32)>,
+    info: Option<Info>,
     pointers: Option<mpsc::UnboundedSender<DisplayUpdate>>,
     graphics: Option<GfxServerHandle>,
     graphics_ready: bool,
@@ -203,7 +227,7 @@ impl Arrival {
         if parts.announced || !parts.graphics_ready || !parts.rail_ready {
             return;
         }
-        let (Some((desktop, keyboard_layout)), Some(pointers), Some(graphics)) =
+        let (Some(info), Some(pointers), Some(graphics)) =
             (parts.info, &parts.pointers, &parts.graphics)
         else {
             return;
@@ -214,11 +238,13 @@ impl Arrival {
             graphics: graphics.clone(),
             runtime: self.runtime.clone(),
             permits: Arc::new(Semaphore::new(1024)),
+            pointer_has_edges: info.pointer_has_edges,
+            started: self.started.clone(),
         };
         parts.announced = true;
         let _ = self.to_main.send(FromClient::Ready(Client {
-            desktop,
-            keyboard_layout,
+            desktop: info.desktop,
+            keyboard_layout: info.keyboard_layout,
             link,
         }));
     }
@@ -379,6 +405,7 @@ fn server(
         shown: shown.clone(),
         events: server.event_sender().clone(),
         runtime: tokio::runtime::Handle::current(),
+        started: Arc::default(),
         parts: Mutex::default(),
     };
     *lock(&shared) = Some(Arc::new(arrival));
@@ -407,10 +434,16 @@ impl ServerEventSender for Part {
 
 impl ConnectionHandler for Part {
     fn on_connection_info(&mut self, info: &ConnectionInfo) {
-        let size = info.client_desktop_size;
-        let layout = info.keyboard_layout;
-        self.arrival()
-            .add(|parts| parts.info = Some((size, layout)));
+        let general = info.client_general_capabilities.as_ref();
+        let info = Info {
+            desktop: info.client_desktop_size,
+            keyboard_layout: info.keyboard_layout,
+            // Only xfreerdp3 calls itself this.
+            pointer_has_edges: general.is_none_or(|general| {
+                general.minor_platform_type != MinorPlatformType::NATIVE_XSERVER
+            }),
+        };
+        self.arrival().add(|parts| parts.info = Some(info));
     }
 }
 
@@ -442,7 +475,7 @@ impl RdpServerDisplayUpdates for Pointers {
 impl RdpServerDisplay for Part {
     async fn size(&mut self) -> DesktopSize {
         let info = lock(&self.arrival().parts).info;
-        info.map_or(FIRST_DESKTOP, |(size, _)| size)
+        info.map_or(FIRST_DESKTOP, |info| info.desktop)
     }
 
     async fn request_initial_size(&mut self, client: DesktopSize) -> DesktopSize {
@@ -628,12 +661,15 @@ impl SvcProcessor for RailChannel {
             // Never start a program because the RDP client asked for it. The
             // agent decides what runs. A client always asks, and disconnects
             // when it is refused, so this reports a success and does nothing.
-            RailPdu::Execute(execute) => {
+            RailPdu::Execute(ref execute) => {
+                self.0.started.store(true, Ordering::Release);
+                // Only wakes it up.
+                let _ = self.0.to_main.send(FromClient::Rail(pdu.clone()));
                 return Ok(vec![message(RailPdu::ExecuteResult(ExecuteResultPdu {
                     flags: execute.flags,
                     result: ExecuteResult::Ok,
                     raw_result: 0,
-                    executable: execute.executable,
+                    executable: execute.executable.clone(),
                 }))]);
             }
             pdu => {
