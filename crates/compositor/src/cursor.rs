@@ -37,6 +37,13 @@ struct Picture {
     bytes: Vec<u8>,
 }
 
+/// From a cursor theme. Blue, green, red and alpha, from the top row to the bottom.
+pub struct Image {
+    pub size: (u32, u32),
+    pub hotspot: (u32, u32),
+    pub bytes: Vec<u8>,
+}
+
 impl Cursor {
     pub fn new() -> Self {
         let theme = std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".to_owned());
@@ -97,27 +104,36 @@ impl Cursor {
     }
 
     fn icon(&mut self, icon: CursorIcon) -> Option<Picture> {
-        let (theme, size) = (&self.theme, self.size);
         let load = || {
-            let names = std::iter::once(icon.name()).chain(icon.alt_names().iter().copied());
-            let path = names.into_iter().find_map(|name| theme.load_icon(name))?;
-            let images = parse_xcursor(&fs::read(path).ok()?)?;
-            let image = images
-                .into_iter()
-                .filter(|image| image.width <= MAX_SIZE.unsigned_abs())
-                .min_by_key(|image| image.size.abs_diff(size))?;
-            let mut bytes = image.pixels_rgba;
-            for pixel in bytes.as_chunks_mut::<BYTES>().0 {
-                pixel.swap(0, 2);
-            }
-            picture(
-                (image.width, image.height),
-                (image.xhot, image.yhot),
-                &bytes,
-            )
+            let image = load(&self.theme, self.size, icon)?;
+            picture(image.size, image.hotspot, &image.bytes)
         };
         self.icons.entry(icon.name()).or_insert_with(load).clone()
     }
+
+    /// The pointer for X11 windows that do not choose one.
+    pub fn arrow(&self) -> Option<Image> {
+        load(&self.theme, self.size, CursorIcon::Default)
+    }
+}
+
+fn load(theme: &CursorTheme, size: u32, icon: CursorIcon) -> Option<Image> {
+    let names = std::iter::once(icon.name()).chain(icon.alt_names().iter().copied());
+    let path = names.into_iter().find_map(|name| theme.load_icon(name))?;
+    let images = parse_xcursor(&fs::read(path).ok()?)?;
+    let image = images
+        .into_iter()
+        .filter(|image| image.width <= MAX_SIZE.unsigned_abs())
+        .min_by_key(|image| image.size.abs_diff(size))?;
+    let mut bytes = image.pixels_rgba;
+    for pixel in bytes.as_chunks_mut::<BYTES>().0 {
+        pixel.swap(0, 2);
+    }
+    Some(Image {
+        size: (image.width, image.height),
+        hotspot: (image.xhot, image.yhot),
+        bytes,
+    })
 }
 
 /// Reads the pointer that an app has drawn.

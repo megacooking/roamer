@@ -58,7 +58,8 @@ pub fn start(
             x11_socket,
             display_number,
         } => match X11Wm::start_wm(wm_handle.clone(), x11_socket, client.clone()) {
-            Ok(xwm) => {
+            Ok(mut xwm) => {
+                state.give_x11_a_pointer(&mut xwm);
                 state.xwm = Some(xwm);
                 state.clipboard_for_x11();
                 tell(Some(display_number));
@@ -79,6 +80,19 @@ pub fn start(
 }
 
 impl State {
+    fn give_x11_a_pointer(&self, xwm: &mut X11Wm) {
+        let Some(image) = self.cursor.arrow() else {
+            return;
+        };
+        let short = |(x, y): (u32, u32)| Some((u16::try_from(x).ok()?, u16::try_from(y).ok()?));
+        let (Some(size), Some(hotspot)) = (short(image.size), short(image.hotspot)) else {
+            return;
+        };
+        if let Err(error) = xwm.set_cursor(&image.bytes, size.into(), hotspot.into()) {
+            warn!(%error, "X11 apps have no pointer of their own");
+        }
+    }
+
     pub fn find_x11(&self, surface: &X11Surface) -> Option<u32> {
         let is_it = |kind: &Kind| matches!(kind, Kind::X11(other) if other == surface);
         let window = self.windows.iter().find(|window| is_it(&window.kind));

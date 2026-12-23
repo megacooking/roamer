@@ -155,6 +155,9 @@ it is.
 - With several windows in one session, switching to another one with Alt+Tab or
   the taskbar may leave the keyboard with the old one. A click fixes it.
   xfreerdp3 3.34 does not tell the host about the switch.
+- An app cannot bring one of its windows to the front by itself. xfreerdp3 3.34
+  ignores the order of windows that the host sends.
+- All windows have the same icon in the taskbar.
 - Files cannot be copied to the other side.
 - Gamepads do not work, because xfreerdp3 does not pass them on.
 - `--scale` uses the scaling of GTK and Qt. Other apps ignore it.
