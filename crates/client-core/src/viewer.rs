@@ -22,6 +22,9 @@ pub enum ViewError {
     LoginRefused,
     #[error(transparent)]
     Login(#[from] LoginError),
+    /// Only on Windows, where [`install`](crate::freerdp::install) installs it.
+    #[error("FreeRDP is not installed")]
+    NotInstalled,
     #[error("{0}")]
     Viewer(String),
     #[error(transparent)]

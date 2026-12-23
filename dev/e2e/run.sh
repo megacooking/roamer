@@ -7,8 +7,7 @@
 # With GPU=1 the sessions can use this computer's GPU. The part share then fails,
 # because it looks for the processes of another user.
 #
-# With WINDOWS=1 the client is roamer.exe in Wine. It needs dev/windows/package.sh,
-# and the image windows.
+# With WINDOWS=1 the client is roamer.exe in Wine. That needs the image windows, too.
 #
 # Screenshots and logs go to target/e2e/<part>.
 set -euo pipefail
@@ -19,8 +18,9 @@ dev/compositor/build.sh build -q -p roamer-compositor
 client=()
 if [ -n "${WINDOWS:-}" ]; then
 	dev/windows/test.sh build -q -p roamer-cli
-	client=(--user root --setenv WINDOWS=1 --bind "$PWD/target/roamer-windows:/roamer"
-		--bind "$PWD/target/wine/src/target/windows/x86_64-pc-windows-gnu/debug/roamer.exe:/roamer/roamer.exe")
+	dev/windows/install-freerdp.sh
+	client=(--user root --setenv WINDOWS=1 --bind "$PWD/target/freerdp:/freerdp"
+		--bind "$PWD/target/wine/src/target/windows/x86_64-pc-windows-gnu/debug:/bin-win")
 fi
 
 part() {

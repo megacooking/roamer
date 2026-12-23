@@ -175,7 +175,7 @@ jobs:
           restore-keys: windows-
       - run: dev/windows/build.sh clippy --locked --all-targets -- -D warnings
       - run: dev/windows/test.sh
-      - run: dev/windows/package.sh
+      - run: dev/windows/install-freerdp.sh
       - run: dev/e2e/windows.sh
       - name: The same with the client for Windows
         run: WINDOWS=1 dev/e2e/windows.sh
@@ -215,17 +215,9 @@ jobs:
           name: roamer-agent-windows-x86_64
           path: programs/roamer-agent
           if-no-files-found: error
-      # With the viewer. Not an artifact, because everyone could download that.
-      # It would be a release of FreeRDP and its libraries.
-      - uses: actions/cache/save@v6
-        with:
-          path: target/roamer-windows
-          key: roamer-windows-${{ github.run_id }}-${{ github.run_attempt }}
-          enableCrossOsArchive: true
 
   windows-client:
     name: End to end with the client for Windows
-    needs: windows
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -250,12 +242,6 @@ jobs:
             target
           key: windows-client-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: windows-client-
-      - uses: actions/cache/restore@v6
-        with:
-          path: target/roamer-windows
-          key: roamer-windows-${{ github.run_id }}-
-          restore-keys: roamer-windows-${{ github.run_id }}-
-          enableCrossOsArchive: true
       # At the same time they would be too slow for the few cores here.
       - name: Test the parts one by one
         run: |
@@ -287,18 +273,16 @@ jobs:
             & $test.FullName
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
-      - uses: actions/cache/restore@v6
+      - uses: actions/download-artifact@v8
         with:
-          path: target/roamer-windows
-          key: roamer-windows-${{ github.run_id }}-
-          restore-keys: roamer-windows-${{ github.run_id }}-
-          enableCrossOsArchive: true
-      - name: Start the client and its viewer
+          name: roamer-windows-x86_64
+          path: roamer
+      - name: Install FreeRDP with the client, and start it
         shell: pwsh
         run: |
-          target\roamer-windows\roamer.exe --version
+          roamer\roamer.exe install-freerdp
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          target\roamer-windows\freerdp\sdl-freerdp.exe /version
+          & "$env:LOCALAPPDATA\roamer\data\freerdp\sdl-freerdp.exe" /version
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
   dependencies:

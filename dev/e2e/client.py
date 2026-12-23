@@ -9,7 +9,7 @@ os.environ["DISPLAY"] = ":0"
 # Says where it hangs before run.sh ends it.
 faulthandler.dump_traceback_later(95, exit=True)
 WINDOWS = "WINDOWS" in os.environ
-CLI = ["wine", "/roamer/roamer.exe"] if WINDOWS else ["/bin-debug/roamer"]
+CLI = ["wine", "/bin-win/roamer.exe"] if WINDOWS else ["/bin-debug/roamer"]
 quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 
 
@@ -116,6 +116,9 @@ time.sleep(1)
 if WINDOWS:
     os.environ.update(WINEPREFIX="/tmp/wine", WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
     subprocess.run(["wineboot", "--init"], timeout=60, **quiet)
+    data = "/tmp/wine/drive_c/users/root/AppData/Local/roamer/data"
+    os.makedirs(data)
+    os.symlink("/freerdp", f"{data}/freerdp")
 code = open("/share/code").read()
 
 

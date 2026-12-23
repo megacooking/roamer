@@ -133,7 +133,6 @@ dev/compositor/build.sh test -p roamer-compositor
 dev/e2e/run.sh
 dev/container/build-rootfs.sh windows  # for the Windows programs, about 4 GB more
 dev/windows/build.sh                   # builds roamer-agent.exe and roamer.exe
-dev/windows/package.sh                 # roamer.exe in a folder with its viewer
 dev/windows/test.sh                    # runs their tests in Wine
 dev/e2e/windows.sh                     # the agent in Wine with the client for Linux
 WINDOWS=1 dev/e2e/run.sh               # the client for Windows, in Wine
@@ -146,15 +145,12 @@ a week. See [ci.yml](.github/workflows/ci.yml). It also checks the licences and
 known security holes of all dependencies, with the rules in [deny.toml](deny.toml).
 It has no GPU and no Windows Pro, so those stay to be checked by hand.
 
-Every run that passes keeps `roamer` and `roamer-agent` for Linux and Windows for
-download, at the bottom of its page on GitHub. Two things are not in there:
-
-- **For a Linux host**, `roamer-compositor`. Build it as in
-  [docs/linux-host.md](docs/linux-host.md).
-- **For a Windows client**, FreeRDP. `dev/windows/package.sh` makes the folder
-  with both.
-
-The Linux programs need glibc 2.39 or newer, as in Debian 13 or Ubuntu 24.04.
+Every run that passes keeps its programs for download, at the bottom of its page
+on GitHub: `roamer` and `roamer-agent` for Linux and Windows, and
+`roamer-compositor` for Linux hosts. The Linux programs need glibc 2.39 or newer,
+as in Debian 13 or Ubuntu 24.04. The compositor also needs the packages in
+[docs/linux-host.md](docs/linux-host.md) and version 61 of libavcodec, as in
+Debian 13.
 
 ## Licence
 

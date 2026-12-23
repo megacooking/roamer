@@ -10,42 +10,52 @@ once before you rely on it.
 
 ## Set up
 
-1. On Linux, in a copy of this repository, build the folder with the client. It
-   needs a container of about 4 GB, and downloads FreeRDP from
-   [MSYS2](https://www.msys2.org), about 170 MB:
+1. Get `roamer.exe`. Every run of the CI that passed has it at the bottom of its
+   page on GitHub, as `roamer-windows-x86_64`. Unpack that in the Downloads
+   folder.
+
+   Or build it on Linux. That needs a container of about 4 GB. The program ends
+   up in `target/windows/x86_64-pc-windows-gnu/release`:
 
    ```sh
    dev/container/build-rootfs.sh windows
-   dev/windows/package.sh
+   dev/windows/build.sh build --release -p roamer-cli
    ```
 
-   Copy the folder `target/roamer-windows` to the Downloads folder of the Windows
-   computer. FreeRDP is the program that draws the windows. Keep its folder
-   `freerdp` beside `roamer.exe`.
-
-2. On Windows, open PowerShell and install it for your account:
+2. On Windows, open PowerShell in the folder with `roamer.exe`, and install it for
+   your account:
 
    ```powershell
    $place = "$env:LOCALAPPDATA\Programs\Roamer"
    New-Item $place -ItemType Directory -Force | Out-Null
-   Copy-Item "$HOME\Downloads\roamer-windows\*" $place -Recurse -Force
-   Get-ChildItem $place -Recurse | Unblock-File
+   Copy-Item roamer.exe $place -Force
+   Unblock-File "$place\roamer.exe"
    ```
 
-   The last line is only needed if the files came through a browser or by mail.
-   Windows would ask before it starts them, because nobody has signed them.
+   The last line is there because nobody has signed the program. Windows would
+   ask before it starts one that came through a browser.
 
 3. Make the command known. In the Start menu, look for "environment variables"
    and open **Edit environment variables for your account**. Select `Path`, click
    Edit and then New, and enter `%LOCALAPPDATA%\Programs\Roamer`.
 
-4. Open a new terminal. `roamer --help` works now.
+4. Open a new terminal and install FreeRDP, the program that draws the windows:
+
+   ```powershell
+   roamer install-freerdp
+   ```
+
+   This downloads about 180 MB from [MSYS2](https://www.msys2.org). `roamer.exe`
+   contains the checksum of every file that it downloads, and uses no others. If
+   you skip this step, Roamer offers it when you open the first app.
 
 [Pair](../README.md#pair) and [use](../README.md#use) it as on Linux. The
 commands are the same.
 
 ## Good to know
 
+- **The screen may flicker for a moment when an app opens.** FreeRDP measures each
+  monitor with an empty window first.
 - **Ctrl+C in the terminal only disconnects**, and so does closing the terminal.
   The app keeps running on the host.
 - **Passwords** for Windows hosts are in the Credential Manager, under Windows
@@ -83,7 +93,8 @@ $env:RUST_LOG = 'roamer_client_core=debug'
 
 ## Update
 
-Build the folder again and repeat step 2.
+Repeat steps 1 and 2. If the new version needs another FreeRDP, it offers to
+install that when you open an app.
 
 ## Remove everything
 
@@ -91,7 +102,7 @@ Build the folder again and repeat step 2.
 roamer hosts                                      # every name in the list
 roamer forget HOST                                # also deletes a saved password
 Remove-Item "$env:LOCALAPPDATA\Programs\Roamer" -Recurse
-Remove-Item "$env:LOCALAPPDATA\roamer" -Recurse   # the key and the paired hosts
+Remove-Item "$env:LOCALAPPDATA\roamer" -Recurse   # FreeRDP, the key and the paired hosts
 ```
 
 Then remove `%LOCALAPPDATA%\Programs\Roamer` from `Path`, as in step 3. On each

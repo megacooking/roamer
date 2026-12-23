@@ -200,8 +200,14 @@ It is the same program with another viewer. Windows has a viewer of its own,
 clipboard turned off by default. It also has no option to refuse every
 certificate but one.
 
-FreeRDP has no official programs for Windows, so `dev/windows/package.sh` takes
-them from MSYS2. `viewer.lock` names every package with its SHA-256.
+FreeRDP has no official programs for Windows, so `roamer install-freerdp` takes
+them from MSYS2, for the current user only. `packages.lock` is a part of
+`roamer.exe` and names every package with its SHA-256. The folder of FreeRDP gets
+a copy of that list last. If the copy is missing or differs, FreeRDP counts as not
+installed.
+
+MSYS2 kept old packages for more than a year when this was written. Run
+`dev/windows/update-freerdp.py` before they are gone.
 
 FreeRDP does Windows logins itself, as on Linux, instead of leaving them to
 Windows. That way both clients behave the same, and Wine can test it.

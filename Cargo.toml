@@ -33,6 +33,7 @@ quinn = { version = "0.11.12", default-features = false, features = ["runtime-to
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 # The version that opaque-ke uses
 rand = { version = "0.8", features = ["getrandom"] }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
 schannel = "0.1.31"
 serde = { version = "1", features = ["derive"] }
@@ -41,11 +42,13 @@ rpassword = "7.5"
 rustix = { version = "1.1.7", features = ["fs", "pipe", "process"] }
 sha2 = "0.10"
 socket2 = "0.6"
+tar = { version = "0.4.47", default-features = false }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1.55", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = { version = "3.6", default-features = false, features = ["platform-verifier", "rustls-no-provider"] }
 windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",

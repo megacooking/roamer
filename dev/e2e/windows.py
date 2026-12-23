@@ -13,7 +13,7 @@ os.environ.update(DISPLAY=":0", WINEPREFIX="/tmp/wine", WINEDEBUG="-all", XDG_ST
 # Says where it hangs before windows.sh ends it.
 faulthandler.dump_traceback_later(85, exit=True)
 WINDOWS = "WINDOWS" in os.environ
-CLI = ["wine", "/roamer/roamer.exe"] if WINDOWS else ["/bin-debug/roamer"]
+CLI = ["wine", "/bin-win/roamer.exe"] if WINDOWS else ["/bin-debug/roamer"]
 STATE = "/tmp/wine/drive_c/users/root/AppData/Local/roamer" if WINDOWS else "/tmp/state"
 VIEWER = "sdl-freerdp.exe" if WINDOWS else "xfreerdp3"
 quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
@@ -210,6 +210,15 @@ launch.end(ok=False)
 assert "Nothing is running" in Roamer("sessions", "pc").end()
 assert not viewer()
 passed("while somebody else is signed in, nothing starts without a yes")
+
+if WINDOWS:
+    for answer, result in [("n", "FreeRDP is not installed"), ("y", "could not download")] * 2:
+        launch = Roamer("launch", "pc", "notepad", "--take-over")
+        launch.answer("about 180 MB? [y/N]", answer)
+        assert result in launch.end(ok=False)
+    shutil.rmtree(f"{STATE}/data/freerdp")
+    os.symlink("/freerdp", f"{STATE}/data/freerdp")
+    passed("without FreeRDP it offers to install it, and a failed download does not count")
 
 launch = Roamer("launch", "pc", "notepad", "--take-over")
 launch.answer("User name", "")

@@ -1,8 +1,10 @@
 //! Shows `rdp` sessions with FreeRDP, which has one program for X11 and another
 //! one that can show single windows on Windows.
 
+#[cfg(windows)]
+mod install;
+
 use std::{
-    io,
     net::SocketAddr,
     process::Stdio,
     time::{Duration, Instant},
@@ -16,6 +18,9 @@ use tokio::{
 };
 use tracing::debug;
 
+#[cfg(windows)]
+pub use install::{InstallError, install};
+
 use crate::{
     logins::{Login, SavedLogin},
     viewer::{ViewError, Viewer},
@@ -24,12 +29,12 @@ use crate::{
 #[cfg(not(windows))]
 const PROGRAM: &str = "xfreerdp3";
 #[cfg(not(windows))]
-const MISSING: &str = "On Debian it is in the package freerdp3-x11";
+const HINT: &str = ". On Debian it is in the package freerdp3-x11";
 
 #[cfg(windows)]
 const PROGRAM: &str = "sdl-freerdp.exe";
 #[cfg(windows)]
-const MISSING: &str = "Keep its folder freerdp beside roamer.exe";
+const HINT: &str = "";
 
 /// If it fails within this time, it has probably never shown anything.
 const STARTUP: Duration = Duration::from_secs(2);
@@ -45,14 +50,15 @@ pub struct FreeRdp {
 
 /// Finds the program on the search path.
 #[cfg(not(windows))]
-fn program() -> io::Result<Command> {
+fn program() -> Result<Command, ViewError> {
     Ok(Command::new(PROGRAM))
 }
 
-/// Finds the program in the folder `freerdp` beside this one, and nowhere else.
+/// Finds the program where [`install`] puts it, and nowhere else.
 #[cfg(windows)]
-fn program() -> io::Result<Command> {
-    let place = std::env::current_exe()?.with_file_name("freerdp");
+fn program() -> Result<Command, ViewError> {
+    let place = install::place().filter(|place| install::is_complete(place));
+    let place = place.ok_or(ViewError::NotInstalled)?;
     let mut command = Command::new(place.join(PROGRAM));
     command
         // FreeRDP then does the login itself, as it does on Linux. For that,
@@ -82,6 +88,7 @@ impl Viewer for FreeRdp {
         let details = serde_json::from_value(session.connection.details.clone());
         let details: rdp::Details =
             details.map_err(|error| ViewError::BadDetails(error.to_string()))?;
+        let mut command = program()?;
         let login = match &details.account {
             None => None,
             Some(account) => {
@@ -91,17 +98,14 @@ impl Viewer for FreeRdp {
                 Some(self.login.load().await?.ok_or_else(needed)?)
             }
         };
-        let child = program().and_then(|mut command| {
-            command
-                .arg("/args-from:stdin")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-        });
-        let mut child = child.map_err(|error| {
-            ViewError::Viewer(format!("could not start {PROGRAM}: {error}. {MISSING}"))
+        command
+            .arg("/args-from:stdin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command.spawn().map_err(|error| {
+            ViewError::Viewer(format!("could not start {PROGRAM}: {error}{HINT}"))
         })?;
         let options = options(&details, login.as_ref(), local).join("\n") + "\n";
         if let Some(mut stdin) = child.stdin.take() {

@@ -71,6 +71,9 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Install FreeRDP, which draws the windows
+    #[cfg(windows)]
+    InstallFreerdp,
 }
 
 #[tokio::main]
@@ -96,6 +99,8 @@ async fn main() -> Result<()> {
         Command::Sessions { host } => sessions(&hosts, &host).await,
         Command::Connect { host, session } => connect(&hosts, &host, &session).await,
         Command::Close { host, session, yes } => close(&hosts, &host, session, yes).await,
+        #[cfg(windows)]
+        Command::InstallFreerdp => install_freerdp().await,
     }
 }
 
@@ -264,6 +269,19 @@ async fn view(hosts: &Hosts, client: Client, host: &str, session: &Session) -> R
             Err(ViewError::LoginNeeded { account }) => {
                 save_login(SavedLogin::of(fingerprint), host, Some(account)).await?;
             }
+            #[cfg(windows)]
+            Err(ViewError::NotInstalled) => {
+                let question = "FreeRDP draws the windows, and this version of Roamer needs it. \
+                                Download it from msys2.org, about 180 MB? [y/N] ";
+                if !std::io::stdin().is_terminal() || !confirm(question)? {
+                    bail!(
+                        "FreeRDP is not installed. Install it and show the app with:\n  \
+                         roamer install-freerdp\n  roamer connect {host} {}",
+                        session.id
+                    );
+                }
+                install_freerdp().await?;
+            }
             // Not asked again here. Windows locks an account after a few wrong ones.
             Err(ViewError::LoginRefused) => {
                 bail!(
@@ -301,6 +319,28 @@ async fn close(hosts: &Hosts, host: &str, session: SessionId, yes: bool) -> Resu
     client.close(session.clone(), true).await?;
     println!("Closed {session}.");
     client.disconnect().await;
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn install_freerdp() -> Result<()> {
+    use roamer_client_core::freerdp::install;
+
+    let installed = install(|finished, all| {
+        print!("\rDownloading FreeRDP: {finished} of {all} packages");
+        // Only the display of the progress would be late.
+        let _ = std::io::stdout().flush();
+    });
+    let installed = tokio::select! {
+        installed = installed => installed.map_err(Into::into),
+        result = tokio::signal::ctrl_c() => {
+            result?;
+            Err(anyhow::anyhow!("FreeRDP was not installed"))
+        }
+    };
+    println!();
+    installed?;
+    println!("Installed FreeRDP.");
     Ok(())
 }
 

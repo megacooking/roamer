@@ -6,7 +6,7 @@
 #
 #   dev/e2e/windows.sh
 #
-# With WINDOWS=1 the client is roamer.exe. It needs dev/windows/package.sh.
+# With WINDOWS=1 the client is roamer.exe.
 #
 # The log and a screenshot go to target/e2e/windows.
 set -euo pipefail
@@ -14,8 +14,10 @@ cd "$(dirname "$0")/../.."
 cargo build -q &
 dev/windows/test.sh build -q > /dev/null
 client=()
-[ -z "${WINDOWS:-}" ] || client=(--setenv WINDOWS=1 --bind "$PWD/target/roamer-windows:/roamer"
-	--bind "$PWD/target/wine/src/target/windows/x86_64-pc-windows-gnu/debug/roamer.exe:/roamer/roamer.exe")
+if [ -n "${WINDOWS:-}" ]; then
+	dev/windows/install-freerdp.sh
+	client=(--setenv WINDOWS=1 --bind "$PWD/target/freerdp:/freerdp")
+fi
 wait $!
 share=$PWD/target/e2e/windows
 rm -rf "$share"

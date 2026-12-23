@@ -92,7 +92,9 @@ class Screen:
                         at = child.translate_coords(self.d.screen().root, 0, 0)
                         name = child.get_full_property(self.d.intern_atom("_NET_WM_NAME"), 0)
                         title = name.value.decode() if name else child.get_wm_name()
-                        found.append((title, -at.x, -at.y, size.width, size.height))
+                        # FreeRDP measures each monitor on Windows with one of these.
+                        if not title.startswith("SdlWindow::query"):
+                            found.append((title, -at.x, -at.y, size.width, size.height))
                 walk(child)
 
         walk(self.d.screen().root)

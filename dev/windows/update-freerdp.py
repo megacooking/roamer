@@ -1,25 +1,23 @@
-"""Fetches FreeRDP's SDL client for Windows from MSYS2, for package.sh.
+"""Writes crates/client-core/src/freerdp/packages.lock anew, for the versions of
+FreeRDP and its dependencies that MSYS2 has now:
 
-  viewer.py               puts what viewer.lock lists into target/roamer-windows/freerdp
-  viewer.py --update      writes viewer.lock anew, for the current versions
+  python3 -I dev/windows/update-freerdp.py
 
-A line of viewer.lock is the SHA-256 of a package, its name, and the files that
-the client needs from it. They all go into one folder.
+Needs tar, zstd and objdump, and downloads about 300 MB the first time. Run the
+tests in dev/e2e with WINDOWS=1 afterwards.
 """
-import concurrent.futures, hashlib, pathlib, re, shutil, subprocess, sys, tempfile, urllib.request
+import concurrent.futures, hashlib, pathlib, re, subprocess, sys, tempfile, urllib.request
 
-HERE = pathlib.Path(__file__).resolve().parent
-LOCK = HERE / "viewer.lock"
-TARGET = HERE.parents[1] / "target"
-CACHE = TARGET / "viewer-packages"
-PLACE = TARGET / "roamer-windows/freerdp"
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+LOCK = ROOT / "crates/client-core/src/freerdp/packages.lock"
+TARGET = ROOT / "target"
+CACHE = TARGET / "freerdp-packages"
 SERVER = "https://repo.msys2.org/mingw/ucrt64/"
 PACKAGE = "mingw-w64-ucrt-x86_64-freerdp"
 PROGRAM = "sdl-freerdp.exe"
 # No program names this one in its headers. OpenSSL loads it for the old
 # algorithms in a Windows login.
 MODULE = "legacy.dll"
-LICENSES = "ucrt64/share/licenses"
 
 
 def download(name):
@@ -47,23 +45,9 @@ def fetch_all(packages):
 
 
 def unpack(path, into, *names):
+    # It also fails if a package lacks one of the names, which is fine.
     command = ["tar", "--zstd", "-xf", path, "-C", into, "--no-same-owner", "--wildcards", *names]
-    return subprocess.run(command, stderr=subprocess.DEVNULL).returncode == 0
-
-
-def install():
-    lines = [line.split() for line in LOCK.read_text().splitlines()]
-    paths = fetch_all([line[:2] for line in lines])
-    shutil.rmtree(PLACE, ignore_errors=True)
-    PLACE.mkdir(parents=True)
-    with tempfile.TemporaryDirectory(dir=TARGET) as scratch:
-        for path, (_, name, *files) in zip(paths, lines):
-            if not unpack(path, scratch, *(f"ucrt64/{file}" for file in files)):
-                sys.exit(f"cannot unpack {name}")
-            unpack(path, scratch, f"{LICENSES}/*")
-            for file in files:
-                shutil.move(pathlib.Path(scratch, "ucrt64", file), PLACE)
-        shutil.move(pathlib.Path(scratch, LICENSES), PLACE / "licenses")
+    subprocess.run(command, stderr=subprocess.DEVNULL)
 
 
 def database(scratch):
@@ -121,9 +105,4 @@ def update():
 
 
 TARGET.mkdir(exist_ok=True)
-if sys.argv[1:] == ["--update"]:
-    update()
-elif sys.argv[1:]:
-    sys.exit(__doc__)
-else:
-    install()
+update()
