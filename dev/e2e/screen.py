@@ -87,7 +87,7 @@ class Screen:
         def walk(window):
             for child in window.query_tree().children:
                 size, name = child.get_geometry(), child.get_wm_class()
-                if name and name[0] == "RAIL" and size.width > 1:
+                if name and name[0] in ("RAIL", "sdl-freerdp.exe") and size.width > 1:
                     if child.get_attributes().map_state == X.IsViewable:
                         at = child.translate_coords(self.d.screen().root, 0, 0)
                         name = child.get_full_property(self.d.intern_atom("_NET_WM_NAME"), 0)
@@ -110,7 +110,6 @@ class Screen:
             if windows is not None and windows == before and check(windows):
                 return windows
             time.sleep(0.4)
-        self.shot("failed")
         raise AssertionError(f"{what}: {windows} {error!r}")
 
     def shot(self, name):

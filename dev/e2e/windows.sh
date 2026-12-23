@@ -6,17 +6,22 @@
 #
 #   dev/e2e/windows.sh
 #
+# With WINDOWS=1 the client is roamer.exe. It needs dev/windows/package.sh.
+#
 # The log and a screenshot go to target/e2e/windows.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 cargo build -q &
-dev/windows/test.sh build -q -p roamer-agent > /dev/null
+dev/windows/test.sh build -q > /dev/null
+client=()
+[ -z "${WINDOWS:-}" ] || client=(--setenv WINDOWS=1 --bind "$PWD/target/roamer-windows:/roamer"
+	--bind "$PWD/target/wine/src/target/windows/x86_64-pc-windows-gnu/debug/roamer.exe:/roamer/roamer.exe")
 wait $!
 share=$PWD/target/e2e/windows
 rm -rf "$share"
 mkdir -p "$share"
 status=0
-timeout 100 dev/container/run.sh --user root --bind "$PWD/dev/e2e:/e2e" --bind "$PWD/target/debug:/bin-debug" \
+timeout 100 dev/container/run.sh --user root "${client[@]}" --bind "$PWD/dev/e2e:/e2e" --bind "$PWD/target/debug:/bin-debug" \
 	--bind "$PWD/target/wine/src/target/windows/x86_64-pc-windows-gnu/debug:/bin-win" --bind "$share:/share" \
 	--setenv PYTHONDONTWRITEBYTECODE=1 --setenv "RUST_LOG=${RUST_LOG:-warn}" \
 	client dbus-run-session -- python3 /e2e/windows.py > "$share/log" 2>&1 || status=$?

@@ -7,12 +7,21 @@
 # With GPU=1 the sessions can use this computer's GPU. The part share then fails,
 # because it looks for the processes of another user.
 #
+# With WINDOWS=1 the client is roamer.exe in Wine. It needs dev/windows/package.sh,
+# and the image windows.
+#
 # Screenshots and logs go to target/e2e/<part>.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [ $# -gt 0 ] || set -- use cut share sound play
 cargo build -q
 dev/compositor/build.sh build -q -p roamer-compositor
+client=()
+if [ -n "${WINDOWS:-}" ]; then
+	dev/windows/test.sh build -q -p roamer-cli
+	client=(--user root --setenv WINDOWS=1 --bind "$PWD/target/roamer-windows:/roamer"
+		--bind "$PWD/target/wine/src/target/windows/x86_64-pc-windows-gnu/debug/roamer.exe:/roamer/roamer.exe")
+fi
 
 part() {
 	local share=$PWD/target/e2e/$1 host status=0 gpu=()
@@ -28,7 +37,7 @@ part() {
 		host sh /e2e/host.sh > "$share/host.log" 2>&1 &
 	host=$!
 	for _ in $(seq 100); do [ -s "$share/code" ] && break; sleep 0.1; done
-	timeout 100 dev/container/run.sh "${common[@]}" --setenv XDG_STATE_HOME=/tmp/state \
+	timeout 100 dev/container/run.sh "${client[@]}" "${common[@]}" --setenv XDG_STATE_HOME=/tmp/state \
 		--setenv "RUST_LOG=${RUST_LOG:-warn}" --setenv PYTHONDONTWRITEBYTECODE=1 \
 		client python3 /e2e/client.py "$1" > "$share/client.log" 2>&1 || status=$?
 	kill $host 2>/dev/null || true
@@ -41,9 +50,14 @@ part() {
 	return $status
 }
 
-pids=()
-for name; do part "$name" & pids+=($!); done
 status=0
-for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+# Each Wine takes about 1 GB of memory.
+[ -n "${WINDOWS:-}" ] && most=2 || most=$#
+while [ $# -gt 0 ]; do
+	pids=()
+	for name in "${@:1:most}"; do part "$name" & pids+=($!); done
+	for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+	shift $((${#pids[@]}))
+done
 [ $status -ne 0 ] || echo "ALL PASSED"
 exit $status

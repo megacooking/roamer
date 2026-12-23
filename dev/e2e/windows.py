@@ -1,4 +1,7 @@
-"""Runs in the client container for windows.sh."""
+"""Runs in the client container for windows.sh.
+
+With WINDOWS set, the client is roamer.exe, in the same Wine as the agent.
+"""
 import faulthandler, hashlib, os, pty, re, select, shutil, struct, subprocess, time
 
 PASSWORD = "pa ss,1"
@@ -9,6 +12,10 @@ HOME = "/tmp/wine/drive_c/Program Files/Roamer"
 os.environ.update(DISPLAY=":0", WINEPREFIX="/tmp/wine", WINEDEBUG="-all", XDG_STATE_HOME="/tmp/state")
 # Says where it hangs before windows.sh ends it.
 faulthandler.dump_traceback_later(85, exit=True)
+WINDOWS = "WINDOWS" in os.environ
+CLI = ["wine", "/roamer/roamer.exe"] if WINDOWS else ["/bin-debug/roamer"]
+STATE = "/tmp/wine/drive_c/users/root/AppData/Local/roamer" if WINDOWS else "/tmp/state"
+VIEWER = "sdl-freerdp.exe" if WINDOWS else "xfreerdp3"
 quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 
 
@@ -46,15 +53,17 @@ class Roamer:
         self.text = ""
         self.pid, self.terminal = pty.fork()
         if self.pid == 0:
-            os.execv("/bin-debug/roamer", ["roamer", *arguments])
+            os.execvp(CLI[0], [*CLI, *arguments])
 
     def read(self, seconds):
         if not select.select([self.terminal], [], [], seconds)[0]:
             return False
         try:
-            new = os.read(self.terminal, 4096).decode(errors="replace").replace("\r", "")
+            new = os.read(self.terminal, 4096).decode(errors="replace")
         except OSError:
             return False
+        # The console of Wine draws the screen instead of writing lines.
+        new = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r", "", new)
         self.text += new
         print(new, end="", flush=True)
         return bool(new)
@@ -63,7 +72,7 @@ class Roamer:
         until(question, lambda: question in self.text or (self.read(1) and question in self.text))
         self.text = self.text.split(question, 1)[1]
         time.sleep(0.3)
-        os.write(self.terminal, (answer + "\n").encode())
+        os.write(self.terminal, (answer + ("\r" if WINDOWS else "\n")).encode())
 
     def end(self, ok=True, interrupt=False):
         if interrupt:
@@ -85,17 +94,23 @@ def who():
 
 
 def viewer():
-    found = subprocess.run(["pgrep", "-x", "xfreerdp3"], capture_output=True, text=True).stdout.split()
+    found = subprocess.run(["pgrep", "-x", VIEWER], capture_output=True, text=True).stdout.split()
     return found[0] if found else None
 
 
 def viewing():
-    done = subprocess.run(["xdotool", "search", "--class", "xfreerdp"], capture_output=True, text=True)
+    done = subprocess.run(["xdotool", "search", "--class", VIEWER.removesuffix("3")], capture_output=True, text=True)
     return done.stdout.split()
 
 
-def saved_secrets():
-    return subprocess.run(["secret-tool", "search", "--all", "service", "Roamer"], capture_output=True, text=True).stdout
+def is_saved():
+    if WINDOWS:
+        # Wine has it encrypted in the registry.
+        entries = wine("reg", "query", r"HKCU\Software\Wine\Credential Manager", "/s")
+        assert PASSWORD not in entries
+        return ".Roamer" in entries
+    found = subprocess.run(["secret-tool", "search", "--all", "service", "Roamer"], capture_output=True, text=True)
+    return PASSWORD in found.stdout
 
 
 # The screens, the keychain and the stand-in for Remote Desktop.
@@ -213,9 +228,9 @@ time.sleep(2)
 launch.read(0.1)
 command = open(f"/proc/{viewer()}/cmdline").read() + open(f"/proc/{viewer()}/environ").read()
 assert "/args-from:stdin" in command and PASSWORD not in command, command
-for directory in ("/tmp/state", HOME):
+for directory in (STATE, HOME):
     assert subprocess.run(["grep", "-rqF", PASSWORD, directory]).returncode == 1, directory
-assert PASSWORD in saved_secrets()
+assert is_saved()
 subprocess.run(["import", "-window", "root", "/share/viewer.png"], check=True)
 signed_in("somebody", "me")
 passed("the saved login works, and the password is only in the keychain")
@@ -252,7 +267,7 @@ assert session not in Roamer("sessions", "pc").end()
 passed("closing never signs out somebody who was there before")
 
 Roamer("forget", "pc").end()
-assert PASSWORD not in saved_secrets()
+assert not is_saved()
 passed("forgetting the host removes the password")
 
 wine("sc", "stop", "RoamerAgent")

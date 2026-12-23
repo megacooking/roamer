@@ -1,16 +1,20 @@
 """Runs one part of the test in the client container, and looks at the result.
 
-Everything goes through `roamer`, as it would for a user.
+Everything goes through `roamer`, as it would for a user. With WINDOWS set, that
+is roamer.exe in Wine.
 """
-import os, re, signal, subprocess, sys, time
+import faulthandler, fcntl, os, pty, re, signal, struct, subprocess, sys, termios, time
 
 os.environ["DISPLAY"] = ":0"
-CLI = "/bin-debug/roamer"
+# Says where it hangs before run.sh ends it.
+faulthandler.dump_traceback_later(95, exit=True)
+WINDOWS = "WINDOWS" in os.environ
+CLI = ["wine", "/roamer/roamer.exe"] if WINDOWS else ["/bin-debug/roamer"]
 quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 
 
 def run(*arguments, stdin="", ok=True):
-    done = subprocess.run([CLI, *arguments], input=stdin, capture_output=True, text=True, timeout=30)
+    done = subprocess.run([*CLI, *arguments], input=stdin, capture_output=True, text=True, timeout=30)
     text = done.stdout + done.stderr
     print(f"$ roamer {' '.join(arguments)}\n{text}", end="", flush=True)
     assert (done.returncode == 0) == ok, f"exit status {done.returncode}"
@@ -22,10 +26,13 @@ class Shown:
 
     def __init__(self, *arguments):
         print(f"$ roamer {' '.join(arguments)} &", flush=True)
-        self.process = subprocess.Popen([CLI, *arguments], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.start([*CLI, *arguments])
         line = self.process.stdout.readline()
         print(line, end="", flush=True)
         self.id = re.search(r"session (\S+)", line).group(1)
+
+    def start(self, command):
+        self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     def end(self, how=None, seconds=10):
         if how:
@@ -33,6 +40,46 @@ class Shown:
         rest = self.process.communicate(timeout=seconds)[0]
         print(rest, end="", flush=True)
         return rest
+
+
+class ShownInConsole(Shown):
+    """The same with a console, which Windows needs for Ctrl+C."""
+
+    def start(self, command):
+        self.console, inside = pty.openpty()
+        fcntl.ioctl(inside, termios.TIOCSWINSZ, struct.pack("4H", 50, 250, 0, 0))
+        take = lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        self.process = subprocess.Popen(
+            command, stdin=inside, stdout=inside, stderr=inside, start_new_session=True, preexec_fn=take)
+        os.close(inside)
+        self.process.stdout = self
+        self.text = ""
+
+    def read(self):
+        try:
+            new = os.read(self.console, 4096)
+        except OSError:  # Nobody is left on the other side.
+            return False
+        self.text += re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\r", "", new.decode(errors="replace"))
+        return True
+
+    def readline(self):
+        while not re.search(r"session \S+\s", self.text):
+            assert self.read(), self.text
+        return self.text
+
+    def end(self, how=None, seconds=10):
+        if how == signal.SIGINT:
+            os.write(self.console, b"\x03")
+        self.process.wait(timeout=seconds)
+        while self.read():
+            pass
+        print(self.text, flush=True)
+        return self.text
+
+
+if WINDOWS:
+    Shown = ShownInConsole
 
 
 def passed(what):
@@ -66,6 +113,9 @@ from screen import Screen
 
 screen = Screen()
 time.sleep(1)
+if WINDOWS:
+    os.environ.update(WINEPREFIX="/tmp/wine", WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
+    subprocess.run(["wineboot", "--init"], timeout=60, **quiet)
 code = open("/share/code").read()
 
 
@@ -172,6 +222,13 @@ def cut():
     editor = Shown("connect", "box", editor.id)
     screen.wait_for(titled("*Untitled"), "the document is back after the cut")
     passed("a cut connection is noticed, and the session survives it")
+    # On Windows, this is what closing the terminal does.
+    editor.process.kill()
+    screen.wait_for(lambda w: len(w) == 0, "nothing is shown without roamer")
+    assert editor.id in run("sessions", "box")
+    Shown("connect", "box", editor.id)
+    screen.wait_for(titled("*Untitled"), "the document is back after the kill")
+    passed("the windows go away with roamer, and the session survives it")
 
 
 def share():
@@ -268,7 +325,10 @@ def play():
         far = turned(name, "a")
         screen.push(-20, 0, 100)
         back = turned(name, "a")
-        assert (far - before, back - far) == (4000, -2000), (before, far, back)
+        there, half_back = far - before, far - back
+        # On a slow computer, SDL can lose one step while it takes the pointer.
+        lost = 20 if WINDOWS else 0
+        assert 4000 - lost <= there <= 4000 and half_back == 2000, (before, far, back)
         screen.shot(f"5-{name}-turning")
         ask("gpu")
         ground, columns = screen.count((30, 60, 30)), screen.count((250, 220, 60))
@@ -280,7 +340,7 @@ def play():
         screen.push(20, 0, 10)
         again = turned(name, "a")
         screen.push(20, 0, 100)
-        assert turned(name, "a") - again == 2000
+        assert 2000 - lost <= turned(name, "a") - again <= 2000
         passed(f"{name}: the game still has the pointer after connecting again")
         turned(name, "Escape")
         screen.wait_for(titled(f"Game {name}"), "the window is back")
@@ -297,6 +357,7 @@ def play():
 try:
     {"use": use, "cut": cut, "share": share, "sound": sound, "play": play}[sys.argv[1]]()
 except BaseException:
+    screen.shot("failed")
     ask("logs")
     raise
 print("ALL PASSED")
