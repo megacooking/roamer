@@ -1,0 +1,263 @@
+//! Games that take the pointer.
+//!
+//! They hide it and want to know how far the mouse moves, without an end at the
+//! edge of the screen. The client can do that only while it shows a desktop. So
+//! a window that holds the pointer for a while gets the client's whole screen,
+//! and all windows come back when it lets go.
+
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use ironrdp_pdu::window::{DesktopOrder, WindowingOrder};
+use smithay::{
+    input::pointer::{PointerHandle, RelativeMotionEvent},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Point},
+    wayland::{
+        pointer_constraints::{
+            PointerConstraint, PointerConstraintsHandler, with_pointer_constraint,
+        },
+        seat::WaylandFocus,
+        xwayland_keyboard_grab::XWaylandKeyboardGrabHandler,
+    },
+};
+use tracing::info;
+
+use crate::{
+    focus::Focus,
+    present::ToPresenter,
+    shown::{self, Mode},
+    state::{self, State},
+};
+
+/// Some apps hold the pointer only while a button is down, or for a moment.
+const PATIENCE: Duration = Duration::from_millis(400);
+/// A game lets go for its menu. If that is short, switching is not worth it.
+const REST: Duration = Duration::from_millis(1000);
+
+/// Which window has the pointer or the screen for itself.
+#[derive(Default)]
+pub struct Play {
+    /// The window that has the client's screen.
+    pub window: Option<u32>,
+    /// The window that should have it, and since when it is so.
+    wanted: Option<(Option<u32>, Instant)>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Next {
+    Stay,
+    /// Not yet. Look again then.
+    Look(Instant),
+    Give(Option<u32>),
+}
+
+impl Play {
+    fn next(&mut self, holder: Option<u32>, is_shown: bool, pressed: bool, now: Instant) -> Next {
+        if holder == self.window {
+            self.wanted = None;
+            return Next::Stay;
+        }
+        let since = match self.wanted {
+            Some((wanted, since)) if wanted == holder => since,
+            _ => now,
+        };
+        self.wanted = Some((holder, since));
+        let wait = match self.window {
+            Some(_) if !is_shown => Duration::ZERO,
+            Some(_) => REST,
+            None if pressed => return Next::Look(now + PATIENCE),
+            None => PATIENCE,
+        };
+        if since + wait > now {
+            return Next::Look(since + wait);
+        }
+        self.wanted = None;
+        Next::Give(holder)
+    }
+}
+
+/// What an app does with the pointer.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Hold {
+    Locked,
+    Confined,
+}
+
+impl State {
+    pub fn hold(&self) -> Option<(WlSurface, Hold)> {
+        let surface = self.pointer.current_focus()?;
+        let hold = with_pointer_constraint(&surface, &self.pointer, |constraint| {
+            let constraint = constraint.filter(|constraint| constraint.is_active())?;
+            Some(match &*constraint {
+                PointerConstraint::Locked(_) => Hold::Locked,
+                PointerConstraint::Confined(_) => Hold::Confined,
+            })
+        })?;
+        Some((surface, hold))
+    }
+
+    /// The app that has the pointer now gets what it has asked for.
+    pub fn allow_hold(&self) {
+        if let Some(surface) = self.pointer.current_focus() {
+            with_pointer_constraint(&surface, &self.pointer, |constraint| {
+                if let Some(constraint) = constraint.filter(|constraint| !constraint.is_active()) {
+                    constraint.activate();
+                }
+            });
+        }
+    }
+
+    pub fn relative_motion(&mut self, delta: Point<f64, Logical>) {
+        if delta == Point::default() {
+            return;
+        }
+        let time = SystemTime::now().duration_since(UNIX_EPOCH);
+        let utime = time.map_or(0, |time| time.as_micros());
+        let event = RelativeMotionEvent {
+            delta,
+            delta_unaccel: delta,
+            utime: u64::try_from(utime).unwrap_or(0),
+        };
+        let pointer = self.pointer.clone();
+        let under = self.surface_under(pointer.current_location());
+        pointer.relative_motion(self, under, &event);
+    }
+
+    /// Returns when to look again.
+    pub fn play(&mut self, now: Instant) -> Option<Instant> {
+        let held = self.hold().filter(|(_, hold)| *hold == Hold::Locked);
+        let holder = held
+            .and_then(|(surface, _)| self.window_of(&surface))
+            .filter(|_| self.link.is_some());
+        let is_shown = self.play.window.is_none_or(|id| {
+            self.window(id)
+                .is_some_and(|window| window.is_shown() && window.mode != Mode::Minimized)
+        });
+        let pressed = !self.buttons.is_empty();
+        match self.play.next(holder, is_shown, pressed, now) {
+            Next::Stay => None,
+            Next::Look(at) => Some(at),
+            Next::Give(window) => {
+                self.give_screen(window);
+                None
+            }
+        }
+    }
+
+    fn give_screen(&mut self, window: Option<u32>) {
+        self.play.window = window;
+        let Some(link) = self.link.clone() else {
+            return;
+        };
+        info!(?window, "the screen of the client changes hands");
+        let mut orders = Vec::new();
+        for window in &mut self.windows {
+            let _ = self.presenter.send(ToPresenter::Remove(window.id));
+            if window.told.is_some() {
+                orders.push(shown::deleted(window.id));
+            }
+            window.forget();
+            window.busy = false;
+        }
+        link.windows(orders);
+        if window.is_some() {
+            link.windows(vec![WindowingOrder::Desktop(DesktopOrder::NonMonitored)]);
+        } else {
+            state::begin(&link);
+        }
+        // Its next position has nothing to do with the last one.
+        self.last_position = None;
+        self.cursor.forget();
+        self.cursor.send(Some(&link));
+    }
+
+    /// Whether the client can see it, as far as [`Play`] is concerned.
+    pub fn has_screen(&self, id: u32, owner: Option<u32>) -> bool {
+        let window = self.play.window;
+        window.is_none_or(|window| window == id || Some(window) == owner)
+    }
+}
+
+impl PointerConstraintsHandler for State {
+    fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
+        if pointer.current_focus().as_ref() == Some(surface) {
+            self.allow_hold();
+        }
+    }
+
+    fn cursor_position_hint(
+        &mut self,
+        surface: &WlSurface,
+        pointer: &PointerHandle<Self>,
+        location: Point<f64, Logical>,
+    ) {
+        let under = self.surface_under(pointer.current_location());
+        if let Some((_, origin)) = under.filter(|(under, _)| under == surface)
+            && self.hold().is_some()
+        {
+            pointer.set_location(origin + location);
+        }
+    }
+}
+
+impl XWaylandKeyboardGrabHandler for State {
+    fn keyboard_focus_for_xsurface(&self, surface: &WlSurface) -> Option<Focus> {
+        let mut windows = self.windows.iter();
+        windows.find_map(|window| {
+            let focus = window.focus()?;
+            (focus.wl_surface().as_deref() == Some(surface)).then_some(focus)
+        })
+    }
+}
+
+smithay::delegate_pointer_constraints!(State);
+smithay::delegate_relative_pointer!(State);
+smithay::delegate_xwayland_keyboard_grab!(State);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_long_hold_gets_the_screen() {
+        let mut play = Play::default();
+        let start = Instant::now();
+        let due = start + PATIENCE;
+        assert_eq!(play.next(Some(1), true, false, start), Next::Look(due));
+        assert_eq!(play.next(None, true, false, start), Next::Stay);
+        let later = start + PATIENCE;
+        let due = later + PATIENCE;
+        assert_eq!(play.next(Some(1), true, false, later), Next::Look(due));
+        assert_eq!(play.next(Some(1), true, false, due), Next::Give(Some(1)));
+    }
+
+    #[test]
+    fn a_pressed_button_delays_it() {
+        let mut play = Play::default();
+        let start = Instant::now();
+        let later = start + 10 * PATIENCE;
+        play.next(Some(1), true, true, start);
+        let next = play.next(Some(1), true, true, later);
+        assert_eq!(next, Next::Look(later + PATIENCE));
+        assert_eq!(play.next(Some(1), true, false, later), Next::Give(Some(1)));
+    }
+
+    #[test]
+    fn windows_come_back_after_a_rest_or_with_the_end_of_the_game() {
+        let start = Instant::now();
+        let playing = || Play {
+            window: Some(1),
+            wanted: None,
+        };
+        let mut play = playing();
+        assert_eq!(
+            play.next(None, true, false, start),
+            Next::Look(start + REST)
+        );
+        assert_eq!(play.next(Some(1), true, false, start), Next::Stay);
+        let due = start + REST;
+        assert_eq!(play.next(None, true, false, due), Next::Look(due + REST));
+        assert_eq!(play.next(None, true, false, due + REST), Next::Give(None));
+        assert_eq!(playing().next(None, false, false, start), Next::Give(None));
+    }
+}

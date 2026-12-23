@@ -3961,6 +3961,7 @@ dependencies = [
  "ironrdp-pdu",
  "ironrdp-rail",
  "ironrdp-server",
+ "ironrdp-server-session",
  "ironrdp-svc",
  "rayon",
  "rustix 1.1.7",

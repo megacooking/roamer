@@ -14,6 +14,7 @@ mod lossy;
 mod pace;
 mod pixels;
 mod planar;
+mod play;
 mod present;
 mod rdp;
 mod shown;

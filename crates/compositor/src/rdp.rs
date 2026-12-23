@@ -15,7 +15,7 @@ use std::{
 use anyhow::Context;
 use ironrdp_acceptor::{Acceptor, RemoteAppCapabilities};
 use ironrdp_core::{decode, encode_vec, impl_as_any};
-use ironrdp_dvc::encode_dvc_messages;
+use ironrdp_dvc::{DrdynvcServer, encode_dvc_messages};
 use ironrdp_egfx::{
     pdu::{CapabilitiesAdvertisePdu, CapabilitySet},
     server::{GraphicsPipelineHandler, GraphicsPipelineServer},
@@ -29,11 +29,12 @@ use ironrdp_pdu::{
 use ironrdp_rail::{ExecuteResult, ExecuteResultPdu, HandshakeExPdu, RailPdu};
 use ironrdp_server::{
     ConnectionHandler, ConnectionInfo, DesktopSize, DisplayContext, DisplayUpdate,
-    EgfxServerMessage, GfxContext, GfxDvcBridge, GfxServerFactory, GfxServerHandle, KeyboardEvent,
-    MouseEvent, RdpServer, RdpServerDisplay, RdpServerDisplayUpdates, RdpServerInputHandler,
-    ServerEvent, ServerEventSender, ServerResult, StaticChannelFactory, WindowingOrders,
-    WindowingOrdersStatus,
+    DynamicChannelFactory, EgfxServerMessage, GfxContext, GfxDvcBridge, GfxServerFactory,
+    GfxServerHandle, KeyboardEvent, MouseEvent, RdpServer, RdpServerDisplay,
+    RdpServerDisplayUpdates, RdpServerInputHandler, ServerEvent, ServerEventSender, ServerResult,
+    StaticChannelFactory, WindowingOrders, WindowingOrdersStatus,
 };
+use ironrdp_server_session::AInputHandler;
 use ironrdp_svc::{ChannelFlags, SvcMessage, SvcProcessor, SvcServerProcessor};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use smithay::reexports::calloop::channel::Sender;
@@ -316,6 +317,7 @@ fn server(
         .with_display_handler(part())
         .with_remote_app(Some(capabilities))
         .with_static_channel_factory(Box::new(part()))
+        .with_dynamic_channel_factory(Box::new(OneMouse))
         .with_gfx_factory(Some(Box::new(part())))
         .with_connection_handler(Some(Box::new(part())))
         .with_honor_client_desktop_size(Some(MAX_DESKTOP))
@@ -445,6 +447,20 @@ impl GraphicsPipelineHandler for Graphics {
 impl StaticChannelFactory for Part {
     fn attach(&self, acceptor: &mut Acceptor) {
         acceptor.attach_static_channel(RailChannel(self.arrival()));
+    }
+}
+
+/// Leaves out the extra channel for the mouse. FreeRDP would send positions
+/// there and relative motion here, and the server drops what comes here once
+/// the extra channel is in use.
+struct OneMouse;
+
+impl DynamicChannelFactory for OneMouse {
+    fn attach(&self, mut channels: DrdynvcServer) -> DrdynvcServer {
+        if let Some(id) = channels.get_channel_id_by_type::<AInputHandler>() {
+            channels.close_channel(id);
+        }
+        channels
     }
 }
 

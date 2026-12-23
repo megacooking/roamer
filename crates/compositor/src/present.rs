@@ -26,7 +26,7 @@ use smithay::{
         renderer::sync::SyncPoint,
     },
     reexports::calloop::channel::Sender,
-    utils::{Logical, Rectangle, Size},
+    utils::{Logical, Point, Rectangle, Size},
     wayland::dmabuf::ImportNotifier,
 };
 use tracing::{debug, warn};
@@ -70,6 +70,8 @@ pub struct Frame {
     pub title_bar: Option<TitleBar>,
     /// The changed parts, in the window's coordinates.
     pub damage: Vec<Rectangle<i32, Logical>>,
+    /// Where it is if the client shows a desktop and no windows.
+    pub on_screen: Option<Point<i32, Logical>>,
 }
 
 /// The frame of this window is on its way and its buffers are free.
@@ -138,6 +140,7 @@ struct Window {
     on_gpu: Option<gpu::Canvas>,
     /// The client's surface, which has the size of the canvas.
     surface: Option<u16>,
+    on_screen: Option<Point<i32, Logical>>,
     title_bar: Option<(TitleBar, Arc<Image>)>,
     /// Waits until the client is ready, since that time.
     waiting: Option<(Frame, Instant)>,
@@ -279,7 +282,10 @@ impl Presenter {
             return self.done(id, Duration::ZERO);
         };
         let whole = Rectangle::from_size(frame.size);
-        if window.surface.is_none() || window.canvas.size() != frame.size {
+        if window.surface.is_none()
+            || window.canvas.size() != frame.size
+            || window.on_screen != frame.on_screen
+        {
             let (Ok(width), Ok(height)) =
                 (u16::try_from(frame.size.w), u16::try_from(frame.size.h))
             else {
@@ -290,12 +296,18 @@ impl Presenter {
             window.surface = link.graphics(|server| {
                 let surface =
                     server.create_surface_with_format(width, height, PixelFormat::ARgb)?;
-                server.map_surface_to_window(surface, id.into(), width.into(), height.into());
+                if let Some(at) = frame.on_screen {
+                    let edge = |value: i32| u32::try_from(value).unwrap_or(0);
+                    server.map_surface_to_output(surface, edge(at.x), edge(at.y));
+                } else {
+                    server.map_surface_to_window(surface, id.into(), width.into(), height.into());
+                }
                 if let Some(old) = old {
                     server.delete_surface(old);
                 }
                 Some(surface)
             });
+            window.on_screen = frame.on_screen;
             window.canvas.resize(frame.size);
             window.lossy.resize(frame.size);
             window.encoder = None;

@@ -362,6 +362,7 @@ impl Window {
             layers,
             title_bar,
             damage,
+            on_screen: None,
         })
     }
 

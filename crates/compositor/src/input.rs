@@ -14,7 +14,7 @@ use smithay::{
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 
-use crate::{keys, shown::Mode, state::State, title::Part};
+use crate::{keys, play::Hold, shown::Mode, state::State, title::Part};
 
 /// The buttons have numbers from `linux/input-event-codes.h`.
 const BUTTON_LEFT: u32 = 0x110;
@@ -69,7 +69,7 @@ impl State {
         }
     }
 
-    fn surface_under(
+    pub fn surface_under(
         &self,
         position: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
@@ -96,8 +96,33 @@ impl State {
         window.part_at(position - self.area(window).loc.to_f64())
     }
 
-    fn move_pointer(&mut self, x: u16, y: u16) {
+    /// The client tells where its pointer is.
+    fn point(&mut self, x: u16, y: u16) {
         let location = Point::from((f64::from(x), f64::from(y)));
+        let before = self.last_position.replace(location);
+        self.move_pointer(location, location - before.unwrap_or(location));
+    }
+
+    /// The client tells how far the mouse has moved.
+    fn push(&mut self, x: i32, y: i32) {
+        let delta = Point::from((f64::from(x), f64::from(y)));
+        let desktop = self.desktop().to_f64();
+        let location = (self.pointer.current_location() + delta).constrain(desktop);
+        self.move_pointer(location, delta);
+    }
+
+    fn move_pointer(&mut self, location: Point<f64, Logical>, delta: Point<f64, Logical>) {
+        self.relative_motion(delta);
+        let hold = self.hold();
+        let stays = hold.is_some_and(|(surface, hold)| {
+            hold == Hold::Locked
+                || self
+                    .surface_under(location)
+                    .is_none_or(|under| under.0 != surface)
+        });
+        if stays {
+            return self.pointer.clone().frame(self);
+        }
         let pointer = self.pointer.clone();
         let under = if self.continue_move(location.to_i32_round()) {
             None
@@ -112,6 +137,7 @@ impl State {
         self.hover(location, under.is_some());
         pointer.motion(self, under, &event);
         pointer.frame(self);
+        self.allow_hold();
     }
 
     /// Shows what a click on one of our frames would do.
@@ -213,6 +239,18 @@ impl State {
         }
     }
 
+    fn mouse_button(&mut self, button: MouseButton, pressed: bool) {
+        let button = match button {
+            MouseButton::Left => BUTTON_LEFT,
+            MouseButton::Right => 0x111,
+            MouseButton::Middle => 0x112,
+            MouseButton::X1 => 0x113,
+            MouseButton::X2 => 0x114,
+            _ => return,
+        };
+        self.button(button, pressed);
+    }
+
     fn scroll(&mut self, axis: Axis, steps: i32) {
         let pointer = self.pointer.clone();
         let pixels = f64::from(steps) / f64::from(WHEEL_STEP) * WHEEL_PIXELS;
@@ -226,23 +264,25 @@ impl State {
 
     pub fn mouse_event(&mut self, event: &MouseEvent) {
         match *event {
-            MouseEvent::Move { x, y } => self.move_pointer(x, y),
+            MouseEvent::Move { x, y } => self.point(x, y),
+            MouseEvent::RelMove { x, y } => self.push(x, y),
             MouseEvent::Button {
                 x,
                 y,
                 button,
                 pressed,
             } => {
-                self.move_pointer(x, y);
-                let button = match button {
-                    MouseButton::Left => BUTTON_LEFT,
-                    MouseButton::Right => 0x111,
-                    MouseButton::Middle => 0x112,
-                    MouseButton::X1 => 0x113,
-                    MouseButton::X2 => 0x114,
-                    _ => return,
-                };
-                self.button(button, pressed);
+                self.point(x, y);
+                self.mouse_button(button, pressed);
+            }
+            MouseEvent::ButtonRel {
+                x,
+                y,
+                button,
+                pressed,
+            } => {
+                self.push(x, y);
+                self.mouse_button(button, pressed);
             }
             // In RDP up is positive, in Wayland down is.
             MouseEvent::VerticalScroll { value } => {

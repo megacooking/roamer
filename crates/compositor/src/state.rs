@@ -54,6 +54,8 @@ use smithay::{
             DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, supports_syncobj_eventfd,
         },
         output::{OutputHandler, OutputManagerState},
+        pointer_constraints::PointerConstraintsState,
+        relative_pointer::RelativePointerManagerState,
         selection::{
             SelectionHandler,
             data_device::{
@@ -66,6 +68,7 @@ use smithay::{
         single_pixel_buffer::SinglePixelBufferState,
         tablet_manager::TabletSeatHandler,
         viewporter::ViewporterState,
+        xwayland_keyboard_grab::XWaylandKeyboardGrabState,
         xwayland_shell::XWaylandShellState,
     },
     xwayland::{X11Wm, XWaylandClientData},
@@ -76,6 +79,7 @@ use crate::{
     cursor::Cursor,
     focus::Focus,
     keys,
+    play::Play,
     present::{Done, ToPresenter},
     rdp::{self, FromClient, Link},
     shown::{self, Mode},
@@ -113,6 +117,9 @@ pub struct State {
         SinglePixelBufferState,
         CursorShapeManagerState,
         XdgDecorationState,
+        PointerConstraintsState,
+        RelativePointerManagerState,
+        XWaylandKeyboardGrabState,
     ),
     pub keyboard: KeyboardHandle<Self>,
     pub pointer: PointerHandle<Self>,
@@ -140,8 +147,11 @@ pub struct State {
     /// Nothing if the GPU or its driver cannot do that.
     syncobj: Option<DrmSyncobjState>,
     pub xwayland_shell: XWaylandShellState,
-    presenter: mpsc::Sender<ToPresenter>,
+    pub presenter: mpsc::Sender<ToPresenter>,
     wake: Option<(Instant, RegistrationToken)>,
+    pub play: Play,
+    /// Where the client's pointer was.
+    pub last_position: Option<Point<f64, Logical>>,
     /// When apps last got what there was for them.
     flushed: Instant,
 }
@@ -297,6 +307,9 @@ impl State {
                 SinglePixelBufferState::new::<Self>(&display),
                 CursorShapeManagerState::new::<Self>(&display),
                 XdgDecorationState::new::<Self>(&display),
+                PointerConstraintsState::new::<Self>(&display),
+                RelativePointerManagerState::new::<Self>(&display),
+                XWaylandKeyboardGrabState::new::<Self>(&display),
             ),
             display,
             keyboard,
@@ -319,6 +332,8 @@ impl State {
             presenter,
             wake: None,
             flushed: Instant::now(),
+            play: Play::default(),
+            last_position: None,
         };
         let first = rdp::FIRST_DESKTOP;
         state.set_desktop((first.width.into(), first.height.into()).into());
@@ -732,6 +747,8 @@ impl State {
                     .presenter
                     .send(ToPresenter::Client(Some(client.link.clone())));
                 self.link = Some(client.link);
+                self.play = Play::default();
+                self.last_position = None;
                 self.cursor.forget();
                 self.cursor.send(self.link.as_ref());
                 self.fit_into_desktop();
@@ -741,6 +758,7 @@ impl State {
             }
             FromClient::Gone => {
                 self.link = None;
+                self.play = Play::default();
                 self.moving = None;
                 self.resizing = None;
                 let _ = self.presenter.send(ToPresenter::Client(None));
@@ -834,6 +852,9 @@ impl State {
         let now = Instant::now();
         let mut next: Option<Instant> = None;
         let mut later = |at: Instant| next = Some(next.map_or(at, |next| next.min(at)));
+        if let Some(at) = self.play(now) {
+            later(at);
+        }
         let mut orders = Vec::new();
         for at in 0..self.windows.len() {
             let window = &self.windows[at];
@@ -853,7 +874,7 @@ impl State {
             }
             window.place_x11(area.loc);
             let shown = window.shown(area);
-            if self.link.is_some() {
+            if self.link.is_some() && self.play.window.is_none() {
                 let (order, retry) = shown::update(window.id, &mut window.told, &shown, now);
                 orders.extend(order);
                 if let Some(at) = retry {
@@ -866,8 +887,14 @@ impl State {
             link.windows(orders);
         }
         let time = self.started.elapsed();
-        for window in &mut self.windows {
-            let seen = self.link.is_some() && window.mode != Mode::Minimized;
+        for at in 0..self.windows.len() {
+            let window = &self.windows[at];
+            let place = self.area(window).loc;
+            let seen = self.link.is_some()
+                && window.mode != Mode::Minimized
+                && self.has_screen(window.id, window.owner);
+            let on_screen = self.play.window.is_some().then_some(place);
+            let window = &mut self.windows[at];
             let interval = if seen { self.interval } else { UNSEEN_INTERVAL };
             if window.changed && window.is_shown() && !window.busy {
                 if window.pace.due > now {
@@ -875,7 +902,8 @@ impl State {
                 } else {
                     window.pace.presented(now, interval);
                     let frame = seen.then(|| window.frame()).flatten();
-                    if let Some(frame) = frame {
+                    if let Some(mut frame) = frame {
+                        frame.on_screen = on_screen;
                         window.busy = true;
                         let _ = self.presenter.send(ToPresenter::Frame(frame));
                     }
@@ -1008,7 +1036,7 @@ pub fn clamp(value: i32) -> i16 {
 }
 
 /// Tells a new client that it gets windows and no desktop.
-fn begin(link: &Link) {
+pub fn begin(link: &Link) {
     for parameter in [
         ServerSystemParameter::ScreenSaverSecure,
         ServerSystemParameter::ScreenSaverActive,
