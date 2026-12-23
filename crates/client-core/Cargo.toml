@@ -1,0 +1,22 @@
+[package]
+name = "ras-client-core"
+description = "Everything a client does, for the command line now and for GUIs later"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+quinn.workspace = true
+ras-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

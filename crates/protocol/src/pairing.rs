@@ -144,7 +144,11 @@ impl Offer {
     }
 
     pub fn is_usable(&self, now: SystemTime) -> bool {
-        self.attempts_left > 0 && seconds(now) < self.expires_at
+        self.attempts_left > 0 && !self.is_expired(now)
+    }
+
+    pub fn is_expired(&self, now: SystemTime) -> bool {
+        seconds(now) >= self.expires_at
     }
 
     /// Uses up one attempt. Store the result before answering the client, so

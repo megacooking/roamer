@@ -1,0 +1,22 @@
+[package]
+name = "ras-cli"
+description = "The command-line client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "remote-app"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+directories.workspace = true
+ras-client-core.workspace = true
+ras-protocol.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true

@@ -39,6 +39,8 @@ pub enum IdentityError {
     Generate(#[from] rcgen::Error),
     #[error("could not read or write {path}: {source}")]
     File { path: String, source: io::Error },
+    #[error(transparent)]
+    Directory(crate::files::FileError),
 }
 
 /// This side's certificate and private key.
@@ -57,9 +59,7 @@ impl Identity {
     }
 
     /// Loads the identity in `directory`, or makes one the first time.
-    ///
-    /// The directory must already be private to this user.
-    pub fn load_or_create(directory: &Path) -> Result<Self, IdentityError> {
+    pub(crate) fn load_or_create(directory: &Path) -> Result<Self, IdentityError> {
         let path = directory.join("identity.json");
         let failed = |source| IdentityError::File {
             path: path.display().to_string(),

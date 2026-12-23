@@ -1,0 +1,122 @@
+//! What the agent remembers, in one directory that only this user can read.
+//!
+//! The `remote-app-agent` commands and the running service share these files.
+//! The service reads them for every request, so a change counts at once.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::SystemTime,
+};
+
+use ras_protocol::{
+    files::{FileError, PrivateDirectory},
+    identity::{Fingerprint, Identity, IdentityError},
+    message::AppId,
+    pairing::{Code, Offer, Rejected},
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error(transparent)]
+    Identity(#[from] IdentityError),
+    #[error(transparent)]
+    Pairing(#[from] Rejected),
+}
+
+/// A paired client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Client {
+    pub fingerprint: Fingerprint,
+    /// What the client calls itself. Only for showing to the owner.
+    pub name: String,
+}
+
+const CLIENTS: &str = "clients.json";
+const PUBLISHED: &str = "published.json";
+const OFFER: &str = "pairing.json";
+
+#[derive(Debug, Clone)]
+pub struct Store(PrivateDirectory);
+
+impl Store {
+    pub fn open(directory: &Path) -> Result<Self, StoreError> {
+        Ok(Self(PrivateDirectory::open(directory)?))
+    }
+
+    pub fn identity(&self) -> Result<Identity, StoreError> {
+        Ok(self.0.identity()?)
+    }
+
+    pub fn published(&self) -> Result<BTreeSet<AppId>, StoreError> {
+        Ok(self.0.read(PUBLISHED)?)
+    }
+
+    /// Returns false if the app was already published.
+    pub fn publish(&self, app: AppId) -> Result<bool, StoreError> {
+        let add = |apps: &mut BTreeSet<AppId>| apps.insert(app);
+        Ok(self.0.update(PUBLISHED, add)?)
+    }
+
+    /// Returns false if the app was not published.
+    pub fn unpublish(&self, app: &AppId) -> Result<bool, StoreError> {
+        let remove = |apps: &mut BTreeSet<AppId>| apps.remove(app);
+        Ok(self.0.update(PUBLISHED, remove)?)
+    }
+
+    pub fn clients(&self) -> Result<Vec<Client>, StoreError> {
+        let clients: BTreeMap<String, Client> = self.0.read(CLIENTS)?;
+        Ok(clients.into_values().collect())
+    }
+
+    pub fn is_paired(&self, client: Fingerprint) -> Result<bool, StoreError> {
+        let clients: BTreeMap<String, Client> = self.0.read(CLIENTS)?;
+        Ok(clients.contains_key(&client.to_string()))
+    }
+
+    /// Returns false if the client was not paired.
+    pub fn unpair(&self, client: &str) -> Result<bool, StoreError> {
+        let remove = |clients: &mut BTreeMap<String, Client>| clients.remove(client).is_some();
+        Ok(self.0.update(CLIENTS, remove)?)
+    }
+
+    /// Makes a new code. An older one stops working.
+    pub fn offer_pairing(&self) -> Result<Code, StoreError> {
+        let code = Code::generate();
+        let offer = Offer::new(&code, SystemTime::now())?;
+        self.0.update(OFFER, |stored| *stored = Some(offer))?;
+        Ok(code)
+    }
+
+    /// Takes one attempt off the current code and returns it.
+    pub fn use_attempt(&self) -> Result<Offer, StoreError> {
+        self.0.update(OFFER, |stored: &mut Option<Offer>| {
+            let offer = stored.as_mut().ok_or(Rejected)?;
+            offer.use_attempt(SystemTime::now())?;
+            Ok(offer.clone())
+        })?
+    }
+
+    /// Pairs a client that proved to know the code, and uses the code up.
+    ///
+    /// Fails if the code was used, replaced or expired in the meantime.
+    pub fn complete_pairing(&self, used: &Offer, client: Client) -> Result<(), StoreError> {
+        self.0.update(OFFER, |stored: &mut Option<Offer>| {
+            let current = stored.take_if(|offer| offer.is_same(used));
+            let current = current.ok_or(Rejected)?;
+            // The last attempt may be the right one, so only the time counts here.
+            if current.is_expired(SystemTime::now()) {
+                return Err(StoreError::from(Rejected));
+            }
+            Ok(())
+        })??;
+        self.0
+            .update(CLIENTS, |clients: &mut BTreeMap<String, Client>| {
+                clients.insert(client.fingerprint.to_string(), client);
+            })?;
+        Ok(())
+    }
+}

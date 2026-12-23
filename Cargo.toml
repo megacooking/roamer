@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol"]
+members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,7 +12,6 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 ras-protocol = { path = "crates/protocol" }
-ras-agent = { path = "crates/agent" }
 ras-client-core = { path = "crates/client-core" }
 
 anyhow = "1"

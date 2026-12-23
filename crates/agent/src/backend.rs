@@ -1,0 +1,46 @@
+//! What a backend has to do. Adding one does not change the protocol.
+
+use async_trait::async_trait;
+use ras_protocol::message::{App, AppId, Session, SessionId};
+use tokio::io::{AsyncRead, AsyncWrite};
+
+/// A byte stream to a session's display server.
+pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BackendError {
+    #[error("no such app")]
+    UnknownApp,
+    #[error("no such session")]
+    UnknownSession,
+    /// Someone else is using the host, and the client did not agree to take over.
+    #[error("{user} is signed in")]
+    HostInUse { user: String },
+    /// Goes to the client as it is, so it must not contain secrets.
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// Runs apps with an existing display server.
+///
+/// The agent checks pairing, the published list and confirmations before it
+/// calls any of these.
+#[async_trait]
+pub trait Backend: Send + Sync {
+    /// Every app the host could publish.
+    async fn apps(&self) -> Result<Vec<App>, BackendError>;
+
+    /// Starts an app in a session of its own.
+    async fn launch(&self, app: &AppId, take_over: bool) -> Result<Session, BackendError>;
+
+    /// The sessions that are still running.
+    async fn sessions(&self) -> Result<Vec<Session>, BackendError>;
+
+    /// Connects to a session. Dropping the stream only disconnects: the app
+    /// keeps running. A new stream may replace an earlier one.
+    async fn attach(&self, session: &SessionId) -> Result<Box<dyn Stream>, BackendError>;
+
+    /// Ends a session and its app. Unsaved work is lost.
+    async fn close(&self, session: &SessionId) -> Result<(), BackendError>;
+}

@@ -1,0 +1,33 @@
+[package]
+name = "ras-agent"
+description = "The service on the host that starts apps and lets paired clients reach them"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "remote-app-agent"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+clap.workspace = true
+directories.workspace = true
+quinn.workspace = true
+rand.workspace = true
+hex.workspace = true
+ras-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+ras-client-core.workspace = true
+tempfile.workspace = true
