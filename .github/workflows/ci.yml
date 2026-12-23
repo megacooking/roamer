@@ -65,11 +65,13 @@ jobs:
           check crates/gui/Cargo.toml -p roamer-gui
       - name: Build the programs for Linux
         run: |
-          cargo build --locked --release -p roamer-cli -p roamer-agent
+          cargo build --locked --release -p roamer-cli -p roamer-agent -p roamer-gui
           # A zip would lose that they can be executed.
           tar -czf roamer-linux-x86_64.tar.gz LICENSE -C target/release roamer
           tar -czf roamer-agent-linux-x86_64.tar.gz LICENSE dist/roamer-agent.service \
             -C target/release roamer-agent
+          tar -czf roamer-gui-linux-x86_64.tar.gz LICENSE dist/roamer.desktop dist/roamer.svg \
+            crates/gui/fonts/OFL.txt -C target/release roamer-gui
       - uses: actions/upload-artifact@v7
         with:
           path: roamer-linux-x86_64.tar.gz
@@ -78,6 +80,11 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           path: roamer-agent-linux-x86_64.tar.gz
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: roamer-gui-linux-x86_64.tar.gz
           archive: false
           if-no-files-found: error
 
@@ -145,13 +152,13 @@ jobs:
             target
           key: end-to-end-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: end-to-end-
-      - run: cargo build --locked
+      - run: cargo build --locked -p roamer-agent -p roamer-cli -p roamer-gui --features roamer-gui/driver
       - run: dev/compositor/build.sh build --locked -p roamer-compositor
       # At the same time they would be too slow for the few cores here.
       - name: Test the parts one by one
         run: |
           status=0
-          for part in use background cut share sound play; do
+          for part in use background window owner cut share sound play; do
             dev/e2e/run.sh "$part" || status=1
           done
           exit $status
@@ -298,6 +305,61 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & "$env:LOCALAPPDATA\roamer\data\freerdp\sdl-freerdp.exe" /version
           if ($LASTEXITCODE -ne 0) { exit 1 }
+
+  windows-window:
+    name: Window on Windows Server
+    # GPUI compiles its shaders with fxc.exe from the Windows SDK, so the window
+    # cannot be built on Linux. Wine cannot draw it either.
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+      # Without this it needs the Visual C++ runtime, which not every PC has.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: echo "WEEK=$(date +%G-%V)" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: windows-window-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-window-
+      - run: rustup -q toolchain install stable --profile minimal
+      - run: cargo test --locked -p roamer-gui
+      - run: cargo build --locked -p roamer-gui --features driver
+      - name: Open the window, and take pictures of it
+        timeout-minutes: 2
+        env:
+          GPUI_KIT_DRIVER: stdin
+        run: |
+          mkdir window
+          cd window
+          printf '%s\n' 'wait 8000' 'screenshot light.png' 'appearance dark' 'wait 1000' 'screenshot dark.png' \
+            'click id:pair-first' 'wait 1000' 'find id:address' 'screenshot pair.png' quit \
+            | ../target/debug/roamer-gui.exe --state client --agent-state agent | tee answers
+          [ "$(grep -c '"ok":true' answers)" = 10 ]
+          grep '"count":1' answers
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-on-windows
+          path: |
+            window/answers
+            window/*.png
+      - name: Build the program
+        run: |
+          cargo build --locked --release -p roamer-gui
+          mkdir program
+          cp LICENSE crates/gui/fonts/OFL.txt target/release/roamer-gui.exe program/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: roamer-gui-windows-x86_64
+          path: program
+          if-no-files-found: error
 
   dependencies:
     name: Dependencies

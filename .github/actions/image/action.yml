@@ -16,7 +16,10 @@ runs:
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         sudo apt-get update -q
         sudo apt-get install -qy --no-install-recommends \
-          bubblewrap debian-archive-keyring mmdebstrap rsync uidmap zstd
+          bubblewrap debian-archive-keyring mmdebstrap rsync uidmap zstd \
+          pkgconf libfontconfig-dev libfreetype-dev libxkbcommon-x11-dev
+        # The window needs a new one.
+        rustup -q toolchain install stable --profile minimal
         # The containers do not see the environment, but cargo reads this there.
         mkdir -p .cargo
         printf '[build]\nincremental = false\n[profile.dev]\ndebug = false\n' > .cargo/config.toml

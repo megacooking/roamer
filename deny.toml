@@ -2,7 +2,7 @@
 
 [graph]
 # The systems that Roamer is built for.
-targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-gnu"]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"]
 
 [advisories]
 # Both come with opaque-ke. Only its pre-releases use versions with the fixes.

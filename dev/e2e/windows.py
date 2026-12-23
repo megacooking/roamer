@@ -284,6 +284,43 @@ signed_in()
 assert session not in Roamer("sessions", "pc").end()
 passed("closing never signs out somebody who was there before")
 
+if not WINDOWS:
+    from gui import Gui
+
+    # Signing out does not end the connections of the stand-in, as it would on Windows.
+    subprocess.run(["pkill", "-f", "show-detached"], check=True)
+    until("the viewer in the background to end", lambda: not viewer())
+    subprocess.run(["secret-tool", "clear", "service", "Roamer"], check=True)
+    signed_in("somebody")
+    gui = Gui("--agent-state", "/tmp/own")
+    gui.click('label:"Launch Notepad"')
+    gui.wait('label:"Take over"')
+    gui.shot("gui-take-over")
+    gui.click('label:"Take over"')
+    # The account comes from the host.
+    gui.fill("id:password", "wrong")
+    gui.shot("gui-login")
+    gui.click("label:Save")
+    # The form goes away, and is back at once with the reason.
+    gui.do("wait 3000")
+    assert gui.wait("id:user")[0]["value"] == r"PC\me"
+    gui.shot("gui-refused")
+    gui.fill("id:password", PASSWORD)
+    gui.do("key enter")
+    until("the viewer's window", viewing)
+    signed_in("somebody", "me")
+    gui.wait('label:"Disconnect Notepad"')
+    assert is_saved()
+    gui.shot("gui-running")
+    gui.click('label:"End Notepad"')
+    gui.click("label:End within=dialog")
+    gui.wait('label:"End Notepad"', gone=True)
+    until("the end of the session", lambda: who() == ["somebody"] and not viewer())
+    gui.close()
+    assert gui.process.wait(timeout=10) == 0
+    signed_in()
+    passed("the window asks before taking over, and for the password")
+
 Roamer("forget", "pc").end()
 assert not is_saved()
 passed("forgetting the host removes the password")

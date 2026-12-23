@@ -120,6 +120,7 @@ subprocess.Popen(["openbox"], **quiet)
 subprocess.Popen([sys.executable, "/e2e/relay.py", "client"])
 import ear
 from ear import Heard
+from gui import Gui
 from screen import Screen
 
 screen = Screen()
@@ -427,8 +428,173 @@ def background():
     passed("nothing stays in the background when the apps end")
 
 
+def window():
+    """The window of Roamer, for the apps of another computer."""
+    gui = Gui()
+    gui.click('role:button label:"Pair with a computer" id:pair-first')
+    gui.wait("label:Address")
+    gui.shot("7-pair")
+    gui.fill("id:address", "127.0.0.1")
+    gui.fill("id:code", "0000-0000")
+    gui.click("label:Pair")
+    gui.do("wait 1500")
+    gui.shot("7-wrong-code")
+    gui.fill("id:code", code)
+    gui.do("key enter")
+    gui.wait('label:"Launch Mousepad"')
+    gui.shot("7-apps")
+    passed("a computer is paired in the window, and its apps are listed")
+    gui.click('label:"Launch Mousepad"')
+    _, x, y, w, h = screen.wait_for(titled("Mousepad"), "the editor shows")[0]
+    screen.click(x + w // 2, y + h // 3)
+    screen.type("kept text")
+    screen.wait_for(titled("*Untitled"), "typing marks the document as changed")
+    gui.wait('label:"Disconnect Mousepad"')
+    gui.shot("7-running")
+    gui.click('label:"Disconnect Mousepad"')
+    screen.wait_for(lambda w: len(w) == 0, "nothing is shown after disconnecting")
+    gui.click('label:"Show Mousepad"')
+    screen.wait_for(titled("*Untitled"), "the changed document is back")
+    passed("an app starts, disconnects and comes back with its text")
+    gui.fill("id:search", "xt")
+    gui.wait('label:"Launch Tone"', gone=True)
+    gui.click('label:"Launch XTerm"')
+    screen.wait_for(lambda w: len(w) == 2, "two apps are shown")
+    gui.shot("7-two-apps")
+    gui.click('label:"End Mousepad"')
+    gui.shot("7-end")
+    gui.click("label:End within=dialog")
+    screen.wait_for(lambda w: len(w) == 1, "the editor has ended")
+    gui.wait('label:"End Mousepad"', gone=True)
+    passed("the search finds an app, and ending another one asks first")
+    gui.close()
+    time.sleep(2)
+    _, x, y, w, h = screen.wait_for(lambda w: len(w) == 1, "the terminal without the window of Roamer")[0]
+    screen.shot("7-closed")
+    assert gui.process.poll() is None
+    passed("apps stay when the window is closed")
+    first, gui = gui, Gui()
+    gui.click('label:"Show XTerm"')
+    assert first.process.wait(timeout=10) == 0
+    gui.wait('label:"Disconnect XTerm"')
+    _, x, y, w, h = screen.wait_for(lambda w: len(w) == 1, "the terminal again")[0]
+    passed("another window takes them over, and the first program ends")
+    gui.close()
+    time.sleep(1)
+    screen.click(x + w // 2, y + h // 2)
+    screen.type("exit")
+    screen.keys("Return")
+    assert gui.process.wait(timeout=10) == 0
+    passed("the program ends with the last app")
+    gui = Gui()
+    gui.wait('label:"Launch XTerm"')
+    ask("stop")
+    gui.wait('label:"Try again"', seconds=30)
+    gui.shot("7-unreachable")
+    gui.click("id:more")
+    gui.shot("7-menu")
+    gui.click('label:"Forget this computer…"')
+    gui.click("label:Forget within=dialog")
+    gui.wait("id:pair-first")
+    assert "No host is paired" in run("hosts")
+    passed("a host that is gone is reported, and can be forgotten")
+
+
+# Stands in for systemd, which the container does not have.
+SYSTEMCTL = """#!/bin/sh
+agent="/bin-debug/roamer-agent --state /tmp/own"
+case $2 in
+show)
+	echo LoadState=loaded
+	pgrep -f "$agent serve" >/dev/null && echo ActiveState=active || echo ActiveState=inactive ;;
+start) $agent serve --listen 127.0.0.1:47601 >/tmp/own.log 2>&1 & sleep 1 ;;
+stop) pkill -f "$agent serve"; sleep 1 ;;
+esac
+"""
+
+
+def owner():
+    """The window of Roamer, for this computer as a host."""
+    os.makedirs("/tmp/bin")
+    with open("/tmp/bin/systemctl", "w") as file:
+        file.write(SYSTEMCTL)
+    os.chmod("/tmp/bin/systemctl", 0o755)
+    apps = os.path.expanduser("~/.local/share/applications")
+    os.makedirs(apps, exist_ok=True)
+    for number in range(80):
+        with open(f"{apps}/test{number}.desktop", "w") as file:
+            file.write(f"[Desktop Entry]\nType=Application\nName=Test app {number}\nExec=xterm\n")
+    me = open("/etc/hostname").read().strip()
+
+    def published():
+        listed = subprocess.run(["/bin-debug/roamer-agent", "--state", "/tmp/own", "apps"], capture_output=True, text=True)
+        return re.findall(r"^\* (\S+)  ", listed.stdout, re.M)
+
+    gui = Gui("--agent-state", "/tmp/own", PATH=f"/tmp/bin:{os.environ['PATH']}")
+    gui.click("label:Start")
+    gui.wait("label:Stop…")
+    first = gui.wait("role:switch")[0]
+    name = first["label"]
+    gui.click(f'label:"{name}"')
+    gui.wait(f'label:"{name}"')
+    end = time.time() + 5
+    while len(published()) != 1:
+        assert time.time() < end, published()
+        time.sleep(0.1)
+    gui.shot("8-published")
+    passed("the agent starts, and an app is published")
+    gui.click('label:"Get a pairing code"')
+    shown = gui.wait("id:pairing-code")[0]["label"]
+    gui.shot("8-code")
+    run("pair", "127.0.0.1:47601", "--name", "own", stdin="0000-0000\n", ok=False)
+    run("pair", "127.0.0.1:47601", "--name", "own", stdin=shown)
+    gui.wait("id:pairing-code", gone=True)
+    gui.shot("8-paired")
+    gui.click("label:Done")
+    assert published()[0] in run("apps", "own")
+    gui.wait(f'label:"Remove {me}"')
+    gui.shot("8-client")
+    passed("another computer pairs with the code that the window shows")
+    gui.click('label:"Get a pairing code"')
+    gui.wait("id:pairing-code")
+    for _ in range(3):
+        run("pair", "127.0.0.1:47601", "--name", "other", stdin="0000-0000\n", ok=False)
+    gui.wait('label:"New code"')
+    gui.shot("8-over")
+    gui.click('label:"New code"')
+    gui.wait("id:pairing-code")
+    gui.click("label:Done")
+    passed("a code that was tried too often is replaced")
+    gui.do("appearance dark")
+    gui.shot("8-dark")
+    gui.do("appearance light")
+    gui.click(f'role:button label:"Remove {me}"')
+    gui.click("label:Remove within=dialog")
+    gui.wait(f'label:"Remove {me}"', gone=True)
+    assert "not paired" in run("apps", "own", ok=False)
+    gui.click('label:"This computer"')
+    gui.click("role:button label:own")
+    gui.wait('label:"Try again"')
+    gui.shot("8-removed")
+    gui.click('label:"This computer"')
+    gui.click(f'label:"{name}"')
+    end = time.time() + 5
+    while published():
+        assert time.time() < end, published()
+        time.sleep(0.1)
+    passed("a client is removed, and an app is unpublished")
+    gui.click("label:Stop…")
+    gui.click("label:Stop within=dialog")
+    gui.wait("label:Start")
+    gui.do("resize 680 420")
+    gui.shot("8-small")
+    passed("the agent stops")
+    gui.close()
+    assert gui.process.wait(timeout=10) == 0
+
+
 try:
-    {"background": background, "use": use, "cut": cut, "share": share, "sound": sound, "play": play}[sys.argv[1]]()
+    {"background": background, "window": window, "owner": owner, "use": use, "cut": cut, "share": share, "sound": sound, "play": play}[sys.argv[1]]()
 except BaseException:
     screen.shot("failed")
     ask("logs")

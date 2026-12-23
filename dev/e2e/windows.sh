@@ -11,7 +11,9 @@
 # The log and a screenshot go to target/e2e/windows.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-cargo build -q &
+# Wine cannot draw the window.
+[ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
+cargo build -q -p roamer-cli "${gui[@]}" &
 dev/windows/test.sh build -q > /dev/null
 client=()
 if [ -n "${WINDOWS:-}" ]; then

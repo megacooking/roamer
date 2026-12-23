@@ -2,7 +2,7 @@
 # Tests the agent and the client in containers, with real apps and
 # xfreerdp3. Needs both images from dev/container/build-rootfs.sh. The parts run at the same time, each with its own containers.
 #
-#   dev/e2e/run.sh [use] [background] [cut] [share] [sound] [play]
+#   dev/e2e/run.sh [use] [background] [window] [owner] [cut] [share] [sound] [play]
 #
 # With GPU=1 the sessions can use this computer's GPU. The part share then fails,
 # because it looks for the processes of another user.
@@ -12,8 +12,13 @@
 # Screenshots and logs go to target/e2e/<part>.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-[ $# -gt 0 ] || set -- use background cut share sound play
-cargo build -q
+if [ $# -eq 0 ]; then
+	set -- use background cut share sound play
+	# Wine cannot draw the window.
+	[ -n "${WINDOWS:-}" ] || set -- "$@" window owner
+fi
+[ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
+cargo build -q -p roamer-agent -p roamer-cli "${gui[@]}"
 dev/compositor/build.sh build -q -p roamer-compositor
 client=()
 if [ -n "${WINDOWS:-}" ]; then
