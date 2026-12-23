@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 #[cfg(target_os = "linux")]
-use roamer_agent::linux::{LinuxBackend, Options};
+use roamer_agent::linux::{LinuxBackend, Options, compositor};
 #[cfg(windows)]
 use roamer_agent::windows::{WindowsBackend, account::Account};
 use roamer_agent::{backend::Backend, directory, fake::FakeBackend, server::Agent, store::Store};
@@ -31,7 +31,7 @@ struct Arguments {
     /// How to run apps
     #[arg(long, global = true, hide = true, default_value = DEFAULT_BACKEND)]
     backend: BackendKind,
-    /// The compositor [default: roamer-compositor beside this program]
+    /// The compositor [default: roamer-compositor beside this program, or in PATH]
     #[cfg(target_os = "linux")]
     #[arg(long, global = true, value_name = "PROGRAM")]
     compositor: Option<PathBuf>,
@@ -93,6 +93,12 @@ enum Command {
         /// For example COMPUTER\\name [default: yours, if none is chosen yet]
         account: Option<Account>,
     },
+    /// Show or choose what encodes the video of apps: a GPU or the CPU
+    #[cfg(target_os = "linux")]
+    Encoder {
+        /// A name from the list, or auto for the first that works
+        name: Option<String>,
+    },
     /// List the apps on this computer, and which ones are published
     Apps,
     /// Let paired clients start an app
@@ -136,25 +142,24 @@ fn main() -> Result<()> {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
     let store = Store::open(&state)?;
+
     let backend = make_backend(&arguments, &store)?;
     tokio::runtime::Runtime::new()?.block_on(run(arguments.command, store, backend))
 }
 
-fn make_backend(arguments: &Arguments, #[allow(unused)] store: &Store) -> Result<Arc<dyn Backend>> {
+fn make_backend(arguments: &Arguments, store: &Store) -> Result<Arc<dyn Backend>> {
     Ok(match arguments.backend {
         BackendKind::Fake => Arc::new(FakeBackend::new(&[("fake.editor", "Fake Editor")])),
         #[cfg(target_os = "linux")]
-        BackendKind::Linux => Arc::new(LinuxBackend::new(Options {
-            compositor: match &arguments.compositor {
-                Some(program) => program.clone(),
-                None => std::env::current_exe()
-                    .context("could not find this program's directory. Use --compositor")?
-                    .with_file_name("roamer-compositor"),
+        BackendKind::Linux => Arc::new(LinuxBackend::new(
+            Options {
+                compositor: arguments.compositor.clone().unwrap_or_else(compositor),
+                gpu: arguments.gpu.clone(),
+                max_fps: arguments.max_fps,
+                scale_percent: arguments.scale,
             },
-            gpu: arguments.gpu.clone(),
-            max_fps: arguments.max_fps,
-            scale_percent: arguments.scale,
-        })),
+            store.clone(),
+        )),
         #[cfg(windows)]
         BackendKind::Windows => Arc::new(WindowsBackend::new(store.clone())),
     })
@@ -167,6 +172,8 @@ async fn run(command: Command, store: Store, backend: Arc<dyn Backend>) -> Resul
         Command::Service { .. } => unreachable!("main has handled this one"),
         #[cfg(windows)]
         Command::Account { account } => choose_account(&store, account),
+        #[cfg(target_os = "linux")]
+        Command::Encoder { name } => choose_encoder(&store, backend.as_ref(), name).await,
         Command::Apps => apps(&store, backend.as_ref()).await,
         Command::Publish { apps } => publish(&store, backend.as_ref(), apps).await,
         Command::Unpublish { apps } => unpublish(&store, backend.as_ref(), &apps).await,
@@ -221,6 +228,49 @@ fn choose_account(store: &Store, account: Option<Account>) -> Result<()> {
         store.set_account(account.clone())?;
     }
     println!("Apps run as {account}.");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn choose_encoder(store: &Store, backend: &dyn Backend, name: Option<String>) -> Result<()> {
+    let encoders = backend.encoders().await?;
+    match name.as_deref() {
+        None => {}
+        Some("auto") => store.set_encoder(None)?,
+        Some(name) => {
+            let known = encoders.iter().find(|encoder| encoder.name == name);
+            let encoder = known.with_context(|| {
+                format!("there is no encoder \"{name}\". List them with: roamer-agent encoder")
+            })?;
+            if let Some(problem) = &encoder.problem {
+                bail!("{name} does not work here: {problem}");
+            }
+            store.set_encoder(Some(name.to_owned()))?;
+        }
+    }
+    let chosen = store.encoder()?;
+    let first = encoders.iter().find(|encoder| encoder.problem.is_none());
+    let first = first.map_or("nothing", |encoder| &encoder.name);
+    let line = |name: &str, about: &str| {
+        let is_chosen = name == chosen.as_deref().unwrap_or("auto");
+        println!("{} {name:<8} {about}", if is_chosen { "*" } else { " " });
+    };
+    line("auto", &format!("The first that works, which is {first}"));
+    for encoder in &encoders {
+        let hardware = &encoder.hardware;
+        match &encoder.problem {
+            Some(problem) => {
+                line(
+                    &encoder.name,
+                    &format!("{hardware}. Does not work here: {problem}"),
+                );
+            }
+            None => line(&encoder.name, hardware),
+        }
+    }
+    println!(
+        "\n* encodes the video of apps that start from now on. Choose with: roamer-agent encoder NAME"
+    );
     Ok(())
 }
 

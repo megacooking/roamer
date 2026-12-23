@@ -43,6 +43,7 @@ const PUBLISHED: &str = "published.json";
 const OFFER: &str = "pairing.json";
 #[cfg(windows)]
 const ACCOUNT: &str = "account.json";
+const ENCODER: &str = "encoder.json";
 
 #[derive(Debug, Clone)]
 pub struct Store(PrivateDirectory);
@@ -82,6 +83,17 @@ impl Store {
     pub fn set_account(&self, account: Account) -> Result<(), StoreError> {
         let set = |stored: &mut Option<Account>| *stored = Some(account);
         Ok(self.0.update(ACCOUNT, set)?)
+    }
+
+    /// The encoder for video that the owner has chosen. Without one, the first
+    /// that works is used.
+    pub fn encoder(&self) -> Result<Option<String>, StoreError> {
+        Ok(self.0.read(ENCODER)?)
+    }
+
+    pub fn set_encoder(&self, encoder: Option<String>) -> Result<(), StoreError> {
+        let set = |stored: &mut Option<String>| *stored = encoder;
+        Ok(self.0.update(ENCODER, set)?)
     }
 
     pub fn clients(&self) -> Result<Vec<Client>, StoreError> {

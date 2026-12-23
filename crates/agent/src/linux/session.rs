@@ -117,6 +117,7 @@ struct Processes {
 impl Running {
     pub async fn start(
         options: &Options,
+        encoder: Option<&str>,
         launcher: Launcher,
         sessions: Sessions,
     ) -> Result<Arc<Self>, BackendError> {
@@ -128,7 +129,7 @@ impl Running {
         let listener = UnixListener::bind(&rdp_socket).map_err(failed("open a socket"))?;
         let certificate = write_certificate(&path)?;
         let pipe = sound::make_pipe(&path).map_err(failed("make a pipe for the sound"))?;
-        let mut compositor = start_compositor(options, &path, &pipe, listener.into())?;
+        let mut compositor = start_compositor(options, encoder, &path, &pipe, listener.into())?;
         let ready = compositor.stdout.take().expect("it is piped");
         let mut processes = Processes {
             marks: Marks::new(&id, &path),
@@ -487,6 +488,7 @@ fn write_certificate(directory: &Path) -> Result<Fingerprint, BackendError> {
 
 fn start_compositor(
     options: &Options,
+    encoder: Option<&str>,
     directory: &Path,
     sound: &Path,
     listener: OwnedFd,
@@ -506,6 +508,7 @@ fn start_compositor(
         .arg(directory.join("rdp.key"))
         .arg("--sound")
         .arg(sound)
+        .args(encoder.map(|encoder| format!("--encoder={encoder}")))
         .env_clear()
         .envs(inherited_environment())
         .env("XDG_RUNTIME_DIR", directory)

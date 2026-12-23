@@ -123,6 +123,15 @@ def gpu():
     return [] if using >= expected else [f"only {using} use the GPU"]
 
 
+def encoder():
+    """The compositor uses the encoder that was chosen."""
+    [log] = [open(path).read() for path in glob.glob(SESSIONS + "/*/compositor.log")]
+    [used] = re.findall("video is encoded by (.*)", log)
+    print(f"video is encoded by {used}", flush=True)
+    names = {"vaapi": "VAAPI", "nvenc": "NVENC", "x264": "CPU", "auto": ""}
+    return [] if names[os.environ["ENCODER"]] in used else [f"{used} encodes video"]
+
+
 def logs():
     """For whoever looks into a failure."""
     for path in glob.glob(SESSIONS + "/*/compositor.log"):
@@ -130,7 +139,7 @@ def logs():
     return []
 
 
-questions = {"logs": logs, "access": access, "nothing-left": nothing_left, "gpu": gpu, "stop": stop}
+questions = {"logs": logs, "access": access, "nothing-left": nothing_left, "gpu": gpu, "encoder": encoder, "stop": stop}
 while True:
     for name, question in questions.items():
         ask = f"/share/ask-{name}"

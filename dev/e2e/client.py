@@ -346,6 +346,7 @@ def play():
         assert 4000 - lost <= there <= 4000 and half_back == 2000, (before, far, back)
         screen.shot(f"5-{name}-turning")
         ask("gpu")
+        ask("encoder")
         ground, columns = screen.count((30, 60, 30)), screen.count((250, 220, 60))
         assert ground > 380_000 and columns > 45_000, (ground, columns)
         passed(f"{name}: a game turns with the mouse, past the edge of the screen")

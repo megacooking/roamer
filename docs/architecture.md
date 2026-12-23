@@ -136,6 +136,10 @@ only what differs. Text and other still parts are sent without loss. A part that
 keeps changing, such as a video or a game, becomes H.264, encoded by the GPU if
 it can. Once such a part stands still, it is sent again without loss.
 
+**Encoders.** Only the compositor knows them. `roamer-compositor encoders` tries
+each one and says what works. The agent shows that list and stores the name that
+the owner chooses. If the chosen one fails later, the compositor takes the next.
+
 **Pace.** An app gets the signal to draw its next picture when the client can
 take one. A slow network lowers the frame rate and does not build up a delay.
 

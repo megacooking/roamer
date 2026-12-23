@@ -22,6 +22,16 @@ pub enum BackendError {
     Failed(String),
 }
 
+/// Something that encodes the video of apps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Encoder {
+    pub name: String,
+    /// The hardware that it needs.
+    pub hardware: String,
+    /// What keeps it from working here.
+    pub problem: Option<String>,
+}
+
 /// Runs apps with an existing display server.
 ///
 /// The agent checks pairing, the published list and confirmations before it
@@ -39,6 +49,12 @@ pub trait Backend: Send + Sync {
     /// The owner has unpublished an app. It may be gone from the host.
     async fn unpublish(&self, _app: &AppId) -> Result<(), BackendError> {
         Ok(())
+    }
+
+    /// The encoders that the owner can choose from, best first. None if the
+    /// display server does not leave that choice.
+    async fn encoders(&self) -> Result<Vec<Encoder>, BackendError> {
+        Ok(Vec::new())
     }
 
     /// Starts an app, in a session of its own if the host can do that.

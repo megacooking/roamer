@@ -31,7 +31,7 @@ sudo apt install mesa-va-drivers               # AMD
 ```
 
 An NVIDIA card encodes with NVIDIA's own driver, from its packages
-`libnvidia-encode1` and `libcuda1`. **That has not been tested yet.**
+`libnvidia-encode1` and `libcuda1`.
 
 Write down which packages apt says are new. You need the list to undo this step.
 
@@ -79,6 +79,31 @@ start everything else.** Publish those only if you want that.
 You can also do this, and pair, on the page **This computer** of
 [the window](../README.md#the-window).
 
+## Choose the video encoder
+
+Videos and games are sent as H.264. By default the agent takes the first encoder
+that works on this computer. To see all of them, and to choose another one:
+
+```sh
+roamer-agent encoder
+roamer-agent encoder nvenc
+roamer-agent encoder auto              # back to the default
+```
+
+| Name | What encodes |
+|---|---|
+| `vaapi` | An Intel or AMD GPU |
+| `nvenc` | An NVIDIA GPU |
+| `x264` | The CPU |
+
+The choice counts for apps that start from now on. You can also make it on the page
+**This computer** of [the window](../README.md#the-window). If the chosen encoder
+stops working, for example after a driver update, apps use the next one that works.
+The session's log says so.
+
+If the service has its own `--gpu` option, give the command the same one. The
+window always looks for encoders with `--gpu auto`.
+
 ## Options
 
 Put options into the service with `systemctl --user edit roamer-agent`:
@@ -103,8 +128,7 @@ journalctl --user -u roamer-agent
 ```
 
 Each running session has a directory in `$XDG_RUNTIME_DIR/roamer`,
-with the compositor's log in `compositor.log`. It says whether the GPU or the
-CPU encodes video.
+with the compositor's log in `compositor.log`. It says what encodes video.
 
 **Slow or uneven pictures?** The user who runs the agent has to be able to open the
 GPU. Somebody who is logged in at the screen always can. For an agent that runs

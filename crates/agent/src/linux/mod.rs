@@ -9,15 +9,27 @@ use std::{
 use async_trait::async_trait;
 use roamer_protocol::message::{App, AppId, Session, SessionId};
 
-use crate::backend::{Backend, BackendError, Stream};
+use crate::{
+    backend::{Backend, BackendError, Encoder, Stream},
+    store::Store,
+};
 
 pub mod desktop;
+mod encoder;
 mod session;
 mod sound;
 
 use session::Running;
 
-/// What the host's owner can choose.
+/// The compositor beside this program, or else the one in `PATH`.
+pub fn compositor() -> PathBuf {
+    const NAME: &str = "roamer-compositor";
+    let beside = std::env::current_exe().map(|program| program.with_file_name(NAME));
+    let found = beside.ok().filter(|program| program.exists());
+    found.unwrap_or_else(|| NAME.into())
+}
+
+/// What the host's owner can choose when the agent starts.
 #[derive(Debug, Clone)]
 pub struct Options {
     /// The program `roamer-compositor`.
@@ -33,13 +45,15 @@ type Sessions = Arc<Mutex<BTreeMap<SessionId, Arc<Running>>>>;
 
 pub struct LinuxBackend {
     options: Options,
+    store: Store,
     sessions: Sessions,
 }
 
 impl LinuxBackend {
-    pub fn new(options: Options) -> Self {
+    pub fn new(options: Options, store: Store) -> Self {
         Self {
             options,
+            store,
             sessions: Sessions::default(),
         }
     }
@@ -61,10 +75,17 @@ impl Backend for LinuxBackend {
         Ok(found.into_values().map(|launcher| launcher.app).collect())
     }
 
+    async fn encoders(&self) -> Result<Vec<Encoder>, BackendError> {
+        encoder::find(&self.options.compositor, &self.options.gpu).await
+    }
+
     async fn launch(&self, app: &AppId, _take_over: bool) -> Result<Session, BackendError> {
         let mut found = desktop::find(&desktop::application_directories());
         let launcher = found.remove(app).ok_or(BackendError::UnknownApp)?;
-        let running = Running::start(&self.options, launcher, self.sessions.clone()).await?;
+        let encoder = self.store.encoder();
+        let encoder = encoder.map_err(|error| BackendError::Failed(error.to_string()))?;
+        let sessions = self.sessions.clone();
+        let running = Running::start(&self.options, encoder.as_deref(), launcher, sessions).await?;
         Ok(running.session().clone())
     }
 

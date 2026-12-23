@@ -5,7 +5,8 @@
 #   dev/e2e/run.sh [use] [background] [window] [owner] [cut] [share] [sound] [play]
 #
 # With GPU=1 the sessions can use this computer's GPU. The part share then fails,
-# because it looks for the processes of another user.
+# because it looks for the processes of another user. ENCODER=nvenc, for example,
+# chooses what encodes video.
 #
 # With WINDOWS=1 the client is roamer.exe in Wine. That needs the image windows, too.
 #
@@ -38,7 +39,7 @@ part() {
 	local common=(--bind "$PWD/dev/e2e:/e2e" --bind "$PWD/target/debug:/bin-debug"
 		--bind "$PWD/target/host/debug:/bin-host" --bind "$share:/share")
 	[ -z "${GPU:-}" ] || gpu=(--gpu --setenv GPU=1)
-	timeout 110 dev/container/run.sh --user root "${gpu[@]}" "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" \
+	timeout 110 dev/container/run.sh --user root "${gpu[@]}" "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" --setenv "ENCODER=${ENCODER:-auto}" \
 		host sh /e2e/host.sh > "$share/host.log" 2>&1 &
 	host=$!
 	for _ in $(seq 100); do [ -s "$share/code" ] && break; sleep 0.1; done

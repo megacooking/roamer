@@ -31,6 +31,7 @@ for name in wayland x11; do
 	printf '[Desktop Entry]\nType=Application\nName=Game\nExec=python3 /e2e/game.py %s\n' $name > "$apps/game-$name.desktop"
 done
 as_dev $agent publish tone game-wayland game-x11 org.xfce.mousepad debian-xterm org.gnome.TextEditor org.gnome.Terminal
+as_dev $agent --compositor /bin-host/roamer-compositor encoder "$ENCODER"
 as_dev $agent apps
 as_dev $agent pair | sed -n 's/Pairing code: //p' > /share/code
 as_dev $agent serve --listen 127.0.0.1:47600 --compositor /bin-host/roamer-compositor $AGENT_OPTIONS &

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use roamer_agent::{
     backend::Backend,
-    linux::{LinuxBackend, Options},
+    linux::{LinuxBackend, Options, compositor},
     store::Store,
 };
 use tokio::process::Command;
@@ -15,13 +15,16 @@ use super::Service;
 const UNIT: &str = "roamer-agent.service";
 
 /// Only lists apps here. The service starts them, with its own options.
-pub fn backend(_: &Store) -> Arc<dyn Backend> {
-    Arc::new(LinuxBackend::new(Options {
-        compositor: "roamer-compositor".into(),
-        gpu: "auto".to_owned(),
-        max_fps: 60,
-        scale_percent: 100,
-    }))
+pub fn backend(store: &Store) -> Arc<dyn Backend> {
+    Arc::new(LinuxBackend::new(
+        Options {
+            compositor: compositor(),
+            gpu: "auto".to_owned(),
+            max_fps: 60,
+            scale_percent: 100,
+        },
+        store.clone(),
+    ))
 }
 
 /// Apps run as the user who runs the agent.
