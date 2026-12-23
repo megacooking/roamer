@@ -1,0 +1,18 @@
+//! What the agent and its clients agree on.
+//!
+//! - [`message`]: the five requests, their replies and errors.
+//! - [`frame`]: how a message travels on a stream, including the version check.
+//! - [`identity`]: the certificate each side is known by.
+//! - [`transport`]: QUIC settings that pin those certificates.
+//! - [`pairing`]: how a one-time code makes both sides trust each other.
+
+pub mod frame;
+pub mod identity;
+pub mod message;
+pub mod pairing;
+pub mod transport;
+
+/// The protocol version this build speaks.
+///
+/// Raise it for every change that an older peer would misread.
+pub const VERSION: u16 = 1;

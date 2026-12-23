@@ -1,6 +1,36 @@
-[package]
-name = "roamer"
+[workspace]
+resolver = "3"
+members = ["crates/protocol"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+publish = false
 
-[dependencies]
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+ras-protocol = { path = "crates/protocol" }
+ras-agent = { path = "crates/agent" }
+ras-client-core = { path = "crates/client-core" }
+
+anyhow = "1"
+async-trait = "0.1"
+clap = { version = "4.6", features = ["derive"] }
+directories = "6"
+hex = { version = "0.4", features = ["serde"] }
+opaque-ke = { version = "4.0.1", features = ["std"] }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
+# The version that opaque-ke uses
+rand = { version = "0.8", features = ["getrandom"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1.55", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
