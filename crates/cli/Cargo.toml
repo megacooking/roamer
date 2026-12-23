@@ -20,5 +20,7 @@ clap.workspace = true
 directories.workspace = true
 roamer-client-core.workspace = true
 roamer-protocol.workspace = true
+rpassword.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 tracing-subscriber.workspace = true

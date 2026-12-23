@@ -10,10 +10,12 @@ use clap::{Parser, Subcommand};
 use roamer_client_core::{
     Client, ClientError,
     hosts::{Host, Hosts, with_port},
-    viewer::{Viewer, show},
+    logins::{Login, SavedLogin},
+    viewer::{ViewError, Viewer, show},
     xfreerdp::XFreeRdp,
 };
 use roamer_protocol::{
+    identity::Fingerprint,
     message::{AppId, Refusal, Session, SessionId},
     pairing::Code,
 };
@@ -45,6 +47,8 @@ enum Command {
     /// Forget a host. To also remove this client there, run on the host:
     /// roamer-agent unpair
     Forget { host: String },
+    /// Save the user name and password for a Windows host in the system's keychain
+    Login { host: String },
     /// List the apps that a host has published
     Apps { host: String },
     /// Start an app and show its windows here
@@ -81,7 +85,8 @@ async fn main() -> Result<()> {
     match arguments.command {
         Command::Pair { address, name } => pair(&hosts, &address, name).await,
         Command::Hosts => list_hosts(&hosts),
-        Command::Forget { host } => forget(&hosts, &host),
+        Command::Forget { host } => forget(&hosts, &host).await,
+        Command::Login { host } => login(&hosts, &host).await,
         Command::Apps { host } => apps(&hosts, &host).await,
         Command::Launch {
             host,
@@ -104,14 +109,18 @@ fn state_directory(chosen: Option<PathBuf>) -> Result<PathBuf> {
     Ok(state.unwrap_or(directories.data_local_dir()).join("client"))
 }
 
-fn viewers() -> Vec<Box<dyn Viewer>> {
-    vec![Box::new(XFreeRdp)]
+fn viewers(host: Fingerprint) -> Vec<Box<dyn Viewer>> {
+    vec![Box::new(XFreeRdp::new(host))]
+}
+
+fn find(hosts: &Hosts, name: &str) -> Result<Host> {
+    hosts.get(name)?.with_context(|| {
+        format!("no paired host is called \"{name}\". List them with: roamer hosts")
+    })
 }
 
 async fn open(hosts: &Hosts, name: &str) -> Result<Client> {
-    let host = hosts.get(name)?.with_context(|| {
-        format!("no paired host is called \"{name}\". List them with: roamer hosts")
-    })?;
+    let host = find(hosts, name)?;
     Ok(Client::connect(&hosts.identity()?, &host.address, host.fingerprint).await?)
 }
 
@@ -154,9 +163,35 @@ fn list_hosts(hosts: &Hosts) -> Result<()> {
     Ok(())
 }
 
-fn forget(hosts: &Hosts, name: &str) -> Result<()> {
-    if !hosts.forget(name)? {
-        bail!("no paired host is called \"{name}\"");
+async fn login(hosts: &Hosts, name: &str) -> Result<()> {
+    let saved = SavedLogin::of(find(hosts, name)?.fingerprint);
+    let before = saved.load().await?.map(|login| login.user);
+    save_login(saved, name, before).await
+}
+
+async fn save_login(saved: SavedLogin, host: &str, account: Option<String>) -> Result<()> {
+    if !std::io::stdin().is_terminal() {
+        bail!("{host} needs a password, and there is no terminal to ask on");
+    }
+    let suggested = account.as_ref().map(|account| format!(" [{account}]"));
+    let suggested = suggested.unwrap_or_default();
+    let typed = ask(&format!("User name on {host}{suggested}: "))?;
+    let user = Some(typed).filter(|typed| !typed.is_empty()).or(account);
+    let login = Login {
+        user: user.context("there is no user name")?,
+        password: rpassword::prompt_password("Password (not the PIN): ")?,
+    };
+    saved.save(&login).await?;
+    println!("Saved in the system's keychain.");
+    Ok(())
+}
+
+async fn forget(hosts: &Hosts, name: &str) -> Result<()> {
+    let login = SavedLogin::of(find(hosts, name)?.fingerprint);
+    hosts.forget(name)?;
+    // Most hosts have no login, and not every system has a keychain.
+    if let Err(error) = login.delete().await {
+        tracing::debug!(%error, "no login was deleted");
     }
     println!("Forgot {name}. It still trusts this computer until you run there:");
     println!("  roamer-agent unpair {}", hosts.identity()?.fingerprint());
@@ -190,7 +225,7 @@ async fn launch(hosts: &Hosts, host: &str, app: AppId, take_over: bool) -> Resul
         }
         result => result?,
     };
-    view(client, host, &session).await
+    view(hosts, client, host, &session).await
 }
 
 async fn sessions(hosts: &Hosts, host: &str) -> Result<()> {
@@ -211,17 +246,32 @@ async fn connect(hosts: &Hosts, host: &str, id: &SessionId) -> Result<()> {
     let sessions = client.sessions().await?;
     let session = sessions.into_iter().find(|session| session.id == *id);
     let session = session.with_context(|| format!("{host} has no session \"{id}\""))?;
-    view(client, host, &session).await
+    view(hosts, client, host, &session).await
 }
 
-async fn view(client: Client, host: &str, session: &Session) -> Result<()> {
+async fn view(hosts: &Hosts, client: Client, host: &str, session: &Session) -> Result<()> {
     println!("{} runs in session {}", session.app.name, session.id);
-    let viewers = viewers();
+    let fingerprint = find(hosts, host)?.fingerprint;
+    let viewers = viewers(fingerprint);
     let viewers: Vec<&dyn Viewer> = viewers.iter().map(Box::as_ref).collect();
-    let shown = tokio::select! {
-        shown = show(&client, session, &viewers) => shown,
-        // Ctrl+C only disconnects.
-        result = tokio::signal::ctrl_c() => { result?; Ok(()) }
+    let shown = loop {
+        let shown = tokio::select! {
+            shown = show(&client, session, &viewers) => shown,
+            // Ctrl+C only disconnects.
+            result = tokio::signal::ctrl_c() => { result?; Ok(()) }
+        };
+        match shown {
+            Err(ViewError::LoginNeeded { account }) => {
+                save_login(SavedLogin::of(fingerprint), host, Some(account)).await?;
+            }
+            // Not asked again here. Windows locks an account after a few wrong ones.
+            Err(ViewError::LoginRefused) => {
+                bail!(
+                    "{host} refused the user name or the password. Change them with: roamer login {host}"
+                )
+            }
+            shown => break shown,
+        }
     };
     // The app may have ended, or this may only be a disconnect.
     let (app, id) = (&session.app.name, &session.id);

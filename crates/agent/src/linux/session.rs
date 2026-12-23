@@ -127,8 +127,10 @@ impl Running {
         }
 
         let details = rdp::Details {
-            certificate,
+            certificates: vec![certificate],
             program: "session".to_owned().try_into().expect("a valid name"),
+            // Weston has no login. The agent decides who may connect.
+            account: None,
         };
         let running = Arc::new(Self {
             session: Session {

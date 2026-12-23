@@ -7,21 +7,38 @@ use std::{
 };
 
 use async_trait::async_trait;
-use roamer_protocol::{message::Session, rdp};
+use roamer_protocol::{identity::Fingerprint, message::Session, rdp};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
 use tracing::debug;
 
-use crate::viewer::{ViewError, Viewer};
+use crate::{
+    logins::{Login, SavedLogin},
+    viewer::{ViewError, Viewer},
+};
 
 /// If xfreerdp3 fails within this time, it has probably never shown anything.
 const STARTUP: Duration = Duration::from_secs(2);
 
+/// Its exit statuses for a login that did not work, from `xfreerdp.h`:
+/// authentication failure, logon failure and wrong password.
+const LOGIN_REFUSED: [i32; 3] = [132, 134, 154];
+
 /// Runs `xfreerdp3` from the search path.
-#[derive(Debug, Default)]
-pub struct XFreeRdp;
+#[derive(Debug)]
+pub struct XFreeRdp {
+    login: SavedLogin,
+}
+
+impl XFreeRdp {
+    pub fn new(host: Fingerprint) -> Self {
+        Self {
+            login: SavedLogin::of(host),
+        }
+    }
+}
 
 #[async_trait]
 impl Viewer for XFreeRdp {
@@ -31,7 +48,17 @@ impl Viewer for XFreeRdp {
 
     async fn view(&self, session: &Session, local: SocketAddr) -> Result<(), ViewError> {
         let details = serde_json::from_value(session.connection.details.clone());
-        let details = details.map_err(|error| ViewError::BadDetails(error.to_string()))?;
+        let details: rdp::Details =
+            details.map_err(|error| ViewError::BadDetails(error.to_string()))?;
+        let login = match &details.account {
+            None => None,
+            Some(account) => {
+                let needed = || ViewError::LoginNeeded {
+                    account: account.clone(),
+                };
+                Some(self.login.load().await?.ok_or_else(needed)?)
+            }
+        };
         let mut child = Command::new("xfreerdp3")
             .arg("/args-from:stdin")
             .stdin(Stdio::piped())
@@ -43,7 +70,7 @@ impl Viewer for XFreeRdp {
                 let hint = "On Debian it is in the package freerdp3-x11";
                 ViewError::Viewer(format!("could not start xfreerdp3: {error}. {hint}"))
             })?;
-        let options = options(&details, local).join("\n") + "\n";
+        let options = options(&details, login.as_ref(), local).join("\n") + "\n";
         if let Some(mut stdin) = child.stdin.take() {
             // If xfreerdp3 is already gone, its exit status says more than this error.
             let _ = stdin.write_all(options.as_bytes()).await;
@@ -61,6 +88,13 @@ impl Viewer for XFreeRdp {
         let failed = |error| ViewError::Viewer(format!("lost track of xfreerdp3: {error}"));
         let status = child.wait().await.map_err(failed)?;
         debug!(%status, "xfreerdp3 ended");
+        if login.is_some()
+            && status
+                .code()
+                .is_some_and(|code| LOGIN_REFUSED.contains(&code))
+        {
+            return Err(ViewError::LoginRefused);
+        }
         // It also reports failure when a session that worked has ended.
         if !status.success() && started.elapsed() < STARTUP {
             let hint = "Set RUST_LOG=roamer_client_core=debug to see why";
@@ -73,16 +107,23 @@ impl Viewer for XFreeRdp {
 
 /// One option per line, as `/args-from` wants it. Other users can see the
 /// arguments of a program, and this way there are none to see.
-fn options(details: &rdp::Details, local: SocketAddr) -> Vec<String> {
+fn options(details: &rdp::Details, login: Option<&Login>, local: SocketAddr) -> Vec<String> {
+    let pins = details.certificates.iter();
+    let pins = pins.map(|pin| format!(",fingerprint:sha256:{pin}"));
+    let (security, user, password) = match login {
+        // Windows checks the login before it shows anything.
+        Some(login) => ("nla", login.user.as_str(), login.password.as_str()),
+        // The agent has already decided that this client may connect.
+        None => ("tls", "session", ""),
+    };
     vec![
         format!("/v:{local}"),
         format!("/app:program:{}", details.program.as_str()),
         // Refuses every other certificate, and never asks.
-        format!("/cert:deny,fingerprint:sha256:{}", details.certificate),
-        "/sec:tls".to_owned(),
-        // Weston has no login. The agent decides who may connect.
-        "/u:session".to_owned(),
-        "/p:".to_owned(),
+        format!("/cert:deny{}", pins.collect::<String>()),
+        format!("/sec:{security}"),
+        format!("/u:{user}"),
+        format!("/p:{password}"),
         "+clipboard".to_owned(),
         // It would open a UDP connection beside the encrypted one.
         "-multitransport".to_owned(),
@@ -96,14 +137,39 @@ mod tests {
 
     #[test]
     fn pins_the_certificate_and_keeps_to_the_local_port() {
-        let certificate = "ab".repeat(32);
-        let json = serde_json::json!({ "certificate": certificate, "program": "session" });
+        let (one, two) = ("ab".repeat(32), "cd".repeat(32));
+        let json = serde_json::json!({ "certificates": [one, two], "program": "session" });
         let details: rdp::Details = serde_json::from_value(json).unwrap();
-        let options = options(&details, "127.0.0.1:5000".parse().unwrap());
+        let options = options(&details, None, "127.0.0.1:5000".parse().unwrap());
         assert!(options.contains(&"/v:127.0.0.1:5000".to_owned()));
-        let pin = format!("/cert:deny,fingerprint:sha256:{certificate}");
+        let pin = format!("/cert:deny,fingerprint:sha256:{one},fingerprint:sha256:{two}");
         assert!(options.contains(&pin));
+        assert!(options.contains(&"/sec:tls".to_owned()));
         assert!(options.contains(&"-multitransport".to_owned()));
         assert!(options.iter().all(|option| !option.contains('\n')));
+    }
+
+    #[test]
+    fn a_login_is_passed_on_as_it_is() {
+        let json = serde_json::json!({
+            "certificates": ["ab".repeat(32)], "program": "||roamer-x", "account": "PC\\me",
+        });
+        let details: rdp::Details = serde_json::from_value(json).unwrap();
+        let login = Login {
+            user: "PC\\me".to_owned(),
+            password: " a,b:\"c' %1 ".to_owned(),
+        };
+        let options = options(&details, Some(&login), "127.0.0.1:5000".parse().unwrap());
+        for expected in [
+            "/sec:nla",
+            "/u:PC\\me",
+            "/p: a,b:\"c' %1 ",
+            "/app:program:||roamer-x",
+        ] {
+            assert!(
+                options.iter().any(|option| option == expected),
+                "{expected}"
+            );
+        }
     }
 }

@@ -5,7 +5,7 @@ use std::{io, net::SocketAddr};
 use async_trait::async_trait;
 use roamer_protocol::message::Session;
 
-use crate::{Client, ClientError, local::LocalPort};
+use crate::{Client, ClientError, local::LocalPort, logins::LoginError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ViewError {
@@ -15,6 +15,13 @@ pub enum ViewError {
     BadDetails(String),
     #[error("could not open a local port: {0}")]
     LocalPort(io::Error),
+    /// Save one with [`SavedLogin`](crate::logins::SavedLogin) and try again.
+    #[error("this host needs the password of {account}")]
+    LoginNeeded { account: String },
+    #[error("the host refused the user name or the password")]
+    LoginRefused,
+    #[error(transparent)]
+    Login(#[from] LoginError),
     #[error("{0}")]
     Viewer(String),
     #[error(transparent)]

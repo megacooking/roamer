@@ -4,6 +4,7 @@
 pub mod client;
 pub mod hosts;
 pub mod local;
+pub mod logins;
 pub mod viewer;
 pub mod xfreerdp;
 

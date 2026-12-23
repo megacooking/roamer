@@ -10,9 +10,13 @@ pub const BACKEND: &str = "rdp";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Details {
-    /// The only certificate the RDP server may show.
-    pub certificate: Fingerprint,
+    /// The only certificates the RDP server may show. Windows has two for a
+    /// moment when it renews its own.
+    pub certificates: Vec<Fingerprint>,
     pub program: Program,
+    /// The account to sign in with, if the RDP server wants a login. The
+    /// password never goes through the agent's own messages.
+    pub account: Option<String>,
 }
 
 impl Details {
