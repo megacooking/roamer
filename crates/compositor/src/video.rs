@@ -1,0 +1,489 @@
+//! H.264, for windows that move too much for lossless pictures.
+//!
+//! FFmpeg does the work, with the encoder of the GPU if there is one. This is
+//! the only place that talks to it.
+#![expect(unsafe_code, reason = "FFmpeg is a C library")]
+
+use std::{
+    ffi::{CStr, CString},
+    fmt,
+    path::{Path, PathBuf},
+    ptr::{self, NonNull},
+    slice,
+};
+
+use anyhow::{Context, bail};
+use ffmpeg_sys_next as ff;
+use rayon::{
+    iter::{IndexedParallelIterator, ParallelIterator},
+    slice::ParallelSliceMut,
+};
+use smithay::utils::{Logical, Rectangle, Size};
+use tracing::{debug, info};
+use yuv::{
+    BufferStoreMut, YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix,
+    bgra_to_yuv_nv12,
+};
+
+use crate::pixels::{BYTES, Canvas};
+
+/// Lower is better and larger. This shows a little loss while something moves.
+/// What stops is sent again without any.
+pub const QUALITY: u8 = 23;
+/// Rows that one thread converts at a time.
+const BAND: usize = 64;
+/// Encoders of GPUs take no smaller pictures.
+const MIN_SIZE: i32 = 160;
+const MAX_SIZE: i32 = 4096;
+
+/// Calls a function of FFmpeg that returns a negative number if it fails.
+macro_rules! check {
+    ($what:literal, $call:expr) => {{
+        // SAFETY: every caller passes pointers that are valid, or null where
+        // FFmpeg allows that.
+        let code = unsafe { $call };
+        if code < 0 {
+            bail!("{}: {}", $what, message(code));
+        }
+        code
+    }};
+}
+
+fn message(code: i32) -> String {
+    let mut text = [0; 128];
+    // SAFETY: the length belongs to the array, and FFmpeg always ends the text.
+    unsafe {
+        ff::av_strerror(code, text.as_mut_ptr(), text.len());
+        CStr::from_ptr(text.as_ptr()).to_string_lossy().into_owned()
+    }
+}
+
+/// Something that FFmpeg made and has to free.
+struct Owned<T: Free>(NonNull<T>);
+
+trait Free {
+    /// # Safety
+    /// `it` must come from FFmpeg, and nobody may use it afterwards.
+    unsafe fn free(it: *mut Self);
+}
+
+macro_rules! free {
+    ($($type:ident with $function:ident),+) => {$(
+        impl Free for ff::$type {
+            unsafe fn free(mut it: *mut Self) {
+                // SAFETY: the caller promises it.
+                unsafe { ff::$function(&raw mut it) }
+            }
+        }
+    )+};
+}
+
+free!(
+    AVFrame with av_frame_free,
+    AVPacket with av_packet_free,
+    AVBufferRef with av_buffer_unref,
+    AVCodecContext with avcodec_free_context
+);
+
+impl<T: Free> Owned<T> {
+    /// `it` is new, or null if there was no memory for it.
+    fn new(it: *mut T) -> anyhow::Result<Self> {
+        NonNull::new(it).map(Self).context("FFmpeg has no memory")
+    }
+
+    fn ptr(&self) -> *mut T {
+        self.0.as_ptr()
+    }
+}
+
+impl<T: Free> Drop for Owned<T> {
+    fn drop(&mut self) {
+        // SAFETY: this is the only owner.
+        unsafe { T::free(self.ptr()) }
+    }
+}
+
+// SAFETY: FFmpeg lets any thread use these, one at a time.
+unsafe impl<T: Free> Send for Owned<T> {}
+
+/// What encodes on this machine.
+pub enum Backend {
+    /// Intel and AMD.
+    Vaapi {
+        device: Device,
+        /// Intel has a fast encoder with fewer features, and newer GPUs have only that.
+        low_power: bool,
+    },
+    Nvenc,
+    Software,
+}
+
+pub struct Device(Owned<ff::AVBufferRef>);
+
+impl fmt::Display for Backend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Vaapi { .. } => "the GPU, with VAAPI",
+            Self::Nvenc => "the GPU, with NVENC",
+            Self::Software => "the CPU",
+        })
+    }
+}
+
+impl Backend {
+    /// Finds the best one that really works.
+    pub fn find(gpu: Option<&Path>) -> Option<Self> {
+        // SAFETY: this only sets a number.
+        unsafe { ff::av_log_set_level(ff::AV_LOG_QUIET) };
+        let mut candidates: Vec<(&str, anyhow::Result<Self>)> = Vec::new();
+        if let Some(path) = gpu {
+            for low_power in [true, false] {
+                let device = Device::open(path);
+                let backend = device.map(|device| Self::Vaapi { device, low_power });
+                candidates.push(("VAAPI", backend));
+            }
+            candidates.push(("NVENC", Ok(Self::Nvenc)));
+        }
+        candidates.push(("x264", Ok(Self::Software)));
+        for (name, backend) in candidates {
+            match backend.and_then(|backend| backend.try_out().map(|()| backend)) {
+                Ok(backend) => {
+                    info!("video is encoded by {backend}");
+                    return Some(backend);
+                }
+                Err(error) => debug!(name, %error, "this encoder does not work here"),
+            }
+        }
+        None
+    }
+
+    fn try_out(&self) -> anyhow::Result<()> {
+        let mut canvas = Canvas::default();
+        let size = Size::from((320, 240));
+        canvas.resize(size);
+        let mut encoder = Encoder::new(self, size)?;
+        encoder.encode(&canvas, &[Rectangle::from_size(size)])?;
+        Ok(())
+    }
+
+    fn options(&self) -> (&'static CStr, Vec<(&'static str, String)>) {
+        let quality = QUALITY.to_string();
+        let text = str::to_owned;
+        match self {
+            Self::Vaapi { low_power, .. } => (
+                c"h264_vaapi",
+                vec![
+                    ("low_power", u8::from(*low_power).to_string()),
+                    ("rc_mode", text("CQP")),
+                    ("qp", quality),
+                    // One picture goes in, and the same one comes out.
+                    ("async_depth", text("1")),
+                ],
+            ),
+            Self::Nvenc => (
+                c"h264_nvenc",
+                vec![
+                    ("preset", text("p2")),
+                    ("tune", text("ull")),
+                    ("rc", text("constqp")),
+                    ("qp", quality),
+                    ("zerolatency", text("1")),
+                    ("delay", text("0")),
+                ],
+            ),
+            Self::Software => (
+                c"libx264",
+                vec![
+                    ("preset", text("ultrafast")),
+                    ("tune", text("zerolatency")),
+                    ("qp", quality),
+                ],
+            ),
+        }
+    }
+}
+
+impl Device {
+    fn open(path: &Path) -> anyhow::Result<Self> {
+        let path = CString::new(path.to_str().context("a strange path")?)?;
+        let mut device = ptr::null_mut();
+        check!(
+            "open the GPU",
+            ff::av_hwdevice_ctx_create(
+                &raw mut device,
+                ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
+                path.as_ptr(),
+                ptr::null_mut(),
+                0,
+            )
+        );
+        Ok(Self(Owned::new(device)?))
+    }
+
+    /// Describes pictures in the memory of the GPU.
+    fn pictures(&self, width: i32, height: i32) -> anyhow::Result<Owned<ff::AVBufferRef>> {
+        // SAFETY: the device is valid as long as `self`.
+        let frames = Owned::new(unsafe { ff::av_hwframe_ctx_alloc(self.0.ptr()) })?;
+        // SAFETY: the data of this kind of buffer is an `AVHWFramesContext`.
+        unsafe {
+            let context = (*frames.ptr()).data.cast::<ff::AVHWFramesContext>();
+            (*context).format = ff::AVPixelFormat::AV_PIX_FMT_VAAPI;
+            (*context).sw_format = ff::AVPixelFormat::AV_PIX_FMT_NV12;
+            (*context).width = width;
+            (*context).height = height;
+        }
+        check!("make pictures", ff::av_hwframe_ctx_init(frames.ptr()));
+        Ok(frames)
+    }
+}
+
+/// Encodes the pictures of one window, which all have the same size.
+pub struct Encoder {
+    codec: Owned<ff::AVCodecContext>,
+    packet: Owned<ff::AVPacket>,
+    /// In the memory of the CPU, as NV12.
+    picture: Owned<ff::AVFrame>,
+    /// Where to copy the picture to, if the encoder cannot read it.
+    uploads: Option<Owned<ff::AVBufferRef>>,
+    width: usize,
+    height: usize,
+}
+
+/// Whether pictures of this size can be encoded.
+pub fn fits(size: Size<i32, Logical>) -> bool {
+    let range = MIN_SIZE..=MAX_SIZE;
+    range.contains(&size.w) && range.contains(&size.h)
+}
+
+impl Encoder {
+    pub fn new(backend: &Backend, size: Size<i32, Logical>) -> anyhow::Result<Self> {
+        // Two rows or columns share their colors.
+        let (width, height) = (size.w + size.w % 2, size.h + size.h % 2);
+        let (name, options) = backend.options();
+        // SAFETY: the name ends with a zero.
+        let codec = unsafe { ff::avcodec_find_encoder_by_name(name.as_ptr()) };
+        if codec.is_null() {
+            bail!("FFmpeg has no {}", name.to_string_lossy());
+        }
+        // SAFETY: the codec exists.
+        let context = Owned::new(unsafe { ff::avcodec_alloc_context3(codec) })?;
+        let uploads = match backend {
+            Backend::Vaapi { device, .. } => Some(device.pictures(width, height)?),
+            Backend::Nvenc | Backend::Software => None,
+        };
+        // SAFETY: the context is new and only used here.
+        unsafe {
+            let context = &mut *context.ptr();
+            context.width = width;
+            context.height = height;
+            context.time_base = ff::AVRational { num: 1, den: 60 };
+            context.framerate = ff::AVRational { num: 60, den: 1 };
+            context.pix_fmt = if uploads.is_some() {
+                ff::AVPixelFormat::AV_PIX_FMT_VAAPI
+            } else {
+                ff::AVPixelFormat::AV_PIX_FMT_NV12
+            };
+            // Nothing gets lost on the way, so only the first picture has to
+            // stand for itself.
+            context.gop_size = i32::from(i16::MAX);
+            context.max_b_frames = 0;
+            context.flags |= ff::AV_CODEC_FLAG_LOW_DELAY.cast_signed();
+            // What RDP says.
+            context.color_range = ff::AVColorRange::AVCOL_RANGE_JPEG;
+            context.colorspace = ff::AVColorSpace::AVCOL_SPC_BT709;
+            context.color_primaries = ff::AVColorPrimaries::AVCOL_PRI_BT709;
+            context.color_trc = ff::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+            if let Some(uploads) = &uploads {
+                context.hw_frames_ctx = ff::av_buffer_ref(uploads.ptr());
+            }
+        }
+        for (name, value) in options {
+            let (name, value) = (CString::new(name)?, CString::new(value)?);
+            check!(
+                "set an option",
+                ff::av_opt_set((*context.ptr()).priv_data, name.as_ptr(), value.as_ptr(), 0)
+            );
+        }
+        check!(
+            "open the encoder",
+            ff::avcodec_open2(context.ptr(), codec, ptr::null_mut())
+        );
+        // SAFETY: these take nothing.
+        let (packet, picture) = unsafe {
+            (
+                Owned::new(ff::av_packet_alloc())?,
+                Owned::new(ff::av_frame_alloc())?,
+            )
+        };
+        // SAFETY: the frame is new and only used here.
+        unsafe {
+            let picture = &mut *picture.ptr();
+            picture.format = ff::AVPixelFormat::AV_PIX_FMT_NV12 as i32;
+            picture.width = width;
+            picture.height = height;
+        }
+        check!("make a picture", ff::av_frame_get_buffer(picture.ptr(), 0));
+        Ok(Self {
+            codec: context,
+            packet,
+            picture,
+            uploads,
+            width: usize::try_from(width)?,
+            height: usize::try_from(height)?,
+        })
+    }
+
+    /// Encodes the canvas. Only `damage` is new since the last time.
+    pub fn encode(
+        &mut self,
+        canvas: &Canvas,
+        damage: &[Rectangle<i32, Logical>],
+    ) -> anyhow::Result<Vec<u8>> {
+        self.convert(canvas, damage)?;
+        let Some(uploads) = &self.uploads else {
+            return self.submit(self.picture.ptr());
+        };
+        // SAFETY: this takes nothing.
+        let upload = Owned::new(unsafe { ff::av_frame_alloc() })?;
+        check!(
+            "get a picture of the GPU",
+            ff::av_hwframe_get_buffer(uploads.ptr(), upload.ptr(), 0)
+        );
+        check!(
+            "copy to the GPU",
+            ff::av_hwframe_transfer_data(upload.ptr(), self.picture.ptr(), 0)
+        );
+        self.submit(upload.ptr())
+    }
+
+    fn convert(
+        &mut self,
+        canvas: &Canvas,
+        damage: &[Rectangle<i32, Logical>],
+    ) -> anyhow::Result<()> {
+        check!(
+            "write to a picture",
+            ff::av_frame_make_writable(self.picture.ptr())
+        );
+        // SAFETY: nobody else has the picture, and FFmpeg has made it with these
+        // strides and this many rows.
+        let (lumas, colors, strides) = unsafe {
+            let picture = &*self.picture.ptr();
+            let strides = [
+                usize::try_from(picture.linesize[0])?,
+                usize::try_from(picture.linesize[1])?,
+            ];
+            (
+                slice::from_raw_parts_mut(picture.data[0], strides[0] * self.height),
+                slice::from_raw_parts_mut(picture.data[1], strides[1] * self.height / 2),
+                strides,
+            )
+        };
+        let (width, height) = (self.width, self.height);
+        lumas
+            .par_chunks_mut(strides[0] * BAND)
+            .zip(colors.par_chunks_mut(strides[1] * BAND / 2))
+            .enumerate()
+            .for_each(|(band, (luma, color))| {
+                let first = band * BAND;
+                for area in damage {
+                    let edge = |value: i32| usize::try_from(value).unwrap_or(0);
+                    // Colors are shared, so this begins and ends at even places.
+                    let left = edge(area.loc.x) & !1;
+                    let right = ((edge(area.loc.x + area.size.w) + 1) & !1).min(width);
+                    let top = (edge(area.loc.y) & !1).max(first);
+                    let bottom = ((edge(area.loc.y + area.size.h) + 1) & !1).min(height);
+                    let bottom = bottom.min(first + BAND);
+                    if left >= right || top >= bottom {
+                        continue;
+                    }
+                    let (from, stride) = canvas.from(left, top);
+                    let mut to = YuvBiPlanarImageMut {
+                        y_plane: BufferStoreMut::Borrowed(
+                            &mut luma[(top - first) * strides[0] + left..],
+                        ),
+                        y_stride: u32::try_from(strides[0]).unwrap_or(0),
+                        uv_plane: BufferStoreMut::Borrowed(
+                            &mut color[(top - first) / 2 * strides[1] + left..],
+                        ),
+                        uv_stride: u32::try_from(strides[1]).unwrap_or(0),
+                        width: u32::try_from(right - left).unwrap_or(0),
+                        height: u32::try_from(bottom - top).unwrap_or(0),
+                    };
+                    let converted = bgra_to_yuv_nv12(
+                        &mut to,
+                        from,
+                        u32::try_from(stride * BYTES).unwrap_or(0),
+                        YuvRange::Full,
+                        YuvStandardMatrix::Bt709,
+                        YuvConversionMode::Balanced,
+                    );
+                    debug_assert!(converted.is_ok(), "{converted:?}");
+                }
+            });
+        Ok(())
+    }
+
+    fn submit(&self, picture: *mut ff::AVFrame) -> anyhow::Result<Vec<u8>> {
+        check!("encode", ff::avcodec_send_frame(self.codec.ptr(), picture));
+        let mut encoded = Vec::new();
+        loop {
+            // SAFETY: both belong to `self`.
+            let code = unsafe { ff::avcodec_receive_packet(self.codec.ptr(), self.packet.ptr()) };
+            if code == ff::AVERROR(ff::EAGAIN) && !encoded.is_empty() {
+                return Ok(encoded);
+            }
+            if code < 0 {
+                bail!("encode: {}", message(code));
+            }
+            // SAFETY: the packet has this many bytes until it is reused.
+            encoded.extend_from_slice(unsafe {
+                let packet = &*self.packet.ptr();
+                slice::from_raw_parts(packet.data, usize::try_from(packet.size)?)
+            });
+        }
+    }
+}
+
+/// The GPU to use if nobody has chosen one: the first that has a driver.
+pub fn first_gpu() -> Option<PathBuf> {
+    let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let name = path.file_name().and_then(|name| name.to_str());
+            name.is_some_and(|name| name.starts_with("renderD"))
+        })
+        .filter(|path| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .is_ok()
+        })
+        .collect();
+    nodes.sort();
+    nodes.into_iter().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_becomes_h264() {
+        let backend = Backend::find(None).expect("x264 works everywhere");
+        let mut canvas = Canvas::default();
+        // Both are odd.
+        let size = Size::from((333, 201));
+        canvas.resize(size);
+        let mut encoder = Encoder::new(&backend, size).expect("an encoder");
+        let whole = Rectangle::from_size(size);
+        let first = encoder.encode(&canvas, &[whole]).expect("a picture");
+        assert_eq!(first[..4], [0, 0, 0, 1], "it begins with a start code");
+        let small = Rectangle::new((101, 51).into(), (3, 3).into());
+        let second = encoder.encode(&canvas, &[small]).expect("a picture");
+        assert!(second.len() < first.len());
+    }
+}

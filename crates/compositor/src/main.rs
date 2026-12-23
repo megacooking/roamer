@@ -8,6 +8,7 @@ mod cursor;
 mod focus;
 mod input;
 mod keys;
+mod lossy;
 mod pace;
 mod pixels;
 mod planar;
@@ -16,6 +17,7 @@ mod rdp;
 mod shown;
 mod state;
 mod title;
+mod video;
 mod window;
 mod xdg;
 mod xwayland;
@@ -71,6 +73,9 @@ struct Arguments {
     /// The most frames per second that a window can show
     #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=1000))]
     max_fps: u32,
+    /// Which GPU to use: auto, none, or the path of a render node
+    #[arg(long, default_value = "auto")]
+    gpu: String,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -93,7 +98,12 @@ fn main() -> anyhow::Result<()> {
     let display = Display::<State>::new()?;
 
     let (to_main, done) = channel::channel::<Done>();
-    let presenter = present::start(to_main)?;
+    let gpu = match arguments.gpu.as_str() {
+        "auto" => video::first_gpu(),
+        "none" => None,
+        path => Some(PathBuf::from(path)),
+    };
+    let presenter = present::start(to_main, gpu)?;
     let insert_failed = |error: &dyn std::fmt::Display| anyhow::anyhow!("event loop: {error}");
     handle
         .insert_source(done, |event, (), state| {

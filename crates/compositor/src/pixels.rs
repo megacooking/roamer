@@ -43,6 +43,8 @@ pub struct Layer {
 pub struct Canvas {
     width: usize,
     height: usize,
+    /// In pixels. It is even, and so is the number of rows, because video needs that.
+    stride: usize,
     bytes: Vec<u8>,
 }
 
@@ -80,18 +82,37 @@ impl Canvas {
     pub fn resize(&mut self, size: Size<i32, Logical>) {
         self.width = usize::try_from(size.w).unwrap_or(0);
         self.height = usize::try_from(size.h).unwrap_or(0);
+        self.stride = self.width.next_multiple_of(2);
+        let rows = self.height.next_multiple_of(2);
         self.bytes.clear();
-        self.bytes.resize(self.width * self.height * BYTES, 0);
+        self.bytes.resize(self.stride * rows * BYTES, 0);
     }
 
     /// Part of a row.
     pub fn row(&self, y: usize, columns: std::ops::Range<usize>) -> &[u8] {
-        let start = y * self.width;
+        let start = y * self.stride;
         &self.bytes[(start + columns.start) * BYTES..(start + columns.end) * BYTES]
     }
 
+    /// Everything after a position, and the length of a row in pixels.
+    pub fn from(&self, x: usize, y: usize) -> (&[u8], usize) {
+        (&self.bytes[(y * self.stride + x) * BYTES..], self.stride)
+    }
+
+    pub fn is_opaque(&self, area: Rectangle<i32, Logical>) -> bool {
+        let opaque = |pixel: &[u8; BYTES]| pixel[3] == u8::MAX;
+        span(area.loc.y, area.size.h).all(|y| {
+            let row = self.row(y, span(area.loc.x, area.size.w));
+            // Looking at all of a row at once is faster than stopping early.
+            row.as_chunks::<BYTES>()
+                .0
+                .iter()
+                .fold(true, |all, pixel| all & opaque(pixel))
+        })
+    }
+
     fn row_mut(&mut self, y: usize, columns: std::ops::Range<usize>) -> &mut [u8] {
-        let start = y * self.width;
+        let start = y * self.stride;
         &mut self.bytes[(start + columns.start) * BYTES..(start + columns.end) * BYTES]
     }
 
