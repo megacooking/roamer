@@ -100,6 +100,16 @@ jobs:
           oldest=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' crates/compositor/Cargo.toml)
           rustup -q toolchain install "$oldest" --profile minimal
           cargo "+$oldest" check --locked --all-targets -p roamer-compositor --target-dir target/oldest
+      - name: Build the program
+        run: |
+          cargo build --locked --release -p roamer-compositor
+          tar -czf roamer-compositor-debian13-x86_64.tar.gz \
+            -C "$PWD/crates/compositor" LICENSE -C "$PWD/target/release" roamer-compositor
+      - uses: actions/upload-artifact@v7
+        with:
+          path: roamer-compositor-debian13-x86_64.tar.gz
+          archive: false
+          if-no-files-found: error
 
   end-to-end:
     name: End to end
