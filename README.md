@@ -1,69 +1,104 @@
 # Roamer
 
-Runs apps on another computer and shows each of their windows on your desktop.
+Runs apps on another computer and shows each of their windows on your desktop, as
+if they ran there.
 
-- **Client:** Debian. There is a command, `roamer`. A GUI may come later.
-- **Linux hosts** work. See the limits in [docs/architecture.md](docs/architecture.md).
-- **Windows Pro hosts** are new. The agent has been tested in Wine, but not yet on
-  a real PC. See the checks in [docs/windows-host.md](docs/windows-host.md).
+- **Client:** Linux, with the command `roamer`. There is no GUI yet.
+- **Linux hosts** can run Wayland and X11 apps, and games, which have only been
+  tested with small programs so far. Each app gets a hidden session of its own, so
+  the host needs no desktop. If it has one, that is left alone.
+- **Windows hosts** need Windows Pro. **The agent for Windows has only been tested
+  in Wine, not on a real PC.** See [docs/windows-host.md](docs/windows-host.md).
+
+Everything goes through one encrypted connection, and only between computers that
+you have paired. See [docs/architecture.md](docs/architecture.md) for how it works
+and for its limits.
+
+## What you need
+
+| | |
+|---|---|
+| Client | Linux with X11 or Wayland (through Xwayland), and FreeRDP 3 as `xfreerdp3` |
+| Linux host | See [docs/linux-host.md](docs/linux-host.md). A GPU is optional, but helps with video and games |
+| Windows host | Windows Pro with Remote Desktop |
+| To build | Rust 1.89 or newer |
+| Network | The client must reach UDP port 47600 of the host |
+
+Roamer is developed and tested on Debian. Other distributions should work, but
+nobody has tried them yet. Their packages have other names.
 
 ## Set up
 
 **On each host:** follow [docs/linux-host.md](docs/linux-host.md) or
 [docs/windows-host.md](docs/windows-host.md).
 
-**On your computer:** install xfreerdp3 and the command. You need Rust 1.89 or
-newer.
+**On the client:**
 
-```sh
-sudo apt install freerdp3-x11
-cargo build --release -p roamer-cli
-install -D target/release/roamer ~/.local/bin/roamer
-```
+1. Install FreeRDP 3. On Debian:
+
+   ```sh
+   sudo apt install freerdp3-x11
+   ```
+
+   On other distributions, check that `xfreerdp3 --version` works afterwards. If
+   the program is called `xfreerdp` there, add a link named `xfreerdp3`.
+
+2. In a copy of this repository, build and install the command:
+
+   ```sh
+   cargo build --release -p roamer-cli
+   install -D target/release/roamer ~/.local/bin/roamer
+   ```
+
+   `~/.local/bin` has to be in your `PATH`.
 
 ## Pair
 
-On the host, ask for a code. It works once, for 5 minutes.
+On the host, ask for a code. It works once, for 5 minutes. After 3 wrong attempts
+you need a new one.
 
 ```sh
 roamer-agent pair
 ```
 
-On your computer, enter it:
+On the client, enter it. `ADDRESS` is the name or the IP address of the host, and
+`HOST` is what you want to call it:
 
 ```sh
-roamer pair 192.168.1.5 --name box
+roamer pair ADDRESS --name HOST
 ```
-
-After 3 wrong attempts the host needs a new code.
 
 ## Use
 
 ```sh
-roamer apps box                        # what you can start
-roamer launch box org.kde.kate         # start it and show it
-roamer sessions box                    # what is running
-roamer connect box 1a2b3c4d            # show it again
-roamer close box 1a2b3c4d              # end it. Asks first, because unsaved work is lost
+roamer hosts                   # the hosts you have paired
+roamer apps HOST               # what you can start
+roamer launch HOST APP         # start it and show it
+roamer sessions HOST           # what is running
+roamer connect HOST SESSION    # show it again
+roamer close HOST SESSION      # end it. Asks first, because unsaved work is lost
 ```
+
+`roamer apps` and `roamer sessions` show what to enter for `APP` and `SESSION`.
+The list has only the apps that the host's owner has published.
 
 **Ctrl+C only disconnects.** The app keeps running, and so it does if you lose
 the network. Closing the app's window ends the app, as usual.
 
-**Sound** plays on your computer. When you disconnect, it stops there and the app
+**Sound** plays on the client. When you disconnect, it stops there and the app
 plays on unheard. Microphones are not passed on.
 
-A Windows host also needs a user name and a password. `roamer` asks for them once
-and keeps them in your system's keychain, such as KWallet or GNOME Keyring. To
-change them, run `roamer login pc`. All apps of a Windows host share one session,
-so `roamer close` ends all of them.
+**A Windows host** also needs a user name and a password. `roamer` asks for them
+once and keeps them in your system's keychain, such as KWallet or GNOME Keyring.
+To change them, run `roamer login HOST`. All apps of a Windows host share one
+session, so `roamer close` ends all of them.
 
 ## Remove
 
 To end the trust between two computers, do both:
 
 ```sh
-roamer forget box                      # on your computer. Also deletes a saved password
+roamer forget HOST                     # on the client. Also deletes a saved password
 roamer-agent clients                   # on the host, shows a fingerprint for each client
 roamer-agent unpair FINGERPRINT        # on the host
 ```
@@ -72,9 +107,11 @@ To remove the client:
 
 ```sh
 rm ~/.local/bin/roamer
-rm -r ~/.local/state/roamer/client
-sudo apt purge freerdp3-x11
+rm -r "${XDG_STATE_HOME:-$HOME/.local/state}/roamer/client"
 ```
+
+Remove FreeRDP too if you installed it only for Roamer. On Debian, that is
+`sudo apt purge freerdp3-x11`.
 
 To remove a host, see the end of [docs/linux-host.md](docs/linux-host.md) or
 [docs/windows-host.md](docs/windows-host.md).
@@ -88,8 +125,12 @@ cargo test
 ```
 
 These commands leave out `roamer-compositor`, because it needs the packages from
-[docs/linux-host.md](docs/linux-host.md). The end-to-end test runs real apps in two
-containers, and needs about 5 GB:
+[docs/linux-host.md](docs/linux-host.md).
+
+The end-to-end test runs real apps in two containers. They take about 7 GB and
+need no root. You need `bwrap` (bubblewrap), `unshare`, a range of ids for your
+user in `/etc/subuid` and `/etc/subgid`, and `mmdebstrap`. On Debian the script
+downloads `mmdebstrap` by itself if it is missing.
 
 ```sh
 dev/container/build-rootfs.sh host
@@ -108,6 +149,6 @@ dev/container/clean.sh                 # deletes the containers
 
 Apache License 2.0. See [LICENSE](LICENSE).
 
-`roamer-compositor` uses FFmpeg's libavcodec from the host. Debian builds that
-with parts under the GPL, such as x264. This matters if you want to give away the
-compositor together with those libraries.
+`roamer-compositor` uses FFmpeg's libavcodec from the host. Many distributions,
+Debian among them, build that with parts under the GPL, such as x264. This matters
+if you want to give away the compositor together with those libraries.
