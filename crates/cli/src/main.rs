@@ -12,11 +12,12 @@ use clap::{Parser, Subcommand};
 use roamer_client_core::{
     Client, ClientError,
     freerdp::FreeRdp,
-    hosts::{Host, Hosts, with_port},
+    hosts::{self, Host, Hosts, with_port},
     logins::{Login, SavedLogin},
     viewer::{ViewError, Viewer, ready, show},
 };
 use roamer_protocol::{
+    computer_name,
     identity::Fingerprint,
     message::{AppId, Refusal, Session, SessionId},
     pairing::Code,
@@ -108,7 +109,8 @@ async fn run() -> Result<()> {
         // It would panic in the background, where nobody reads the log.
         .log_internal_errors(false)
         .init();
-    let state = state_directory(arguments.state)?;
+    let state = arguments.state.or_else(hosts::directory);
+    let state = state.context("could not find your home directory. Use --state")?;
     let hosts = Hosts::open(&state)?;
     match arguments.command {
         Command::Pair { address, name } => pair(&hosts, &address, name).await,
@@ -143,16 +145,6 @@ async fn run() -> Result<()> {
     }
 }
 
-fn state_directory(chosen: Option<PathBuf>) -> Result<PathBuf> {
-    if let Some(chosen) = chosen {
-        return Ok(chosen);
-    }
-    let directories = directories::ProjectDirs::from("", "", "roamer")
-        .context("could not find your home directory. Use --state")?;
-    let state = directories.state_dir();
-    Ok(state.unwrap_or(directories.data_local_dir()).join("client"))
-}
-
 fn viewers(host: Fingerprint) -> Vec<Box<dyn Viewer>> {
     vec![Box::new(FreeRdp::new(host))]
 }
@@ -173,7 +165,8 @@ async fn pair(hosts: &Hosts, address: &str, name: Option<String>) -> Result<()> 
     // Never an argument: other users can read those, and the shell saves them.
     let code = Code::parse(&ask("Pairing code: ")?)?;
     let identity = hosts.identity()?;
-    let (fingerprint, paired) = Client::pair(&identity, &address, code, this_computer()).await?;
+    let client_name = computer_name().unwrap_or_default();
+    let (fingerprint, paired) = Client::pair(&identity, &address, code, client_name).await?;
     let name = name.unwrap_or(paired.host_name);
     let replaced = hosts
         .get(&name)?
@@ -188,12 +181,6 @@ async fn pair(hosts: &Hosts, address: &str, name: Option<String>) -> Result<()> 
     hosts.save(&name, host)?;
     println!("Paired. See its apps with: roamer apps {name}");
     Ok(())
-}
-
-fn this_computer() -> String {
-    let file = std::fs::read_to_string("/etc/hostname").ok();
-    let name = file.or_else(|| std::env::var("COMPUTERNAME").ok());
-    name.unwrap_or_default().trim().to_owned()
 }
 
 fn list_hosts(hosts: &Hosts) -> Result<()> {

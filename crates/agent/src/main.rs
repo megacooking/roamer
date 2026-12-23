@@ -1,7 +1,5 @@
 //! The `roamer-agent` command.
 
-#[cfg(windows)]
-use std::path::Path;
 use std::{
     io::{IsTerminal, Write},
     net::SocketAddr,
@@ -15,8 +13,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 use roamer_agent::linux::{LinuxBackend, Options};
 #[cfg(windows)]
 use roamer_agent::windows::{WindowsBackend, account::Account};
-use roamer_agent::{backend::Backend, fake::FakeBackend, server::Agent, store::Store};
+use roamer_agent::{backend::Backend, directory, fake::FakeBackend, server::Agent, store::Store};
 use roamer_protocol::{
+    computer_name,
     message::AppId,
     pairing::{MAX_ATTEMPTS, VALID_FOR},
 };
@@ -119,14 +118,17 @@ enum Command {
 
 fn main() -> Result<()> {
     let arguments = Arguments::parse();
-    let state = state_directory(arguments.state.clone())?;
+    let state = match &arguments.state {
+        Some(chosen) => chosen.clone(),
+        None => directory::default().context("could not find your home directory. Use --state")?,
+    };
     // First of all, because Windows gives a service little time to report.
     #[cfg(windows)]
     if let Command::Service { listen } = arguments.command {
         return run_service(arguments, state, listen);
     }
     #[cfg(windows)]
-    prepare(&state, arguments.state.is_some())?;
+    directory::prepare(&state, arguments.state.is_some())?;
     let log = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt()
         .with_env_filter(log)
@@ -174,38 +176,11 @@ async fn run(command: Command, store: Store, backend: Arc<dyn Backend>) -> Resul
     }
 }
 
-fn state_directory(chosen: Option<PathBuf>) -> Result<PathBuf> {
-    if let Some(chosen) = chosen {
-        return Ok(chosen);
-    }
-    // The service and the commands run as different users, so they need one place.
-    // Only administrators can write here, so nobody else can prepare it.
-    #[cfg(windows)]
-    if let Some(programs) = std::env::var_os("ProgramFiles") {
-        return Ok(PathBuf::from(programs).join("Roamer").join("state"));
-    }
-    let directories = directories::ProjectDirs::from("", "", "roamer")
-        .context("could not find your home directory. Use --state")?;
-    let state = directories.state_dir();
-    Ok(state.unwrap_or(directories.data_local_dir()).join("agent"))
-}
-
-/// Has to come before the first file, because one is the agent's private key.
-#[cfg(windows)]
-fn prepare(state: &Path, chosen_by_user: bool) -> Result<()> {
-    let hint = "Open the terminal as administrator";
-    // Someone who tries the agent in a directory of their own has to get in again.
-    let user = Account::current().filter(|_| chosen_by_user);
-    std::fs::create_dir_all(state)
-        .and_then(|()| roamer_agent::windows::system::restrict(state, user.as_ref()))
-        .with_context(|| format!("could not make {} private. {hint}", state.display()))
-}
-
 #[cfg(windows)]
 fn run_service(arguments: Arguments, state: PathBuf, listen: SocketAddr) -> Result<()> {
     let work = move |stopped: tokio::sync::oneshot::Receiver<()>| {
         let work = || -> Result<()> {
-            prepare(&state, arguments.state.is_some())?;
+            directory::prepare(&state, arguments.state.is_some())?;
             // A service has no terminal. The log starts again with the service.
             let log = std::fs::File::create(state.join("agent.log"))?;
             tracing_subscriber::fmt()
@@ -261,7 +236,8 @@ async fn serve(
     if rustix::process::geteuid().is_root() {
         bail!("do not run the agent as root. Apps would run as root too");
     }
-    let agent = Agent::bind(store, backend, listen, host_name())?;
+    let name = computer_name().unwrap_or_else(|| "host".to_owned());
+    let agent = Agent::bind(store, backend, listen, name)?;
     tracing::info!(address = %agent.address()?, "listening");
     tokio::select! {
         () = agent.run() => {}
@@ -285,14 +261,6 @@ async fn stop_signal() -> Result<()> {
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await?;
     Ok(())
-}
-
-fn host_name() -> String {
-    let file = std::fs::read_to_string("/etc/hostname").ok();
-    let name = file.or_else(|| std::env::var("COMPUTERNAME").ok());
-    let name = name.map(|name| name.trim().to_owned());
-    name.filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "host".to_owned())
 }
 
 async fn apps(store: &Store, backend: &dyn Backend) -> Result<()> {

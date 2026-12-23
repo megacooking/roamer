@@ -108,6 +108,11 @@ impl Store {
         Ok(code)
     }
 
+    /// What is left of the last code: nothing once a client has paired with it.
+    pub fn offer(&self) -> Result<Option<Offer>, StoreError> {
+        Ok(self.0.read(OFFER)?)
+    }
+
     /// Takes one attempt off the current code and returns it.
     pub fn use_attempt(&self) -> Result<Offer, StoreError> {
         self.0.update(OFFER, |stored: &mut Option<Offer>| {

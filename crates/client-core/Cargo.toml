@@ -1,6 +1,6 @@
 [package]
 name = "roamer-client-core"
-description = "Everything a client does, for the command line now and for GUIs later"
+description = "Everything a client does, for the command line and for the window"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
+directories.workspace = true
 keyring.workspace = true
 quinn.workspace = true
 roamer-protocol.workspace = true
@@ -22,7 +23,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-directories.workspace = true
 rustls.workspace = true
 ruzstd.workspace = true
 sha2.workspace = true

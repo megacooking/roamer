@@ -20,3 +20,11 @@ pub mod transport;
 ///
 /// Raise it for every change that an older peer would misread.
 pub const VERSION: u16 = 1;
+
+/// What this computer calls itself, if it has a name.
+pub fn computer_name() -> Option<String> {
+    let file = std::fs::read_to_string("/etc/hostname").ok();
+    let name = file.or_else(|| std::env::var("COMPUTERNAME").ok())?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}

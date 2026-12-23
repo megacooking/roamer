@@ -1,6 +1,10 @@
 //! The hosts this client is paired with.
 
-use std::{collections::BTreeMap, net::Ipv6Addr, path::Path};
+use std::{
+    collections::BTreeMap,
+    net::Ipv6Addr,
+    path::{Path, PathBuf},
+};
 
 use roamer_protocol::{
     files::{FileError, PrivateDirectory},
@@ -53,6 +57,14 @@ impl Hosts {
             hosts.remove(name).is_some()
         })
     }
+}
+
+/// Where the client keeps its files, unless the user has chosen a place. Returns
+/// `None` if this user has no home directory.
+pub fn directory() -> Option<PathBuf> {
+    let directories = directories::ProjectDirs::from("", "", "roamer")?;
+    let state = directories.state_dir();
+    Some(state.unwrap_or(directories.data_local_dir()).join("client"))
 }
 
 /// Adds the default port if the user typed none.
