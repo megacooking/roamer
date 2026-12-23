@@ -30,6 +30,7 @@ use tracing::warn;
 
 use crate::{
     focus::Focus,
+    pace::Pace,
     pixels::{Layer, Pixels},
     present::Frame,
     shown::{Mode, Role, Shown, Told},
@@ -75,8 +76,7 @@ pub struct Window {
     pub changed: bool,
     /// The presenter still works on a frame.
     pub busy: bool,
-    /// Not before this time comes the next frame.
-    pub due: Instant,
+    pub pace: Pace,
 }
 
 impl Window {
@@ -98,7 +98,7 @@ impl Window {
             presented_bar: None,
             changed: false,
             busy: false,
-            due: Instant::now(),
+            pace: Pace::default(),
         }
     }
 
@@ -442,12 +442,6 @@ impl Window {
         if let Err(error) = done {
             warn!(%error, "could not resize an X11 window");
         }
-    }
-
-    pub fn wait(&mut self, now: Instant, interval: Duration) {
-        // Counting from when it was due keeps the rate even.
-        let next = self.due + interval;
-        self.due = if next > now { next } else { now + interval };
     }
 }
 

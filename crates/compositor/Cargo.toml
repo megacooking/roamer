@@ -24,6 +24,7 @@ ironrdp-pdu = "0.12.0"
 ironrdp-rail = "0.4.0"
 ironrdp-server = { version = "0.15.0", default-features = false, features = ["egfx"] }
 ironrdp-svc = "0.11.0"
+rayon = "1"
 rustls.workspace = true
 rustix = { version = "1", features = ["fs", "process"] }
 tokio.workspace = true

@@ -8,6 +8,7 @@ mod cursor;
 mod focus;
 mod input;
 mod keys;
+mod pace;
 mod pixels;
 mod planar;
 mod present;

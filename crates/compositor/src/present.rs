@@ -15,6 +15,7 @@ use std::{
 
 use ironrdp_egfx::{pdu::PixelFormat, server::PlanarRegion};
 use ironrdp_pdu::geometry::ExclusiveRectangle;
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use smithay::{
     reexports::calloop::channel::Sender,
     utils::{Logical, Rectangle, Size},
@@ -27,6 +28,8 @@ use crate::{
     rdp::Link,
     title::{self, Painter, TitleBar},
 };
+
+const MAX_THREADS: usize = 8;
 
 pub enum ToPresenter {
     /// Whom to send to from now on.
@@ -52,7 +55,13 @@ pub struct Frame {
 /// The frame of this window is on its way and its buffers are free.
 pub struct Done(pub u32);
 
-pub fn start(to_main: Sender<Done>) -> std::io::Result<mpsc::Sender<ToPresenter>> {
+pub fn start(to_main: Sender<Done>) -> anyhow::Result<mpsc::Sender<ToPresenter>> {
+    // More of them wait for memory rather than do more, and the apps need cores too.
+    let cores = thread::available_parallelism()?.get();
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(cores.div_ceil(2).min(MAX_THREADS))
+        .thread_name(|number| format!("pixels-{number}"))
+        .build_global()?;
     let (sender, receiver) = mpsc::channel();
     thread::Builder::new()
         .name("present".to_owned())
@@ -180,12 +189,16 @@ impl Presenter {
             window.canvas.draw(&frame.layers, *area);
         }
         drop(frame);
-        let regions: Vec<_> = damage
+        let tiles: Vec<_> = damage
             .iter()
             .flat_map(|area| planar::tiles(*area))
+            .collect();
+        let canvas = &window.canvas;
+        let regions: Vec<_> = tiles
+            .into_par_iter()
             .map(|area| PlanarRegion {
                 destination: rectangle(area),
-                bitmap_data: planar::encode(&window.canvas, area),
+                bitmap_data: planar::encode(canvas, area),
                 alpha: None,
             })
             .collect();

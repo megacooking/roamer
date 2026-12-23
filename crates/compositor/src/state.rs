@@ -12,6 +12,7 @@ use ironrdp_rail::{
 };
 use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
+    desktop::utils::send_frames_surface_tree,
     input::{
         Seat, SeatHandler, SeatState,
         keyboard::{KeyboardHandle, XkbConfig},
@@ -786,34 +787,34 @@ impl State {
         }
         let time = self.started.elapsed();
         for window in &mut self.windows {
-            if !window.changed || window.busy {
-                continue;
-            }
-            if window.due > now {
-                later(window.due);
-                continue;
-            }
             let seen = self.link.is_some() && window.mode != Mode::Minimized;
-            window.wait(now, if seen { self.interval } else { UNSEEN_INTERVAL });
-            let frame = (seen && window.is_shown())
-                .then(|| window.frame())
-                .flatten();
-            window.changed = !seen && window.is_shown();
-            if let Some(frame) = frame {
-                window.busy = true;
-                let _ = self.presenter.send(ToPresenter::Frame(frame));
+            let interval = if seen { self.interval } else { UNSEEN_INTERVAL };
+            if window.changed && window.is_shown() && !window.busy {
+                if window.pace.due > now {
+                    later(window.pace.due);
+                } else {
+                    window.pace.presented(now, interval);
+                    let frame = seen.then(|| window.frame()).flatten();
+                    if let Some(frame) = frame {
+                        window.busy = true;
+                        let _ = self.presenter.send(ToPresenter::Frame(frame));
+                    }
+                }
             }
-            if window.changed {
-                later(window.due);
+            // What it draws now would replace what nobody has seen yet.
+            if window.busy || (seen && window.is_shown() && window.changed) {
+                continue;
             }
-            if let Some(surface) = window.surface() {
-                smithay::desktop::utils::send_frames_surface_tree(
-                    &surface,
-                    &self.output,
-                    time,
-                    Some(Duration::ZERO),
-                    |_, _| None,
-                );
+            match window.pace.ask_at {
+                Some(at) if at > now => later(at),
+                Some(_) => {
+                    window.pace.asked(now);
+                    if let Some(surface) = window.surface() {
+                        let (output, always) = (&self.output, Some(Duration::ZERO));
+                        send_frames_surface_tree(&surface, output, time, always, |_, _| None);
+                    }
+                }
+                None => {}
             }
         }
         self.wake_at(next);
@@ -858,6 +859,7 @@ impl State {
         };
         let window = &mut self.windows[at];
         window.changed = true;
+        window.pace.drawn(Instant::now());
         let Some(root) = window.surface() else { return };
         match &window.kind {
             Kind::Toplevel(toplevel) => {
