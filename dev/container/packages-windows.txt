@@ -1,0 +1,17 @@
+# Builds the Windows agent, and runs parts of it in Wine
+ca-certificates
+curl
+gcc
+libc6-dev
+gcc-mingw-w64-x86-64
+nasm
+cmake
+make
+passwd
+util-linux
+wine
+wine64
+iproute2
+procps
+python3
+rustup

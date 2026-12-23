@@ -32,3 +32,8 @@ fonts-dejavu-core
 adwaita-icon-theme
 libsecret-tools
 gnome-keyring
+# An RDP server that wants a login, and a keychain, for dev/e2e
+freerdp3-shadow-x11
+winpr3-utils
+gnome-keyring
+libsecret-tools

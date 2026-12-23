@@ -3,6 +3,7 @@
 #
 #   dev/container/build-rootfs.sh host     Debian trixie, builds and runs Weston and the agent
 #   dev/container/build-rootfs.sh client   Debian sid, runs xfreerdp3 under a headless KWin
+#   dev/container/build-rootfs.sh windows  Debian trixie, builds the Windows agent and runs it in Wine
 #
 # Nothing is installed on the machine that runs this script. The only output is
 # ${ROAMER_CACHE:-~/.cache/roamer}/<image>. Remove it with dev/container/clean.sh,
@@ -11,13 +12,13 @@ set -euo pipefail
 PATH=$PATH:/usr/sbin:/sbin # chroot lives there, and Debian leaves it out of user PATHs
 
 here=$(cd "$(dirname "$0")" && pwd)
-image=${1:?usage: build-rootfs.sh host|client}
+image=${1:?usage: build-rootfs.sh host|client|windows}
 cache=${ROAMER_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/roamer}
 packages=$here/packages-$image.txt
 [ -r "$packages" ] || { echo "unknown image: $image" >&2; exit 2; }
 
 case $image in
-	host) suite=trixie ;;
+	host|windows) suite=trixie ;;
 	client) suite=sid ;;
 esac
 
