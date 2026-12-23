@@ -7,6 +7,8 @@
 #   --net host|none  none (default) gives the container a private loopback and nothing else
 #   --bind SRC:DST   bind mount SRC read-write at DST. Repeatable.
 #   --setenv K=V     set an environment variable. Repeatable.
+#   --gpu            pass the GPU render nodes. Headless KWin needs one for screenshots.
+#                    Only --user root can open them, because it maps to your own user id.
 #
 # The container never sees this machine's runtime directory, D-Bus, X11 or Wayland sockets.
 set -euo pipefail
@@ -18,6 +20,7 @@ while [[ ${1:-} == --* ]]; do
 		--user) user=$2; shift 2 ;;
 		--net) net=$2; shift 2 ;;
 		--bind) extra+=(--bind "${2%%:*}" "${2#*:}"); shift 2 ;;
+		--gpu) extra+=(--dev-bind /dev/dri /dev/dri --ro-bind /sys /sys); shift ;;
 		--setenv) extra+=(--setenv "${2%%=*}" "${2#*=}"); shift 2 ;;
 		*) echo "unknown option $1" >&2; exit 2 ;;
 	esac

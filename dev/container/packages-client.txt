@@ -3,7 +3,15 @@ passwd
 freerdp3-x11
 kwin-wayland
 kwin-addons
+kwin-style-breeze
+# KWin needs OpenGL to take screenshots
+libegl1
+libgl1-mesa-dri
+libgles2
 xwayland
+# Nested KWin drops synthetic input, so the interaction tests use Xvfb and openbox
+xvfb
+openbox
 xauth
 dbus
 dbus-user-session
