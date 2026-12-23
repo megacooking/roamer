@@ -52,6 +52,39 @@ once before you rely on it.
 [Pair](../README.md#pair) and [use](../README.md#use) it as on Linux. The
 commands are the same.
 
+## The window
+
+`roamer-gui.exe` does the same with the mouse. The CI has it as
+`roamer-gui-windows-x86_64`. It can only be built on Windows, because that needs
+`fxc.exe` from the Windows SDK. With Rust and the C++ tools of Visual Studio:
+
+```powershell
+$env:AWS_LC_SYS_PREBUILT_NASM = 1
+$env:RUSTFLAGS = '-C target-feature=+crt-static'
+cargo build --release -p roamer-gui
+```
+
+Install it for your account, and add it to the Start menu:
+
+```powershell
+$place = "$env:LOCALAPPDATA\Programs\Roamer"
+New-Item $place -ItemType Directory -Force | Out-Null
+Copy-Item roamer-gui.exe $place -Force
+Unblock-File "$place\roamer-gui.exe"
+$menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Roamer.lnk"
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
+$link.TargetPath = "$place\roamer-gui.exe"
+$link.Save()
+```
+
+If this computer is also [a host](windows-host.md), its page **This computer**
+needs an administrator: right-click Roamer in the Start menu and choose **Run as
+administrator**. Close that window when you are done, because apps that you show
+from it run as administrator, too.
+
+**This has not been tried on Windows.** Its code is only checked for it on Linux,
+and Wine cannot draw it. See [Check the window](#check-the-window).
+
 ## Good to know
 
 - **The screen may flicker for a moment when an app opens.** FreeRDP measures each
@@ -88,7 +121,22 @@ Do these in order with a Linux host, and note everything that differs.
 11. With a Windows host, run `roamer launch`, enter the password, and launch again.
     **It does not ask a second time.**
 
-If something fails, start the command like this and look at what it prints:
+### Check the window
+
+1. Start Roamer from the Start menu. **It appears without a console window**, and
+   the text is sharp. Try both the light and the dark mode of Windows.
+2. Click the plus sign and pair with a host. **Its apps are listed.**
+3. Launch an app, disconnect it, and show it again. **It comes back as it was.**
+4. Close the window of Roamer. **The app stays.** Close the app, too. The Task
+   Manager then has no `roamer-gui.exe` any more.
+5. With a Windows host, launch an app and enter the password. Launch another one.
+   **It does not ask a second time.**
+6. If this computer is a host, run Roamer as administrator and open **This
+   computer**. Compare it with `roamer-agent apps` and `roamer-agent clients`.
+
+### If something fails
+
+Start the command like this and look at what it prints:
 
 ```powershell
 $env:RUST_LOG = 'roamer_client_core=debug'
@@ -104,6 +152,7 @@ install that when you open an app.
 ```powershell
 roamer hosts                                      # every name in the list
 roamer forget HOST                                # also deletes a saved password
+Remove-Item "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Roamer.lnk"   # if you made it
 Remove-Item "$env:LOCALAPPDATA\Programs\Roamer" -Recurse
 Remove-Item "$env:LOCALAPPDATA\roamer" -Recurse   # FreeRDP, the key and the paired hosts
 ```

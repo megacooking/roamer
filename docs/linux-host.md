@@ -76,6 +76,9 @@ roamer-agent publish org.kde.kate firefox-esr
 Clients see and start only what you publish. **A terminal or a file manager can
 start everything else.** Publish those only if you want that.
 
+You can also do this, and pair, on the page **This computer** of
+[the window](../README.md#the-window).
+
 ## Options
 
 Put options into the service with `systemctl --user edit roamer-agent`:

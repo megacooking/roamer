@@ -3,6 +3,7 @@
 Runs apps on another computer and shows each of their windows on your desktop.
 
 - **Client:** The `roamer` CLI, for Linux and Windows.
+- **Window:** `roamer-gui` does the same with the mouse, and also manages the host on your own computer.
 - **Linux hosts** can run Wayland and X11 apps and games. Each app gets a hidden session of its own, so the host needs no desktop.
 - **Windows hosts** need Windows Pro. See [docs/windows-host.md](docs/windows-host.md).
 
@@ -16,7 +17,7 @@ See [docs/architecture.md](docs/architecture.md) for how it works and for its li
 | Windows client | Windows 10 or 11. See [docs/windows-client.md](docs/windows-client.md) |
 | Linux host | See [docs/linux-host.md](docs/linux-host.md). A GPU is optional, but helps with video and games |
 | Windows host | Windows Pro with Remote Desktop |
-| To build | Rust 1.89 or newer, and 1.94 or newer for a Linux host |
+| To build | Rust 1.89 or newer, 1.94 or newer for a Linux host, and 1.100 or newer for the window |
 | Network | The client must reach UDP port 47600 of the host |
 
 ## Set up
@@ -44,6 +45,8 @@ See [docs/architecture.md](docs/architecture.md) for how it works and for its li
    ```
 
    `~/.local/bin` has to be in your `PATH`.
+
+3. **Optional:** install [the window](#the-window).
 
 ## Pair
 
@@ -93,6 +96,41 @@ Windows Credential Manager.
 To change them, run `roamer login HOST`. All apps of a Windows host share one
 session, so `roamer close` ends all of them.
 
+## The window
+
+`roamer-gui` uses the same files as the two commands, so you can mix them.
+
+- **Other computers**, at the left: pair with one, launch its apps, show them
+  again, disconnect and end them.
+- **This computer** manages the agent here: start and stop it, choose the apps
+  that others may start, get a pairing code, and remove paired computers. First
+  set the agent up as [the guide](docs/linux-host.md) says. The window does not
+  install it.
+
+**Closing the window keeps the apps open.** They disconnect when `roamer-gui`
+ends, and that is when the last of them is closed. If you open the window again
+before that, it lists them as not shown here. **Show** then moves them over.
+
+To build it on Debian:
+
+```sh
+sudo apt install build-essential pkgconf libfontconfig-dev libfreetype-dev libxkbcommon-x11-dev
+cargo build --release -p roamer-gui
+install -D -t ~/.local/bin target/release/roamer-gui
+install -D -m 644 -t ~/.local/share/applications dist/roamer.desktop
+install -D -m 644 -t ~/.local/share/icons/hicolor/scalable/apps dist/roamer.svg
+```
+
+Then **Roamer** is in the menu of your desktop. It needs OpenGL ES 3 or Vulkan.
+For Windows, see [docs/windows-client.md](docs/windows-client.md#the-window).
+
+To remove it:
+
+```sh
+rm ~/.local/bin/roamer-gui ~/.local/share/applications/roamer.desktop
+rm ~/.local/share/icons/hicolor/scalable/apps/roamer.svg
+```
+
 ## Remove
 
 To end the trust between two computers, do both:
@@ -123,8 +161,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-These commands leave out `roamer-compositor`, because it needs the packages from
-[docs/linux-host.md](docs/linux-host.md).
+These commands leave out `roamer-compositor` and `roamer-gui`, because they need
+more packages. Add `-p roamer-gui` for the window.
 
 The end-to-end test runs real apps in two containers. They take about 7 GB and
 need no root. You need `bwrap` (bubblewrap), `unshare`, a range of ids for your
@@ -149,10 +187,12 @@ dev/container/clean.sh                 # deletes the containers
 GitHub runs all of this for every push to `main` and every pull request, and once
 a week. See [ci.yml](.github/workflows/ci.yml). It also checks the licences and
 known security holes of all dependencies, with the rules in [deny.toml](deny.toml).
-It has no GPU and no Windows Pro, so those stay to be checked by hand.
+It has no GPU and no Windows Pro, so those stay to be checked by hand. The window
+cannot be built for Windows on Linux, and Wine cannot draw it. So the CI does both
+on Windows Server, and keeps pictures of the window as `window-on-windows`.
 
 Every run that passes keeps its programs for download, at the bottom of its page
-on GitHub: `roamer` and `roamer-agent` for Linux and Windows, and
+on GitHub: `roamer`, `roamer-agent` and `roamer-gui` for Linux and Windows, and
 `roamer-compositor` for Linux hosts. The Linux programs need glibc 2.39 or newer,
 as in Debian 13 or Ubuntu 24.04. The compositor also needs the packages in
 [docs/linux-host.md](docs/linux-host.md) and version 61 of libavcodec, as in
@@ -163,6 +203,7 @@ Debian 13.
 | Part | Licence |
 |---|---|
 | `roamer-compositor`, in `crates/compositor` | GNU General Public License, version 3 or any later version. See [its LICENSE](crates/compositor/LICENSE) |
+| The font [Allo](https://allo.joshpuckett.me) by Josh Puckett, in `crates/gui/fonts` | SIL Open Font License 1.1. See [OFL.txt](crates/gui/fonts/OFL.txt) |
 | Everything else | Apache License 2.0. See [LICENSE](LICENSE) |
 
 The compositor uses FFmpeg's libavcodec from the host. Many distributions, Debian

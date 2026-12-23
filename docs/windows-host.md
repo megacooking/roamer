@@ -63,6 +63,8 @@ no Remote Desktop and cannot say who is signed in. Go through
    roamer-agent publish notepad
    ```
 
+   [The window](windows-client.md#the-window) can do this, too, and pair.
+
    Apps from the Microsoft Store are not in the list, and neither are the few
    whose shortcut belongs to Windows Installer.
 

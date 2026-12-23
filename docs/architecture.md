@@ -21,8 +21,9 @@ project contains no cryptography.
 | `roamer-protocol` | Messages, QUIC with pinned certificates, pairing |
 | `roamer-agent` | The service on the host. All access checks are in `server.rs` |
 | `roamer-compositor` | Shows the windows of Linux apps over RDP |
-| `roamer-client-core` | Everything a client needs. A later GUI uses the same crate |
+| `roamer-client-core` | Everything a client needs |
 | `roamer-cli` | The command `roamer` |
+| `roamer-gui` | The window for both sides |
 
 ## Protocol
 
@@ -192,6 +193,29 @@ session is launched or listed. The client gets it over the pinned connection.
 The code that calls Windows is in `windows/system.rs`. That file and
 `windows/service.rs` hold the only unsafe code of the agent. Wine cannot run two
 of the calls, those that list who is signed in and that sign somebody out.
+
+## The window
+
+`roamer-gui` is made with GPUI and GPUI Kit. It links `roamer-client-core` for
+other computers and `roamer-agent` for this one, and adds nothing to the protocol.
+
+**Other computers.** While the page of a host is open, it asks that host for its
+apps and sessions every 3 seconds, over one connection. Each app that it shows has
+a connection of its own, as with `roamer`. They belong to the program and not to
+the window, so they outlast it.
+
+**This computer.** The window reads and writes the files of the agent, as
+`roamer-agent publish` does, and the agent notices. It starts and stops the agent
+through systemd or the service manager of Windows. There is no channel to the
+running agent, so there is none to protect. On Windows only an administrator can
+open these files, and so the page works only for one.
+
+**Fonts.** Allo has an axis for roundness, but GPUI only sets the weight of a
+font. `dev/gui/fonts.py` makes four fixed fonts from it: bold with all the
+roundness for the wordmark, and three weights without any for the rest.
+
+**Tests.** With the feature `driver`, a debug build takes clicks and keys from its
+standard input. `dev/e2e/gui.py` uses that. A release build cannot.
 
 ## The client on Windows
 
