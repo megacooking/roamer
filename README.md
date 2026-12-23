@@ -146,6 +146,16 @@ a week. See [ci.yml](.github/workflows/ci.yml). It also checks the licences and
 known security holes of all dependencies, with the rules in [deny.toml](deny.toml).
 It has no GPU and no Windows Pro, so those stay to be checked by hand.
 
+Every run that passes keeps `roamer` and `roamer-agent` for Linux and Windows for
+download, at the bottom of its page on GitHub. Two things are not in there:
+
+- **For a Linux host**, `roamer-compositor`. Build it as in
+  [docs/linux-host.md](docs/linux-host.md).
+- **For a Windows client**, FreeRDP. `dev/windows/package.sh` makes the folder
+  with both.
+
+The Linux programs need glibc 2.39 or newer, as in Debian 13 or Ubuntu 24.04.
+
 ## Licence
 
 | Part | Licence |

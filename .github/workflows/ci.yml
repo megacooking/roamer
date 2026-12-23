@@ -51,6 +51,23 @@ jobs:
           oldest=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
           rustup -q toolchain install "$oldest" --profile minimal
           cargo "+$oldest" check --locked --all-targets --target-dir target/oldest
+      - name: Build the programs for Linux
+        run: |
+          cargo build --locked --release -p roamer-cli -p roamer-agent
+          # A zip would lose that they can be executed.
+          tar -czf roamer-linux-x86_64.tar.gz LICENSE -C target/release roamer
+          tar -czf roamer-agent-linux-x86_64.tar.gz LICENSE dist/roamer-agent.service \
+            -C target/release roamer-agent
+      - uses: actions/upload-artifact@v7
+        with:
+          path: roamer-linux-x86_64.tar.gz
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          path: roamer-agent-linux-x86_64.tar.gz
+          archive: false
+          if-no-files-found: error
 
   compositor:
     name: Compositor
@@ -171,8 +188,25 @@ jobs:
           name: windows-tests
           path: tests
           if-no-files-found: error
-      # Not an artifact, because everyone could download that. It would be a
-      # release of FreeRDP and its libraries.
+      - name: Build the programs for Windows
+        run: |
+          dev/windows/build.sh build --locked --release -p roamer-cli -p roamer-agent
+          for program in roamer roamer-agent; do
+            mkdir -p "programs/$program"
+            cp LICENSE "target/windows/x86_64-pc-windows-gnu/release/$program.exe" "programs/$program/"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: roamer-windows-x86_64
+          path: programs/roamer
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: roamer-agent-windows-x86_64
+          path: programs/roamer-agent
+          if-no-files-found: error
+      # With the viewer. Not an artifact, because everyone could download that.
+      # It would be a release of FreeRDP and its libraries.
       - uses: actions/cache/save@v6
         with:
           path: target/roamer-windows
