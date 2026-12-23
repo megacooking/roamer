@@ -6,3 +6,5 @@ pub mod fake;
 pub mod linux;
 pub mod server;
 pub mod store;
+#[cfg(windows)]
+pub mod windows;

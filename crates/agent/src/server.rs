@@ -2,7 +2,10 @@
 
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
-use quinn::{Connection, Endpoint, Incoming, RecvStream, SendStream};
+use quinn::{
+    Connection, Endpoint, EndpointConfig, Incoming, RecvStream, SendStream, ServerConfig,
+    TokioRuntime,
+};
 use roamer_protocol::{
     frame::{self, FrameError, MAX_REQUEST},
     identity::Fingerprint,
@@ -11,6 +14,7 @@ use roamer_protocol::{
     transport::{self, TransportError},
 };
 use serde::Serialize;
+use socket2::{Domain, Socket, Type};
 use tokio::time::{sleep, timeout};
 use tracing::{info, warn};
 
@@ -59,8 +63,8 @@ impl Agent {
     ) -> Result<Self, StartError> {
         let identity = store.identity()?;
         let config = transport::server_config(&identity)?;
-        let endpoint = Endpoint::server(config, address)
-            .map_err(|source| StartError::Listen { address, source })?;
+        let endpoint =
+            listen(config, address).map_err(|source| StartError::Listen { address, source })?;
         let shared = Arc::new(Shared {
             store,
             backend,
@@ -87,6 +91,22 @@ impl Agent {
         self.shared.backend.stop().await;
         self.endpoint.wait_idle().await;
     }
+}
+
+/// Opens the port. `[::]` also takes IPv4, which Windows does not do by itself.
+fn listen(config: ServerConfig, address: SocketAddr) -> io::Result<Endpoint> {
+    let socket = Socket::new(Domain::for_address(address), Type::DGRAM, None)?;
+    if address.is_ipv6() {
+        socket.set_only_v6(false)?;
+    }
+    socket.bind(&address.into())?;
+    let runtime = Arc::new(TokioRuntime);
+    Endpoint::new(
+        EndpointConfig::default(),
+        Some(config),
+        socket.into(),
+        runtime,
+    )
 }
 
 impl Shared {

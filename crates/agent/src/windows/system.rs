@@ -1,0 +1,153 @@
+//! The calls into Windows that no library offers in a safe form.
+#![allow(unsafe_code)]
+
+use std::{
+    ffi::OsStr,
+    io,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    ptr, slice,
+};
+
+use windows::{
+    Win32::{
+        System::{
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize, IPersistFile, STGM_READ,
+            },
+            RemoteDesktop::{
+                WTS_SESSION_INFO_1W, WTSEnumerateSessionsExW, WTSFreeMemoryExW, WTSLogoffSession,
+                WTSTypeSessionInfoLevel1,
+            },
+        },
+        UI::Shell::{IShellLinkDataList, IShellLinkW, SLDF_HAS_DARWINID, ShellLink},
+    },
+    core::{Interface, PCWSTR, PWSTR},
+};
+
+use super::account::Account;
+
+/// Someone who is signed in, also if the screen is locked or disconnected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedIn {
+    pub session: u32,
+    pub account: Account,
+}
+
+pub fn signed_in() -> io::Result<Vec<SignedIn>> {
+    let (mut level, mut first, mut count) = (1, ptr::null_mut::<WTS_SESSION_INFO_1W>(), 0);
+    // SAFETY: the pointers are valid for the call. No handle means this computer.
+    unsafe { WTSEnumerateSessionsExW(None, &mut level, 0, &mut first, &mut count) }?;
+    if first.is_null() {
+        return Ok(Vec::new());
+    }
+    // SAFETY: the call succeeded, so `first` points to `count` entries until they are freed.
+    let sessions = unsafe { slice::from_raw_parts(first, count as usize) };
+    let people = sessions.iter().filter_map(|session| {
+        // SAFETY: each is null or ends with a zero, says the documentation.
+        let (user, domain) = unsafe { (text(session.pUserName), text(session.pDomainName)) };
+        // Session 0 and the sign-in screen have no user.
+        (!user.is_empty()).then_some(SignedIn {
+            session: session.SessionId,
+            account: Account { domain, user },
+        })
+    });
+    let people = people.collect();
+    // SAFETY: nothing points into the entries any more.
+    unsafe { WTSFreeMemoryExW(WTSTypeSessionInfoLevel1, first.cast(), count) }?;
+    Ok(people)
+}
+
+/// # Safety
+/// `text` is null or points to text that ends with a zero.
+unsafe fn text(text: PWSTR) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    // SAFETY: the caller promises it.
+    String::from_utf16_lossy(unsafe { text.as_wide() })
+}
+
+/// Signs the user of a session out and waits for it. Ends all of their apps.
+pub fn sign_out(session: u32) -> io::Result<()> {
+    // SAFETY: takes no pointers. No handle means this computer.
+    unsafe { WTSLogoffSession(None, session, true) }?;
+    Ok(())
+}
+
+pub struct Shortcut {
+    pub target: PathBuf,
+    pub arguments: String,
+}
+
+/// Reads shortcuts. COM belongs to one thread, so this cannot leave it.
+pub struct ShortcutReader(#[expect(dead_code, reason = "keeps this on one thread")] *const ());
+
+impl Drop for ShortcutReader {
+    fn drop(&mut self) {
+        // SAFETY: made only after a successful CoInitializeEx on this thread, and
+        // `read` keeps nothing that came from COM.
+        unsafe { CoUninitialize() }
+    }
+}
+
+impl ShortcutReader {
+    pub fn new() -> io::Result<Self> {
+        // SAFETY: dropping this ends it again, on the same thread.
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
+        Ok(Self(ptr::null()))
+    }
+
+    pub fn read(&self, path: &Path) -> io::Result<Shortcut> {
+        // SAFETY: COM is ready on this thread for as long as `self` lives.
+        let link: IShellLinkW =
+            unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }?;
+        let file: IPersistFile = link.cast()?;
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: `path` ends with a zero and lives long enough.
+        unsafe { file.Load(PCWSTR(path.as_ptr()), STGM_READ) }?;
+        // Some installers make shortcuts that name a product instead of a program.
+        // Their path is only the file with the icon.
+        // SAFETY: takes no pointers from here.
+        let flags = unsafe { link.cast::<IShellLinkDataList>()?.GetFlags() }?;
+        if flags & SLDF_HAS_DARWINID.0 as u32 != 0 {
+            return Err(io::Error::other("it belongs to Windows Installer"));
+        }
+        // The longest path that Windows allows, and the longest command line.
+        let mut target = vec![0; 32_768];
+        let mut arguments = vec![0; 32_768];
+        // SAFETY: the buffers are as long as their slices say. The file data is optional.
+        unsafe {
+            link.GetPath(&mut target, ptr::null_mut(), 0)?;
+            link.GetArguments(&mut arguments)?;
+        }
+        Ok(Shortcut {
+            target: PathBuf::from(until_zero(&target)),
+            arguments: until_zero(&arguments),
+        })
+    }
+}
+
+fn until_zero(text: &[u16]) -> String {
+    let end = text.iter().position(|unit| *unit == 0);
+    String::from_utf16_lossy(&text[..end.unwrap_or(text.len())])
+}
+
+/// Lets only the system, administrators and perhaps one user into a directory.
+pub fn restrict(directory: &Path, user: Option<&Account>) -> io::Result<()> {
+    // These numbers are the system and the administrators in every language.
+    const FULL_CONTROL: [&str; 2] = ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"];
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| OsStr::new(r"C:\Windows").into());
+    let done = std::process::Command::new(Path::new(&root).join(r"System32\icacls.exe"))
+        .arg(directory)
+        .args(["/inheritance:r", "/grant:r"])
+        .args(FULL_CONTROL)
+        .args(user.map(|user| format!("{user}:(OI)(CI)F")))
+        .output()?;
+    if done.status.success() {
+        return Ok(());
+    }
+    let what = String::from_utf8_lossy(&done.stderr).trim().to_owned();
+    Err(io::Error::other(format!("icacls failed: {what}")))
+}

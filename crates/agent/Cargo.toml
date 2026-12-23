@@ -24,6 +24,7 @@ rand.workspace = true
 hex.workspace = true
 roamer-protocol.workspace = true
 serde.workspace = true
+socket2.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -35,6 +36,15 @@ command-fds.workspace = true
 freedesktop-desktop-entry.workspace = true
 rcgen.workspace = true
 rustix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+hex.workspace = true
+rustls.workspace = true
+schannel.workspace = true
+sha2.workspace = true
+windows.workspace = true
+windows-registry.workspace = true
+windows-service.workspace = true
 
 [dev-dependencies]
 roamer-client-core.workspace = true

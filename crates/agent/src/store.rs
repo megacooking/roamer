@@ -17,6 +17,9 @@ use roamer_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+#[cfg(windows)]
+use crate::windows::account::Account;
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error(transparent)]
@@ -38,6 +41,8 @@ pub struct Client {
 const CLIENTS: &str = "clients.json";
 const PUBLISHED: &str = "published.json";
 const OFFER: &str = "pairing.json";
+#[cfg(windows)]
+const ACCOUNT: &str = "account.json";
 
 #[derive(Debug, Clone)]
 pub struct Store(PrivateDirectory);
@@ -65,6 +70,18 @@ impl Store {
     pub fn unpublish(&self, app: &AppId) -> Result<bool, StoreError> {
         let remove = |apps: &mut BTreeSet<AppId>| apps.remove(app);
         Ok(self.0.update(PUBLISHED, remove)?)
+    }
+
+    /// The Windows account that runs the apps.
+    #[cfg(windows)]
+    pub fn account(&self) -> Result<Option<Account>, StoreError> {
+        Ok(self.0.read(ACCOUNT)?)
+    }
+
+    #[cfg(windows)]
+    pub fn set_account(&self, account: Account) -> Result<(), StoreError> {
+        let set = |stored: &mut Option<Account>| *stored = Some(account);
+        Ok(self.0.update(ACCOUNT, set)?)
     }
 
     pub fn clients(&self) -> Result<Vec<Client>, StoreError> {

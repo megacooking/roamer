@@ -31,7 +31,17 @@ pub trait Backend: Send + Sync {
     /// Every app the host could publish.
     async fn apps(&self) -> Result<Vec<App>, BackendError>;
 
-    /// Starts an app in a session of its own.
+    /// The owner has published an app. Some hosts have a list of their own.
+    async fn publish(&self, _app: &AppId) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// The owner has unpublished an app. It may be gone from the host.
+    async fn unpublish(&self, _app: &AppId) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// Starts an app, in a session of its own if the host can do that.
     async fn launch(&self, app: &AppId, take_over: bool) -> Result<Session, BackendError>;
 
     /// The sessions that are still running.
