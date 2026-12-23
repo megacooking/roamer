@@ -7,6 +7,7 @@
 use std::{
     ffi::{CStr, CString},
     fmt,
+    os::fd::BorrowedFd,
     path::{Path, PathBuf},
     ptr::{self, NonNull},
     slice,
@@ -25,7 +26,10 @@ use yuv::{
     bgra_to_yuv_nv12,
 };
 
-use crate::pixels::{BYTES, Canvas};
+use crate::{
+    gpu::{Plane, Planes},
+    pixels::{BYTES, Canvas},
+};
 
 /// Lower is better and larger. This shows a little loss while something moves.
 /// What stops is sent again without any.
@@ -245,6 +249,8 @@ pub struct Encoder {
     picture: Owned<ff::AVFrame>,
     /// Where to copy the picture to, if the encoder cannot read it.
     uploads: Option<Owned<ff::AVBufferRef>>,
+    /// A picture of the encoder that the GPU can draw to.
+    shared: Option<(Owned<ff::AVFrame>, Planes)>,
     width: usize,
     height: usize,
 }
@@ -328,6 +334,7 @@ impl Encoder {
             packet,
             picture,
             uploads,
+            shared: None,
             width: usize::try_from(width)?,
             height: usize::try_from(height)?,
         })
@@ -354,6 +361,66 @@ impl Encoder {
             ff::av_hwframe_transfer_data(upload.ptr(), self.picture.ptr(), 0)
         );
         self.submit(upload.ptr())
+    }
+
+    /// Where the GPU can put a picture for [`Self::encode_shared`]. Fails if the
+    /// encoder cannot read what the GPU draws.
+    pub fn shared(&mut self) -> anyhow::Result<&mut Planes> {
+        let shared = match self.shared.take() {
+            Some(shared) => shared,
+            None => self.share()?,
+        };
+        Ok(&mut self.shared.insert(shared).1)
+    }
+
+    fn share(&self) -> anyhow::Result<(Owned<ff::AVFrame>, Planes)> {
+        let uploads = self.uploads.as_ref().context("not an encoder of VAAPI")?;
+        // SAFETY: these take nothing.
+        let (picture, mapped) = unsafe {
+            (
+                Owned::new(ff::av_frame_alloc())?,
+                Owned::new(ff::av_frame_alloc())?,
+            )
+        };
+        check!(
+            "get a picture of the GPU",
+            ff::av_hwframe_get_buffer(uploads.ptr(), picture.ptr(), 0)
+        );
+        // SAFETY: the frame is new and only used here.
+        unsafe { (*mapped.ptr()).format = ff::AVPixelFormat::AV_PIX_FMT_DRM_PRIME as i32 };
+        check!(
+            "share a picture of the GPU",
+            ff::av_hwframe_map(
+                mapped.ptr(),
+                picture.ptr(),
+                ff::AV_HWFRAME_MAP_WRITE as i32 | ff::AV_HWFRAME_MAP_DIRECT as i32,
+            )
+        );
+        // SAFETY: a frame of this format has a descriptor, which lives as long.
+        let layout = unsafe { &*(*mapped.ptr()).data[0].cast::<ff::AVDRMFrameDescriptor>() };
+        if layout.nb_layers != 2 {
+            bail!("a picture with {} layers", layout.nb_layers);
+        }
+        let plane = |layer: usize| -> anyhow::Result<Plane<'_>> {
+            let plane = &layout.layers[layer].planes[0];
+            let object = &layout.objects[usize::try_from(plane.object_index)?];
+            Ok(Plane {
+                // SAFETY: it is open as long as the mapped frame.
+                memory: unsafe { BorrowedFd::borrow_raw(object.fd) },
+                modifier: object.format_modifier,
+                offset: u32::try_from(plane.offset)?,
+                stride: u32::try_from(plane.pitch)?,
+            })
+        };
+        let size = (i32::try_from(self.width)?, i32::try_from(self.height)?);
+        let planes = Planes::new(size, &plane(0)?, &plane(1)?)?;
+        Ok((picture, planes))
+    }
+
+    /// Encodes what the GPU has put into [`Self::shared`].
+    pub fn encode_shared(&self) -> anyhow::Result<Vec<u8>> {
+        let (picture, _) = self.shared.as_ref().context("nothing is shared")?;
+        self.submit(picture.ptr())
     }
 
     fn convert(

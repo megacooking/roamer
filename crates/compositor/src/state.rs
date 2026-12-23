@@ -1,6 +1,9 @@
 //! The session: its windows, its apps and the client that looks at it.
 
 use std::{
+    fs::OpenOptions,
+    os::fd::OwnedFd,
+    path::Path,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
@@ -11,7 +14,11 @@ use ironrdp_rail::{
     SystemCommand, ZOrderSyncPdu,
 };
 use smithay::{
-    backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
+    backend::{
+        allocator::{Format, dmabuf::Dmabuf},
+        drm::DrmDeviceFd,
+        renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
+    },
     desktop::utils::send_frames_surface_tree,
     input::{
         Seat, SeatHandler, SeatState,
@@ -21,7 +28,7 @@ use smithay::{
     output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::{
-            LoopHandle, RegistrationToken,
+            Interest, LoopHandle, RegistrationToken,
             timer::{TimeoutAction, Timer},
         },
         wayland_server::{
@@ -30,14 +37,22 @@ use smithay::{
             protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
         },
     },
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size, Transform},
+    utils::{DeviceFd, Logical, Point, Rectangle, SERIAL_COUNTER, Size, Transform},
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, get_parent,
-            is_sync_subsurface,
+            BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
+            SurfaceAttributes, add_blocker, add_pre_commit_hook, get_parent, is_sync_subsurface,
+            with_states,
         },
         cursor_shape::CursorShapeManagerState,
+        dmabuf::{
+            DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
+            get_dmabuf,
+        },
+        drm_syncobj::{
+            DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, supports_syncobj_eventfd,
+        },
         output::{OutputHandler, OutputManagerState},
         selection::{
             SelectionHandler,
@@ -118,6 +133,9 @@ pub struct State {
     pub cursor: Cursor,
     pub link: Option<Link>,
     pub xwm: Option<X11Wm>,
+    dmabuf: DmabufState,
+    /// Nothing if the GPU or its driver cannot do that.
+    syncobj: Option<DrmSyncobjState>,
     pub xwayland_shell: XWaylandShellState,
     presenter: mpsc::Sender<ToPresenter>,
     wake: Option<(Instant, RegistrationToken)>,
@@ -182,6 +200,60 @@ impl ClientData for ClientState {
 }
 
 impl State {
+    /// Lets apps draw with the GPU.
+    pub fn share_gpu(&mut self, path: &Path, formats: Vec<Format>) -> anyhow::Result<()> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        let device = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
+        let feedback = DmabufFeedbackBuilder::new(device.dev_id()?, formats).build()?;
+        self.dmabuf
+            .create_global_with_default_feedback::<Self>(&self.display, &feedback);
+        if supports_syncobj_eventfd(&device) {
+            self.syncobj = Some(DrmSyncobjState::new::<Self>(&self.display, device));
+        }
+        Ok(())
+    }
+
+    /// A buffer of the GPU counts only once the GPU has finished it.
+    fn wait_for_buffer(&mut self, surface: &WlSurface) {
+        let (buffer, acquire) = with_states(surface, |states| {
+            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+            let buffer = match &attributes.pending().buffer {
+                Some(BufferAssignment::NewBuffer(buffer)) => get_dmabuf(buffer).ok().cloned(),
+                _ => None,
+            };
+            let mut syncobj = states.cached_state.get::<DrmSyncobjCachedState>();
+            (buffer, syncobj.pending().acquire_point.clone())
+        });
+        let (Some(buffer), Some(client)) = (buffer, surface.client()) else {
+            return;
+        };
+        let cleared = move |state: &mut Self| {
+            let display = state.display.clone();
+            state
+                .client_compositor_state(&client)
+                .blocker_cleared(state, &display);
+        };
+        if let Some(acquire) = acquire {
+            if let Ok((blocker, source)) = acquire.generate_blocker() {
+                let source = self.handle.insert_source(source, move |(), (), state| {
+                    cleared(state);
+                    Ok(())
+                });
+                if source.is_ok() {
+                    add_blocker(surface, blocker);
+                }
+            }
+        } else if let Ok((blocker, source)) = buffer.generate_blocker(Interest::READ) {
+            let source = self.handle.insert_source(source, move |_, _, state| {
+                cleared(state);
+                Ok(())
+            });
+            if source.is_ok() {
+                add_blocker(surface, blocker);
+            }
+        }
+    }
+
     pub fn new(
         handle: LoopHandle<'static, Self>,
         display: DisplayHandle,
@@ -237,6 +309,8 @@ impl State {
             cursor: Cursor::new(),
             link: None,
             xwm: None,
+            dmabuf: DmabufState::new(),
+            syncobj: None,
             presenter,
             wake: None,
         };
@@ -975,6 +1049,12 @@ impl CompositorHandler for State {
         &state.expect("every app gets one").compositor
     }
 
+    fn new_surface(&mut self, surface: &WlSurface) {
+        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| {
+            state.wait_for_buffer(surface);
+        });
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.cursor.committed(surface, self.link.as_ref());
@@ -986,6 +1066,22 @@ impl CompositorHandler for State {
 
 impl BufferHandler for State {
     fn buffer_destroyed(&mut self, _: &WlBuffer) {}
+}
+
+impl DmabufHandler for State {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf
+    }
+
+    fn dmabuf_imported(&mut self, _: &DmabufGlobal, buffer: Dmabuf, notifier: ImportNotifier) {
+        let _ = self.presenter.send(ToPresenter::Import(buffer, notifier));
+    }
+}
+
+impl DrmSyncobjHandler for State {
+    fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
+        self.syncobj.as_mut()
+    }
 }
 
 impl ShmHandler for State {
@@ -1033,6 +1129,8 @@ impl TabletSeatHandler for State {}
 smithay::delegate_compositor!(State);
 smithay::delegate_cursor_shape!(State);
 smithay::delegate_data_device!(State);
+smithay::delegate_dmabuf!(State);
+smithay::delegate_drm_syncobj!(State);
 smithay::delegate_output!(State);
 smithay::delegate_seat!(State);
 smithay::delegate_shm!(State);

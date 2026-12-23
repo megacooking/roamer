@@ -38,4 +38,4 @@ yuv = "0.8.23"
 [dependencies.smithay]
 version = "0.7.1"
 default-features = false
-features = ["desktop", "wayland_frontend", "xwayland"]
+features = ["backend_drm", "backend_egl", "backend_gbm", "desktop", "renderer_gl", "wayland_frontend", "xwayland"]

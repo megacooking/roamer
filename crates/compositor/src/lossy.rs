@@ -27,8 +27,7 @@ pub struct Lossy {
 
 impl Lossy {
     pub fn resize(&mut self, size: Size<i32, Logical>) {
-        let count = |length: i32| (length + TILE - 1) / TILE;
-        (self.columns, self.rows) = (count(size.w), count(size.h));
+        (self.columns, self.rows) = grid(size);
         let length = usize::try_from(self.columns * self.rows).unwrap_or(0);
         self.tiles.clear();
         self.tiles.resize(length, None);
@@ -80,6 +79,12 @@ impl Lossy {
     pub fn next(&self) -> Option<Instant> {
         self.tiles.iter().flatten().min().map(|at| *at + CALM)
     }
+}
+
+/// The number of columns and rows of tiles.
+pub fn grid(size: Size<i32, Logical>) -> (i32, i32) {
+    let count = |length: i32| (length + TILE - 1) / TILE;
+    (count(size.w), count(size.h))
 }
 
 /// Splits an area where the tiles meet.

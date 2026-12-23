@@ -6,6 +6,7 @@
 
 mod cursor;
 mod focus;
+mod gpu;
 mod input;
 mod keys;
 mod lossy;
@@ -103,7 +104,7 @@ fn main() -> anyhow::Result<()> {
         "none" => None,
         path => Some(PathBuf::from(path)),
     };
-    let presenter = present::start(to_main, gpu)?;
+    let (presenter, formats) = present::start(to_main, gpu.clone())?;
     let insert_failed = |error: &dyn std::fmt::Display| anyhow::anyhow!("event loop: {error}");
     handle
         .insert_source(done, |event, (), state| {
@@ -119,6 +120,9 @@ fn main() -> anyhow::Result<()> {
         presenter.clone(),
         arguments.max_fps,
     )?;
+    if let Some(gpu) = gpu.filter(|_| !formats.is_empty()) {
+        state.share_gpu(&gpu, formats)?;
+    }
 
     let socket = ListeningSocketSource::with_name(&arguments.socket)
         .context("open the socket for Wayland apps")?;

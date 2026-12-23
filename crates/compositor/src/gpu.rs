@@ -1,0 +1,386 @@
+//! Windows of apps that draw with the GPU stay there until they are encoded.
+
+use std::{
+    fs::{File, OpenOptions},
+    os::fd::BorrowedFd,
+    path::Path,
+};
+
+use anyhow::Context;
+use smithay::{
+    backend::{
+        allocator::{
+            Format, Fourcc, Modifier,
+            dmabuf::{Dmabuf, DmabufFlags},
+            gbm::GbmDevice,
+        },
+        egl::{EGLContext, EGLDisplay, context::ContextPriority},
+        renderer::{
+            Bind, Color32F, ExportMem, Frame, ImportDma, ImportMem, Offscreen, Renderer,
+            TextureFilter,
+            gles::{GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType},
+            sync::SyncPoint,
+        },
+    },
+    utils::{Logical, Physical, Rectangle, Size, Transform},
+};
+use tracing::warn;
+
+use crate::{
+    lossy,
+    pixels::{self, Layer, Source},
+};
+
+type Area = Rectangle<i32, Logical>;
+
+pub struct Gpu {
+    renderer: GlesRenderer,
+    luma: GlesTexProgram,
+    color: GlesTexProgram,
+    opacity: GlesTexProgram,
+}
+
+/// The contents of a window.
+pub struct Canvas {
+    texture: GlesTexture,
+    size: Size<i32, Logical>,
+    /// The lowest opacity in each tile.
+    opacity: GlesTexture,
+}
+
+/// Where the encoder reads a picture, as NV12.
+pub struct Planes {
+    luma: Dmabuf,
+    color: Dmabuf,
+}
+
+/// What goes around the main part of each shader. Smithay needs that comment.
+const SHADER: &str = "#version 100
+//_DEFINES_
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+precision highp float;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+uniform float alpha;
+varying vec2 v_coords;
+";
+// BT.709 with the full range, as RDP wants it.
+const LUMA: &str = "void main() {
+    vec3 color = texture2D(tex, v_coords).rgb;
+    gl_FragColor = vec4(dot(color, vec3(0.2126, 0.7152, 0.0722)), 0.0, 0.0, 1.0);
+}";
+const COLOR: &str = "void main() {
+    vec3 color = texture2D(tex, v_coords).rgb;
+    float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    vec2 parts = vec2((color.b - luma) / 1.8556, (color.r - luma) / 1.5748);
+    gl_FragColor = vec4(parts + 128.0 / 255.0, 0.0, 1.0);
+}";
+const OPACITY: &str = "uniform vec2 whole;
+uniform vec2 used;
+void main() {
+    vec2 corner = floor(gl_FragCoord.xy) * float(TILE);
+    float lowest = 1.0;
+    for (int y = 0; y < TILE; y++) {
+        for (int x = 0; x < TILE; x++) {
+            vec2 at = corner + vec2(float(x), float(y)) + 0.5;
+            if (at.x < used.x && at.y < used.y) {
+                lowest = min(lowest, texture2D(tex, at / whole).a);
+            }
+        }
+    }
+    gl_FragColor = vec4(lowest);
+}";
+
+impl Gpu {
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        let file: File = OpenOptions::new().read(true).write(true).open(path)?;
+        let device = GbmDevice::new(file)?;
+        // SAFETY: the display owns the device, and nobody else uses this context.
+        #[expect(unsafe_code)]
+        let mut renderer = unsafe {
+            let display = EGLDisplay::new(device)?;
+            // What an app draws next must not delay the frame it has already drawn.
+            let context = EGLContext::new_with_priority(&display, ContextPriority::High)?;
+            GlesRenderer::new(context)?
+        };
+        // A color of a video covers four pixels, and this gives their average.
+        renderer.downscale_filter(TextureFilter::Linear)?;
+        renderer.upscale_filter(TextureFilter::Linear)?;
+        let mut compile = |main: &str, uniforms: &[UniformName<'_>]| {
+            renderer.compile_custom_texture_shader(format!("{SHADER}{main}"), uniforms)
+        };
+        let sizes = ["whole", "used"].map(|name| UniformName::new(name, UniformType::_2f));
+        let tile = lossy::TILE.to_string();
+        Ok(Self {
+            luma: compile(LUMA, &[])?,
+            color: compile(COLOR, &[])?,
+            opacity: compile(&OPACITY.replace("TILE", &tile), &sizes)?,
+            renderer,
+        })
+    }
+
+    /// The kinds of buffers that apps can use.
+    pub fn formats(&self) -> Vec<Format> {
+        self.renderer.dmabuf_formats().iter().copied().collect()
+    }
+
+    pub fn can_show(&mut self, buffer: &Dmabuf) -> bool {
+        self.renderer.import_dmabuf(buffer, None).is_ok()
+    }
+
+    pub fn canvas(&mut self, size: Size<i32, Logical>) -> anyhow::Result<Canvas> {
+        // Video needs even numbers.
+        let even = (size.w + size.w % 2, size.h + size.h % 2);
+        let mut make = |size: (i32, i32)| -> anyhow::Result<GlesTexture> {
+            let mut texture = self.renderer.create_buffer(Fourcc::Argb8888, size.into())?;
+            let mut target = self.renderer.bind(&mut texture)?;
+            let mut frame = self
+                .renderer
+                .render(&mut target, size.into(), Transform::Normal)?;
+            frame.clear(Color32F::TRANSPARENT, &[Rectangle::from_size(size.into())])?;
+            let _ = frame.finish()?;
+            drop(target);
+            Ok(texture)
+        };
+        Ok(Canvas {
+            texture: make(even)?,
+            opacity: make(lossy::grid(size))?,
+            size,
+        })
+    }
+
+    /// Draws the parts of the layers that lie in `damage`. The buffers of the
+    /// layers are in use until the GPU gets to the returned point.
+    pub fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        layers: &[Layer],
+        damage: &[Area],
+    ) -> anyhow::Result<SyncPoint> {
+        let mut pictures = Vec::with_capacity(layers.len());
+        for layer in layers {
+            if !damage.iter().any(|area| area.overlaps(layer.area)) {
+                continue;
+            }
+            match self.import(layer) {
+                Ok(texture) => pictures.push((layer, texture)),
+                Err(error) => warn!(%error, "could not show a part of a window"),
+            }
+        }
+        let size = physical(Rectangle::from_size(canvas.size)).size;
+        let mut target = self.renderer.bind(&mut canvas.texture)?;
+        let mut frame = self.renderer.render(&mut target, size, Transform::Normal)?;
+        let areas: Vec<_> = damage.iter().map(|area| physical(*area)).collect();
+        frame.clear(Color32F::TRANSPARENT, &areas)?;
+        for (layer, texture) in &pictures {
+            let place = physical(layer.area);
+            let areas: Vec<_> = areas
+                .iter()
+                .filter_map(|area| area.intersection(place))
+                .map(|area| Rectangle::new(area.loc - place.loc, area.size))
+                .collect();
+            let (at, size) = (layer.source.loc, layer.source.size);
+            let source = Rectangle::new((at.x, at.y).into(), (size.w, size.h).into());
+            frame.render_texture_from_to(
+                texture,
+                source,
+                place,
+                &areas,
+                &[],
+                Transform::Normal,
+                1.0,
+                None,
+                &[],
+            )?;
+        }
+        Ok(frame.finish()?)
+    }
+
+    fn import(&mut self, layer: &Layer) -> anyhow::Result<GlesTexture> {
+        let mut texture = Err(anyhow::anyhow!("an unknown kind of buffer"));
+        layer.with_source(|source| {
+            texture = match source {
+                Source::Gpu(buffer) => self
+                    .renderer
+                    .import_dmabuf(buffer, None)
+                    .map_err(anyhow::Error::from),
+                Source::Memory(view) => {
+                    let (bytes, size) = view.packed();
+                    // Without opacity it would be left to the app what is there.
+                    let format = if view.opaque {
+                        Fourcc::Xrgb8888
+                    } else {
+                        Fourcc::Argb8888
+                    };
+                    self.renderer
+                        .import_memory(&bytes, format, size.into(), false)
+                        .map_err(anyhow::Error::from)
+                }
+            };
+        });
+        texture
+    }
+
+    /// Writes the areas to where the encoder reads them.
+    pub fn convert(
+        &mut self,
+        canvas: &Canvas,
+        planes: &mut Planes,
+        damage: &[Area],
+    ) -> anyhow::Result<()> {
+        let mut done = SyncPoint::signaled();
+        for (plane, shader, scale) in [
+            (&mut planes.luma, &self.luma, 1),
+            (&mut planes.color, &self.color, 2),
+        ] {
+            let areas: Vec<_> = damage
+                .iter()
+                .map(|area| {
+                    let (start, end) = (area.loc, area.loc + area.size);
+                    let start = (start.x / scale, start.y / scale);
+                    let end = ((end.x + scale - 1) / scale, (end.y + scale - 1) / scale);
+                    Rectangle::from_extremities(start, end)
+                })
+                .collect();
+            let source = Rectangle::from_size(canvas.texture_size());
+            let place: Rectangle<i32, Physical> =
+                Rectangle::from_size((source.size.w / scale, source.size.h / scale).into());
+            let mut target = self.renderer.bind(plane)?;
+            let mut frame = self
+                .renderer
+                .render(&mut target, place.size, Transform::Normal)?;
+            frame.render_texture_from_to(
+                &canvas.texture,
+                source.to_f64(),
+                place,
+                &areas,
+                &[place],
+                Transform::Normal,
+                1.0,
+                Some(shader),
+                &[],
+            )?;
+            done = frame.finish()?;
+        }
+        done.wait().context("wait for the GPU")
+    }
+
+    /// Whether each tile of the canvas is opaque, row by row.
+    pub fn opaque_tiles(&mut self, canvas: &mut Canvas) -> anyhow::Result<Vec<bool>> {
+        let whole = canvas.texture_size();
+        let count = smithay::backend::renderer::Texture::size(&canvas.opacity);
+        let place = Rectangle::from_size((count.w, count.h).into());
+        let uniform = |name, w: i32, h: i32| {
+            #[expect(clippy::cast_precision_loss, reason = "windows are not that large")]
+            Uniform::new(name, (w as f32, h as f32))
+        };
+        let uniforms = [
+            uniform("whole", whole.w, whole.h),
+            uniform("used", canvas.size.w, canvas.size.h),
+        ];
+        let mut target = self.renderer.bind(&mut canvas.opacity)?;
+        let mut frame = self
+            .renderer
+            .render(&mut target, place.size, Transform::Normal)?;
+        frame.render_texture_from_to(
+            &canvas.texture,
+            Rectangle::from_size(whole).to_f64(),
+            place,
+            &[place],
+            &[place],
+            Transform::Normal,
+            1.0,
+            Some(&self.opacity),
+            &uniforms,
+        )?;
+        let _ = frame.finish()?;
+        let lowest = self.renderer.copy_framebuffer(
+            &target,
+            Rectangle::from_size(count),
+            Fourcc::Argb8888,
+        )?;
+        let lowest = self.renderer.map_texture(&lowest)?;
+        let pixels = lowest.as_chunks::<{ pixels::BYTES }>().0;
+        Ok(pixels.iter().map(|pixel| pixel[3] == u8::MAX).collect())
+    }
+
+    /// Copies the areas to the memory of the CPU.
+    pub fn read(
+        &mut self,
+        canvas: &mut Canvas,
+        areas: &[Area],
+        to: &mut pixels::Canvas,
+    ) -> anyhow::Result<()> {
+        let target = self.renderer.bind(&mut canvas.texture)?;
+        // All copies start before the first one is waited for.
+        let copies: Vec<_> = areas
+            .iter()
+            .map(|area| {
+                let region = Rectangle::new(
+                    (area.loc.x, area.loc.y).into(),
+                    (area.size.w, area.size.h).into(),
+                );
+                self.renderer
+                    .copy_framebuffer(&target, region, Fourcc::Argb8888)
+            })
+            .collect::<Result<_, _>>()?;
+        for (area, copy) in areas.iter().zip(&copies) {
+            to.write(*area, self.renderer.map_texture(copy)?);
+        }
+        Ok(())
+    }
+
+    /// Forgets the buffers that are gone.
+    pub fn tidy(&mut self) {
+        if let Err(error) = self.renderer.cleanup_texture_cache() {
+            warn!(%error, "could not free memory of the GPU");
+        }
+    }
+}
+
+impl Canvas {
+    fn texture_size(&self) -> Size<i32, smithay::utils::Buffer> {
+        smithay::backend::renderer::Texture::size(&self.texture)
+    }
+}
+
+/// A plane of a picture in the memory of the GPU.
+pub struct Plane<'a> {
+    pub memory: BorrowedFd<'a>,
+    pub modifier: u64,
+    pub offset: u32,
+    pub stride: u32,
+}
+
+impl Planes {
+    /// `size` is that of the picture and has even numbers.
+    pub fn new(
+        (width, height): (i32, i32),
+        luma: &Plane<'_>,
+        color: &Plane<'_>,
+    ) -> anyhow::Result<Self> {
+        let make = |plane: &Plane<'_>, size: (i32, i32), format| {
+            let modifier = Modifier::from(plane.modifier);
+            let mut buffer = Dmabuf::builder(size, format, modifier, DmabufFlags::empty());
+            let memory = plane.memory.try_clone_to_owned()?;
+            buffer.add_plane(memory, 0, plane.offset, plane.stride);
+            buffer.build().context("a picture without a plane")
+        };
+        Ok(Self {
+            luma: make(luma, (width, height), Fourcc::R8)?,
+            color: make(color, (width / 2, height / 2), Fourcc::Gr88)?,
+        })
+    }
+}
+
+fn physical(area: Area) -> Rectangle<i32, Physical> {
+    Rectangle::new(
+        (area.loc.x, area.loc.y).into(),
+        (area.size.w, area.size.h).into(),
+    )
+}

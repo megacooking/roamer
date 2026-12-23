@@ -21,16 +21,23 @@ use ironrdp_egfx::{
 use ironrdp_pdu::geometry::ExclusiveRectangle;
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 use smithay::{
+    backend::{
+        allocator::{Format, dmabuf::Dmabuf},
+        renderer::sync::SyncPoint,
+    },
     reexports::calloop::channel::Sender,
     utils::{Logical, Rectangle, Size},
+    wayland::dmabuf::ImportNotifier,
 };
 use tracing::{debug, warn};
 
 use crate::{
+    gpu::{self, Gpu},
     lossy::{self, Lossy},
     pixels::{Canvas, Image, Layer, Pixels},
     planar,
     rdp::Link,
+    state::State,
     title::{self, Painter, TitleBar},
     video::{self, Backend, Encoder},
 };
@@ -45,6 +52,8 @@ pub enum ToPresenter {
     Client(Option<Link>),
     Frame(Frame),
     Remove(u32),
+    /// An app wants to use this buffer.
+    Import(Dmabuf, ImportNotifier),
     /// The client has shown a frame, so there may be room for another one.
     Shown,
 }
@@ -64,11 +73,12 @@ pub struct Frame {
 /// The frame of this window is on its way and its buffers are free.
 pub struct Done(pub u32);
 
-/// `gpu` encodes video, if it can.
+/// `gpu` draws the windows of apps that use it too, and encodes video, if it can.
+/// The formats are those of the buffers that apps can share with it.
 pub fn start(
     to_main: Sender<Done>,
     gpu: Option<PathBuf>,
-) -> anyhow::Result<mpsc::Sender<ToPresenter>> {
+) -> anyhow::Result<(mpsc::Sender<ToPresenter>, Vec<Format>)> {
     // More of them wait for memory rather than do more, and the apps need cores too.
     let cores = thread::available_parallelism()?.get();
     rayon::ThreadPoolBuilder::new()
@@ -76,13 +86,29 @@ pub fn start(
         .thread_name(|number| format!("pixels-{number}"))
         .build_global()?;
     let (sender, receiver) = mpsc::channel();
+    let (found, formats) = mpsc::channel();
     thread::Builder::new()
         .name("present".to_owned())
         .spawn(move || {
             let backend = Backend::find(gpu.as_deref());
-            Presenter::new(to_main, backend).run(&receiver);
+            // Its context belongs to this thread.
+            let gpu = gpu.and_then(|path| {
+                let gpu = Gpu::open(&path);
+                gpu.inspect_err(|error| warn!(%error, "apps cannot use the GPU"))
+                    .ok()
+            });
+            let _ = found.send(gpu.as_ref().map(Gpu::formats).unwrap_or_default());
+            Presenter::new(to_main, backend, gpu).run(&receiver);
         })?;
-    Ok(sender)
+    Ok((sender, formats.recv()?))
+}
+
+/// The new part of a window as video.
+struct Video {
+    encoded: Vec<u8>,
+    areas: Areas,
+    /// What video cannot show.
+    rest: Areas,
 }
 
 type Areas = Vec<Rectangle<i32, Logical>>;
@@ -94,12 +120,15 @@ struct Presenter {
     painter: Painter,
     /// Nothing if this machine cannot encode video.
     backend: Option<Backend>,
+    gpu: Option<Gpu>,
     started: Instant,
 }
 
 #[derive(Default)]
 struct Window {
+    /// If the contents are on the GPU, only some of them are here.
     canvas: Canvas,
+    on_gpu: Option<gpu::Canvas>,
     /// The client's surface, which has the size of the canvas.
     surface: Option<u16>,
     title_bar: Option<(TitleBar, Arc<Image>)>,
@@ -110,13 +139,14 @@ struct Window {
 }
 
 impl Presenter {
-    fn new(to_main: Sender<Done>, backend: Option<Backend>) -> Self {
+    fn new(to_main: Sender<Done>, backend: Option<Backend>, gpu: Option<Gpu>) -> Self {
         Self {
             to_main,
             link: None,
             windows: HashMap::new(),
             painter: Painter::default(),
             backend,
+            gpu,
             started: Instant::now(),
         }
     }
@@ -146,6 +176,15 @@ impl Presenter {
                     let id = frame.window;
                     self.windows.entry(id).or_default().waiting = Some(frame);
                     self.present(id);
+                }
+                ToPresenter::Import(buffer, notifier) => {
+                    let gpu = self.gpu.as_mut();
+                    if gpu.is_some_and(|gpu| gpu.can_show(&buffer)) {
+                        // It fails if the app is gone.
+                        let _ = notifier.successful::<State>();
+                    } else {
+                        notifier.failed();
+                    }
                 }
                 ToPresenter::Remove(id) => {
                     let surface = self.windows.remove(&id).and_then(|window| window.surface);
@@ -189,7 +228,7 @@ impl Presenter {
             };
             let calm = window.lossy.take_calm(now, EXACT_TILES);
             if !calm.is_empty() {
-                window.send_exactly(link, surface, &calm, time);
+                window.send_exactly(link, self.gpu.as_mut(), surface, &calm, time);
                 break;
             }
         }
@@ -235,13 +274,14 @@ impl Presenter {
             window.canvas.resize(frame.size);
             window.lossy.resize(frame.size);
             window.encoder = None;
+            window.on_gpu = None;
             frame.damage = vec![whole];
         }
         let Some(surface) = window.surface else {
             debug!(id, "the client takes no graphics now");
             return self.done(id);
         };
-        let damage: Vec<_> = frame
+        let mut damage: Vec<_> = frame
             .damage
             .iter()
             .filter_map(|area| area.intersection(whole))
@@ -250,32 +290,47 @@ impl Presenter {
             let layer = window.title_layer(title_bar, &mut self.painter);
             frame.layers.push(layer);
         }
-        for area in &damage {
-            window.canvas.draw(&frame.layers, *area);
+        let mut in_use = None;
+        if frame.layers.iter().any(Layer::is_on_gpu)
+            && let Some(gpu) = &mut self.gpu
+        {
+            match window.draw_on_gpu(gpu, &frame.layers, &mut damage) {
+                Ok(done) => in_use = Some((done, frame.layers)),
+                Err(error) => {
+                    warn!(%error, "could not show a window");
+                    return self.done(id);
+                }
+            }
+        } else {
+            if window.on_gpu.take().is_some() {
+                damage = vec![whole];
+            }
+            for area in &damage {
+                window.canvas.draw(&frame.layers, *area);
+            }
+            // The app gets its buffers back before the rest is done.
+            drop(frame.layers);
         }
-        let frame_size = frame.size;
-        drop(frame);
         let time = timestamp(self.started);
         let now = Instant::now();
         let mut exact = damage;
         if let Some(backend) = &self.backend
             && window.lossy.is_video(&exact, now)
-            && video::fits(frame_size)
+            && video::fits(frame.size)
             && link.graphics(|server| server.supports_avc420())
         {
-            let (video, rest) = window.split(&exact);
-            match window.encode(backend, &video) {
-                Ok(encoded) => {
-                    let regions: Vec<_> = video.iter().map(|area| region(*area)).collect();
+            match window.encode(backend, self.gpu.as_mut(), &exact) {
+                Ok(video) => {
+                    let regions: Vec<_> = video.areas.iter().map(|area| region(*area)).collect();
                     let sent = link.graphics(|server| {
-                        server.try_send_avc420_frame(surface, &encoded, &regions, time)
+                        server.try_send_avc420_frame(surface, &video.encoded, &regions, time)
                     });
                     match sent {
                         Ok(_) => {
-                            for area in video {
+                            for area in video.areas {
                                 window.lossy.sent_roughly(area, now);
                             }
-                            exact = rest;
+                            exact = video.rest;
                         }
                         Err(error) => {
                             warn!(?error, "could not send video");
@@ -291,49 +346,116 @@ impl Presenter {
                 }
             }
         }
-        window.send_exactly(link, surface, &exact, time);
+        window.send_exactly(link, self.gpu.as_mut(), surface, &exact, time);
+        if let Some((done, layers)) = in_use {
+            // It has only read them for a moment, most likely long ago.
+            let _ = done.wait();
+            drop(layers);
+            if let Some(gpu) = &mut self.gpu {
+                gpu.tidy();
+            }
+        }
         self.done(id);
     }
 }
 
 impl Window {
-    /// Video has no opacity. The second areas are those that need it.
-    fn split(&self, damage: &[Rectangle<i32, Logical>]) -> (Areas, Areas) {
+    /// The damage grows if there is nothing on the GPU yet.
+    fn draw_on_gpu(
+        &mut self,
+        gpu: &mut Gpu,
+        layers: &[Layer],
+        damage: &mut Areas,
+    ) -> anyhow::Result<SyncPoint> {
+        let size = self.canvas.size();
+        let canvas = match &mut self.on_gpu {
+            Some(canvas) => canvas,
+            None => {
+                *damage = vec![Rectangle::from_size(size)];
+                self.on_gpu.insert(gpu.canvas(size)?)
+            }
+        };
+        gpu.draw(canvas, layers, damage)
+    }
+
+    /// Makes video of the damage, but not where a window is translucent.
+    fn encode(
+        &mut self,
+        backend: &Backend,
+        gpu: Option<&mut Gpu>,
+        damage: &Areas,
+    ) -> anyhow::Result<Video> {
+        let size = self.canvas.size();
         let tiles: Vec<_> = damage.iter().flat_map(|area| lossy::tiles(*area)).collect();
-        let canvas = &self.canvas;
-        let opaque: Vec<_> = tiles
-            .par_iter()
-            .map(|area| canvas.is_opaque(*area))
-            .collect();
+        let mut on_gpu = gpu.zip(self.on_gpu.as_mut());
+        let opaque: Vec<_> = if let Some((gpu, contents)) = &mut on_gpu {
+            let opaque = gpu.opaque_tiles(contents)?;
+            let columns = lossy::grid(size).0;
+            let is_opaque = |area: &Rectangle<i32, Logical>| {
+                let tile = area.loc.y / lossy::TILE * columns + area.loc.x / lossy::TILE;
+                usize::try_from(tile).is_ok_and(|tile| opaque.get(tile) == Some(&true))
+            };
+            tiles.iter().map(is_opaque).collect()
+        } else {
+            let canvas = &self.canvas;
+            let is_opaque = |area: &Rectangle<i32, Logical>| canvas.is_opaque(*area);
+            tiles.par_iter().map(is_opaque).collect()
+        };
         let pick = |wanted| {
             let tiles = tiles.iter().zip(&opaque);
             let tiles = tiles.filter(|(_, opaque)| **opaque == wanted);
             lossy::join(tiles.map(|(area, _)| *area))
         };
-        (pick(true), pick(false))
-    }
+        let (areas, rest) = (pick(true), pick(false));
 
-    fn encode(&mut self, backend: &Backend, damage: &Areas) -> anyhow::Result<Vec<u8>> {
-        if let Some(encoder) = &mut self.encoder {
-            return encoder.encode(&self.canvas, damage);
-        }
-        let size = self.canvas.size();
-        let encoder = self.encoder.insert(Encoder::new(backend, size)?);
-        encoder.encode(&self.canvas, &[Rectangle::from_size(size)])
+        let whole = vec![Rectangle::from_size(size)];
+        let (encoder, new) = match &mut self.encoder {
+            Some(encoder) => (encoder, &areas),
+            None => (self.encoder.insert(Encoder::new(backend, size)?), &whole),
+        };
+        let encoded = if let Some((gpu, contents)) = &mut on_gpu {
+            if let Ok(planes) = encoder.shared() {
+                gpu.convert(contents, planes, new)?;
+                encoder.encode_shared()?
+            } else {
+                gpu.read(contents, new, &mut self.canvas)?;
+                encoder.encode(&self.canvas, new)?
+            }
+        } else {
+            encoder.encode(&self.canvas, new)?
+        };
+        Ok(Video {
+            encoded,
+            areas,
+            rest,
+        })
     }
 
     /// Without any loss.
-    fn send_exactly(&self, link: &Link, surface: u16, areas: &Areas, time: u32) {
-        let canvas = &self.canvas;
-        let whole = Rectangle::from_size(canvas.size());
-        let tiles: Vec<_> = areas
+    fn send_exactly(
+        &mut self,
+        link: &Link,
+        gpu: Option<&mut Gpu>,
+        surface: u16,
+        areas: &Areas,
+        time: u32,
+    ) {
+        let whole = Rectangle::from_size(self.canvas.size());
+        let areas: Vec<_> = areas
             .iter()
             .filter_map(|area| area.intersection(whole))
-            .flat_map(planar::tiles)
             .collect();
-        if tiles.is_empty() {
+        if areas.is_empty() {
             return;
         }
+        if let Some((gpu, contents)) = gpu.zip(self.on_gpu.as_mut())
+            && let Err(error) = gpu.read(contents, &areas, &mut self.canvas)
+        {
+            warn!(%error, "could not read a window from the GPU");
+            return;
+        }
+        let canvas = &self.canvas;
+        let tiles: Vec<_> = areas.into_iter().flat_map(planar::tiles).collect();
         let regions: Vec<_> = tiles
             .into_par_iter()
             .map(|area| PlanarRegion {

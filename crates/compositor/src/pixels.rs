@@ -3,13 +3,15 @@
 //! All pixels are four bytes, blue first, with the colors already multiplied
 //! by the alpha, as Wayland's `argb8888` has them.
 
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use smithay::{
-    backend::renderer::utils::Buffer,
+    backend::{allocator::dmabuf::Dmabuf, renderer::utils::Buffer},
     reexports::wayland_server::protocol::wl_shm::Format,
     utils::{Logical, Rectangle, Size},
-    wayland::{shm::with_buffer_contents, single_pixel_buffer::get_single_pixel_buffer},
+    wayland::{
+        dmabuf::get_dmabuf, shm::with_buffer_contents, single_pixel_buffer::get_single_pixel_buffer,
+    },
 };
 use tracing::debug;
 
@@ -48,17 +50,41 @@ pub struct Canvas {
     bytes: Vec<u8>,
 }
 
+/// Where the pixels of a layer are.
+pub enum Source<'a> {
+    Memory(View<'a>),
+    Gpu(&'a Dmabuf),
+}
+
 /// Rows of pixels in someone else's memory.
 #[derive(Clone, Copy)]
-struct View<'a> {
+pub struct View<'a> {
     bytes: &'a [u8],
     width: usize,
     height: usize,
     stride: usize,
-    opaque: bool,
+    pub opaque: bool,
 }
 
 impl View<'_> {
+    /// Without gaps between the rows, and the size in pixels.
+    pub fn packed(&self) -> (Cow<'_, [u8]>, (i32, i32)) {
+        let length = |value| i32::try_from(value).unwrap_or(0);
+        let size = (length(self.width), length(self.height));
+        let all = self.width * self.height * BYTES;
+        if self.stride == self.width * BYTES
+            && let Some(bytes) = self.bytes.get(..all)
+        {
+            return (bytes.into(), size);
+        }
+        let mut bytes: Vec<u8> = (0..self.height)
+            .flat_map(|y| self.row(y))
+            .copied()
+            .collect();
+        bytes.resize(all, 0);
+        (bytes.into(), size)
+    }
+
     /// Part of a row. Pixels outside are missing.
     fn row(&self, y: usize) -> &[u8] {
         let start = y * self.stride;
@@ -97,6 +123,15 @@ impl Canvas {
     /// Everything after a position, and the length of a row in pixels.
     pub fn from(&self, x: usize, y: usize) -> (&[u8], usize) {
         (&self.bytes[(y * self.stride + x) * BYTES..], self.stride)
+    }
+
+    /// Puts packed pixels into an area.
+    pub fn write(&mut self, area: Rectangle<i32, Logical>, bytes: &[u8]) {
+        let columns = span(area.loc.x, area.size.w);
+        let rows = bytes.chunks_exact(columns.len().max(1) * BYTES);
+        for (y, row) in span(area.loc.y, area.size.h).zip(rows) {
+            self.row_mut(y, columns.clone()).copy_from_slice(row);
+        }
     }
 
     pub fn is_opaque(&self, area: Rectangle<i32, Logical>) -> bool {
@@ -180,28 +215,42 @@ impl Layer {
         opaque
     }
 
+    pub fn is_on_gpu(&self) -> bool {
+        matches!(&self.pixels, Pixels::Buffer(buffer) if get_dmabuf(buffer).is_ok())
+    }
+
     fn with_view(&self, look: impl FnOnce(View<'_>)) {
+        self.with_source(|source| match source {
+            Source::Memory(view) => look(view),
+            Source::Gpu(_) => debug!("this has to be drawn by the GPU"),
+        });
+    }
+
+    pub fn with_source(&self, look: impl FnOnce(Source<'_>)) {
         let buffer = match &self.pixels {
             Pixels::Buffer(buffer) => buffer,
             Pixels::Image(image) => {
-                return look(View {
+                return look(Source::Memory(View {
                     bytes: &image.bytes,
                     width: image.width,
                     height: image.height,
                     stride: image.width * BYTES,
                     opaque: false,
-                });
+                }));
             }
         };
+        if let Ok(buffer) = get_dmabuf(buffer) {
+            return look(Source::Gpu(buffer));
+        }
         if let Ok(color) = get_single_pixel_buffer(buffer) {
             let [r, g, b, a] = color.rgba8888();
-            return look(View {
+            return look(Source::Memory(View {
                 bytes: &[b, g, r, a],
                 width: 1,
                 height: 1,
                 stride: BYTES,
                 opaque: a == u8::MAX,
-            });
+            }));
         }
         let result = with_buffer_contents(buffer, |start, length, data| {
             let positive = |value| usize::try_from(value).unwrap_or(0);
@@ -210,13 +259,13 @@ impl Layer {
             // closure runs, and turns a file that the app cuts short into zeros.
             #[expect(unsafe_code)]
             let bytes = unsafe { std::slice::from_raw_parts(start.add(offset), length - offset) };
-            look(View {
+            look(Source::Memory(View {
                 bytes,
                 width: positive(data.width),
                 height: positive(data.height),
                 stride: positive(data.stride),
                 opaque: data.format == Format::Xrgb8888,
-            });
+            }));
         });
         if let Err(error) = result {
             debug!(%error, "could not read a buffer");
