@@ -4,13 +4,17 @@ use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
 use gpui_kit::{
     component::{
-        ActiveTheme, Sizable, WindowExt, h_flex, input::InputState, notification::Notification,
-        switch::Switch, v_flex,
+        ActiveTheme, Sizable, WindowExt, h_flex,
+        input::InputState,
+        menu::{DropdownMenu, PopupMenuItem},
+        notification::Notification,
+        switch::Switch,
+        v_flex,
     },
     prelude::*,
     *,
 };
-use roamer_agent::store::Client;
+use roamer_agent::{backend::Encoder, store::Client};
 use roamer_protocol::{computer_name, message::AppId};
 
 use crate::{
@@ -24,12 +28,17 @@ use crate::{
 };
 
 const LOOK_AGAIN: Duration = Duration::from_secs(3);
+const ENCODER: &str = "Video encoder";
 
 pub struct ThisComputer {
     state: Option<PathBuf>,
     agent: Option<Agent>,
     /// The last look at the agent. `None` before the first one is done.
     overview: Option<Result<Overview, SharedString>>,
+    /// What can encode video here. `None` before all of them have been tried.
+    encoders: Option<Result<Vec<Encoder>, SharedString>>,
+    /// Tries the encoders. Done once each time the page is opened.
+    trying: Option<Task<()>>,
     /// The switches that have been flipped, until the next look.
     changing: BTreeSet<AppId>,
     /// How many changes are on their way. Nobody looks until they are stored.
@@ -49,6 +58,8 @@ impl ThisComputer {
             state,
             agent: None,
             overview: None,
+            encoders: None,
+            trying: None,
             changing: BTreeSet::new(),
             unfinished: 0,
             switching: false,
@@ -84,11 +95,15 @@ impl ThisComputer {
 
     pub fn rest(&mut self) {
         self.watching = None;
+        self.trying = None;
     }
 
     fn keep(&mut self, looked: anyhow::Result<(Agent, Overview)>, cx: &mut Context<Self>) {
         let overview = match looked {
             Ok((agent, overview)) => {
+                if self.trying.is_none() {
+                    self.try_encoders(agent.clone(), cx);
+                }
                 self.agent = Some(agent);
                 Ok(overview)
             }
@@ -104,6 +119,16 @@ impl ThisComputer {
             self.overview = Some(overview);
             cx.notify();
         }
+    }
+
+    fn try_encoders(&mut self, agent: Agent, cx: &mut Context<Self>) {
+        self.trying = Some(cx.spawn(async move |this, cx| {
+            let tried = work::run(async move { agent.encoders().await }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.encoders = Some(tried.map_err(|error| format!("{error:#}").into()));
+                cx.notify();
+            });
+        }));
     }
 
     /// Does something with the agent, and looks again.
@@ -149,6 +174,17 @@ impl ThisComputer {
         self.changing.insert(app.clone());
         let change = async move { agent.set_published(app, published).await };
         self.change(change, window, cx);
+    }
+
+    fn set_encoder(
+        &mut self,
+        encoder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(agent) = self.agent.clone() {
+            self.change(async move { agent.set_encoder(encoder) }, window, cx);
+        }
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -271,6 +307,66 @@ impl ThisComputer {
         row(installed.app.name.clone(), detail, switch, cx)
     }
 
+    /// Nothing on Windows, where Remote Desktop chooses by itself.
+    fn render_encoder(&self, chosen: Option<&str>, cx: &mut Context<Self>) -> Option<Div> {
+        let encoders = match &self.encoders {
+            None if cfg!(windows) => return None,
+            Some(Ok(encoders)) if encoders.is_empty() => return None,
+            None => {
+                return Some(section(
+                    ENCODER,
+                    "",
+                    waiting("Trying the encoders…", cx),
+                    cx,
+                ));
+            }
+            Some(Err(error)) => return Some(section(ENCODER, "", note(error.clone(), cx), cx)),
+            Some(Ok(encoders)) => encoders.clone(),
+        };
+        let first = encoders.iter().find(|encoder| encoder.problem.is_none());
+        let first = first.map_or("none".to_owned(), |encoder| shown_name(&encoder.name));
+        let problem = encoders.iter().find_map(|encoder| {
+            let problem = encoder
+                .problem
+                .as_ref()
+                .filter(|_| chosen == Some(&encoder.name))?;
+            let name = shown_name(&encoder.name);
+            Some(format!(
+                "{name} does not work here, so {first} is used: {problem}"
+            ))
+        });
+        let about = problem.unwrap_or_else(|| {
+            "For videos and games. It counts for apps that start from now on.".to_owned()
+        });
+        let automatic = format!("Automatic ({first})");
+        let label = chosen.map_or_else(|| automatic.clone(), shown_name);
+        let chosen = chosen.map(str::to_owned);
+        let this = cx.entity();
+        let picker = button("encoder", label)
+            .small()
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let item = |label: String, name: Option<String>| {
+                    let this = this.clone();
+                    PopupMenuItem::new(label).checked(chosen == name).on_click(
+                        move |_, window, cx| {
+                            let name = name.clone();
+                            this.update(cx, |this, cx| this.set_encoder(name, window, cx));
+                        },
+                    )
+                };
+                let menu = menu.item(item(automatic.clone(), None));
+                encoders.iter().fold(menu, |menu, encoder| {
+                    let name = shown_name(&encoder.name);
+                    let missing = encoder.problem.is_some();
+                    let ending = if missing { ", not available here" } else { "" };
+                    let label = format!("{name}: {}{ending}", encoder.hardware);
+                    menu.item(item(label, Some(encoder.name.clone())).disabled(missing))
+                })
+            });
+        Some(section(ENCODER, picker, note(about, cx), cx))
+    }
+
     fn render_overview(&self, overview: &Overview, cx: &mut Context<Self>) -> Div {
         let hint = match &overview.service {
             Service::NotInstalled => Some(SharedString::from(
@@ -330,6 +426,7 @@ impl ThisComputer {
                     .children(clients),
                 cx,
             ))
+            .children(self.render_encoder(overview.encoder.as_deref(), cx))
             .child(section(
                 "Apps they may start",
                 h_flex()
@@ -346,6 +443,14 @@ impl ThisComputer {
                     .children(apps),
                 cx,
             ))
+    }
+}
+
+/// Most encoders are called by an abbreviation.
+fn shown_name(encoder: &str) -> String {
+    match encoder {
+        "x264" => encoder.to_owned(),
+        other => other.to_uppercase(),
     }
 }
 

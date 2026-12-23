@@ -103,7 +103,8 @@ session, so `roamer close` ends all of them.
 - **Other computers**, at the left: pair with one, launch its apps, show them
   again, disconnect and end them.
 - **This computer** manages the agent here: start and stop it, choose the apps
-  that others may start, get a pairing code, and remove paired computers. First
+  that others may start and the video encoder, get a pairing code, and remove
+  paired computers. First
   set the agent up as [the guide](docs/linux-host.md) says. The window does not
   install it.
 

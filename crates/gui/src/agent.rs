@@ -4,7 +4,7 @@ use std::{net::UdpSocket, path::PathBuf, sync::Arc, time::SystemTime};
 
 use anyhow::{Context, Result};
 use roamer_agent::{
-    backend::Backend,
+    backend::{Backend, Encoder},
     directory,
     store::{Client, Store},
 };
@@ -46,6 +46,8 @@ pub struct Overview {
     pub service: Service,
     pub apps: Vec<Installed>,
     pub clients: Vec<Client>,
+    /// The chosen encoder for video. Without one, the first that works is used.
+    pub encoder: Option<String>,
     /// Who runs the apps on Windows.
     pub account: Option<String>,
 }
@@ -110,6 +112,7 @@ impl Agent {
             service: system::service().await,
             apps,
             clients: self.store.clients()?,
+            encoder: self.store.encoder()?,
             account: system::account(&self.store)?,
         })
     }
@@ -123,6 +126,15 @@ impl Agent {
             self.backend.unpublish(&app).await?;
         }
         Ok(())
+    }
+
+    /// Tries all of them, which takes a moment.
+    pub async fn encoders(&self) -> Result<Vec<Encoder>> {
+        Ok(self.backend.encoders().await?)
+    }
+
+    pub fn set_encoder(&self, encoder: Option<String>) -> Result<()> {
+        Ok(self.store.set_encoder(encoder)?)
     }
 
     pub fn unpair(&self, client: &Client) -> Result<()> {

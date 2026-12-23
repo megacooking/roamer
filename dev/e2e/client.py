@@ -3,7 +3,7 @@
 Everything goes through `roamer`, as it would for a user. With WINDOWS set, that
 is roamer.exe in Wine.
 """
-import faulthandler, fcntl, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time
+import faulthandler, fcntl, json, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 
 os.environ["DISPLAY"] = ":0"
 # Says where it hangs before run.sh ends it.
@@ -519,7 +519,11 @@ def owner():
     os.makedirs("/tmp/bin")
     with open("/tmp/bin/systemctl", "w") as file:
         file.write(SYSTEMCTL)
-    os.chmod("/tmp/bin/systemctl", 0o755)
+    # The real one needs the libraries of the host.
+    with open("/tmp/bin/roamer-compositor", "w") as file:
+        file.write("#!/bin/sh\nprintf 'vaapi\\tIntel and AMD GPUs\\t\\nnvenc\\tNVIDIA GPUs\\tno driver\\nx264\\tThe CPU\\t\\n'\n")
+    for name in ("systemctl", "roamer-compositor"):
+        os.chmod(f"/tmp/bin/{name}", 0o755)
     apps = os.path.expanduser("~/.local/share/applications")
     os.makedirs(apps, exist_ok=True)
     for number in range(80):
@@ -544,6 +548,29 @@ def owner():
         time.sleep(0.1)
     gui.shot("8-published")
     passed("the agent starts, and an app is published")
+
+    def encoder():
+        return json.load(open("/tmp/own/encoder.json"))
+
+    gui.wait('id:encoder label:"Automatic (VAAPI)"')
+    gui.click("id:encoder")
+    gui.shot("8-encoders")
+    gui.click('label:"x264: The CPU"')
+    gui.wait("id:encoder label:x264")
+    assert encoder() == "x264"
+    gui.click("id:encoder")
+    gui.click('label:"Automatic (VAAPI)" role:menuitem')
+    gui.wait('id:encoder label:"Automatic (VAAPI)"')
+    assert encoder() is None
+    # As after a GPU was taken out.
+    with open("/tmp/own/encoder.json", "w") as file:
+        file.write('"nvenc"')
+    gui.wait("id:encoder label:NVENC")
+    gui.shot("8-encoder-missing")
+    gui.click("id:encoder")
+    gui.click('label:"VAAPI: Intel and AMD GPUs"')
+    gui.wait("id:encoder label:VAAPI")
+    passed("another encoder is chosen, and one that does not work is reported")
     gui.click('label:"Get a pairing code"')
     shown = gui.wait("id:pairing-code")[0]["label"]
     gui.shot("8-code")
