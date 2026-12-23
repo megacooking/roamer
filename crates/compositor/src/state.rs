@@ -1,0 +1,1243 @@
+//! The session: its windows, its apps and the client that looks at it.
+
+use std::{
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+
+use ironrdp_pdu::window::{DesktopOrder, MonitoredDesktop, WindowingOrder};
+use ironrdp_rail::{
+    LocalMoveSizePdu, MoveSizeType, RailPdu, ServerSystemParameter, ServerSystemParametersPdu,
+    SystemCommand, ZOrderSyncPdu,
+};
+use smithay::{
+    backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
+    input::{
+        Seat, SeatHandler, SeatState,
+        keyboard::{KeyboardHandle, XkbConfig},
+        pointer::{CursorImageStatus, PointerHandle},
+    },
+    output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel},
+    reexports::{
+        calloop::{
+            LoopHandle, RegistrationToken,
+            timer::{TimeoutAction, Timer},
+        },
+        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_server::{
+            Client, DisplayHandle, Resource,
+            backend::{ClientData, ClientId, DisconnectReason},
+            protocol::{
+                wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
+            },
+        },
+    },
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform},
+    wayland::{
+        buffer::BufferHandler,
+        compositor::{
+            CompositorClientState, CompositorHandler, CompositorState, get_parent,
+            is_sync_subsurface, with_states,
+        },
+        cursor_shape::CursorShapeManagerState,
+        output::{OutputHandler, OutputManagerState},
+        selection::{
+            SelectionHandler,
+            data_device::{
+                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+                set_data_device_focus,
+            },
+        },
+        shell::xdg::{
+            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            XdgToplevelSurfaceData,
+        },
+        shm::{ShmHandler, ShmState},
+        single_pixel_buffer::SinglePixelBufferState,
+        tablet_manager::TabletSeatHandler,
+        viewporter::ViewporterState,
+    },
+};
+use tracing::{debug, info, warn};
+
+use crate::{
+    cursor::Cursor,
+    focus::Focus,
+    keys,
+    present::ToPresenter,
+    rdp::{self, FromClient, Link},
+    shown::{self, Mode},
+    window::{Kind, Window},
+};
+
+/// Stands for the desktop in the order of windows. It is never shown.
+const MARKER_WINDOW: u32 = u32::MAX - 1;
+/// How often apps draw while nobody looks.
+const UNSEEN_INTERVAL: Duration = Duration::from_millis(200);
+/// How far a new window is from the one before.
+const CASCADE: i32 = 32;
+/// How far the pointer goes before a maximized window comes off.
+const DRAG_START: i32 = 8;
+/// How long an app may take to draw itself in a new size.
+const RESIZE_TIME: Duration = Duration::from_millis(500);
+
+pub struct State {
+    pub handle: LoopHandle<'static, Self>,
+    pub display: DisplayHandle,
+    started: Instant,
+    /// The shortest time between two frames of a window.
+    interval: Duration,
+
+    compositor: CompositorState,
+    xdg_shell: XdgShellState,
+    shm: ShmState,
+    seats: SeatState<Self>,
+    data_device: DataDeviceState,
+    _globals: (
+        OutputManagerState,
+        ViewporterState,
+        SinglePixelBufferState,
+        CursorShapeManagerState,
+    ),
+    pub keyboard: KeyboardHandle<Self>,
+    pub pointer: PointerHandle<Self>,
+    /// The mouse buttons that are held.
+    pub buttons: Vec<u32>,
+    output: Output,
+
+    /// The part of the desktop that panels leave free.
+    work_area: Rectangle<i32, Logical>,
+    /// From the bottom to the top.
+    pub windows: Vec<Window>,
+    next_id: u32,
+    placed: i32,
+    /// Popups that close when the user clicks elsewhere, the newest last.
+    grabs: Vec<PopupSurface>,
+    moving: Option<Move>,
+    resizing: Option<Resize>,
+
+    cursor: Cursor,
+    pub link: Option<Link>,
+    presenter: mpsc::Sender<ToPresenter>,
+    wake: Option<(Instant, RegistrationToken)>,
+}
+
+/// The user drags a window. We move it, because the client would not say exactly
+/// where it ends up.
+struct Move {
+    window: u32,
+    /// Where the pointer is in the window.
+    inside: Point<i32, Logical>,
+}
+
+/// The client resizes this window by itself, because it takes only one size a
+/// second from us.
+struct Resize {
+    window: u32,
+    edge: MoveSizeType,
+    /// Where the pointer and the window were at the start.
+    pointer: Point<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+}
+
+impl Resize {
+    /// Where the window is after the pointer went to `pointer`.
+    fn result(
+        &self,
+        pointer: Point<i32, Logical>,
+        min_size: Size<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        let start = self.area;
+        let way = pointer - self.pointer;
+        let (left, right) = match self.edge {
+            MoveSizeType::Left | MoveSizeType::TopLeft | MoveSizeType::BottomLeft => (way.x, 0),
+            MoveSizeType::Right | MoveSizeType::TopRight | MoveSizeType::BottomRight => (0, way.x),
+            _ => (0, 0),
+        };
+        let (top, bottom) = match self.edge {
+            MoveSizeType::Top | MoveSizeType::TopLeft | MoveSizeType::TopRight => (way.y, 0),
+            MoveSizeType::Bottom | MoveSizeType::BottomLeft | MoveSizeType::BottomRight => {
+                (0, way.y)
+            }
+            _ => (0, 0),
+        };
+        // The edge that does not move stays where it is.
+        let left = left.min(start.size.w - min_size.w.max(1));
+        let top = top.min(start.size.h - min_size.h.max(1));
+        let width = (start.size.w - left + right).max(min_size.w).max(1);
+        let height = (start.size.h - top + bottom).max(min_size.h).max(1);
+        Rectangle::new(start.loc + Point::from((left, top)), (width, height).into())
+    }
+}
+
+#[derive(Default)]
+pub struct ClientState {
+    compositor: CompositorClientState,
+}
+
+impl ClientData for ClientState {
+    fn initialized(&self, _: ClientId) {}
+    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+}
+
+impl State {
+    pub fn new(
+        handle: LoopHandle<'static, Self>,
+        display: DisplayHandle,
+        presenter: mpsc::Sender<ToPresenter>,
+        max_fps: u32,
+    ) -> anyhow::Result<Self> {
+        let mut seats = SeatState::new();
+        let mut seat = seats.new_wl_seat(&display, "seat0");
+        // An app can start before any client is there, and some toolkits only
+        // look for a keyboard at the start.
+        let keyboard = seat.add_keyboard(XkbConfig::default(), 400, 30)?;
+        let pointer = seat.add_pointer();
+        let output = Output::new(
+            "RDP-1".to_owned(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Roamer".to_owned(),
+                model: "RDP".to_owned(),
+            },
+        );
+        output.create_global::<Self>(&display);
+        let mut state = Self {
+            handle,
+            started: Instant::now(),
+            interval: Duration::from_secs(1) / max_fps,
+            compositor: CompositorState::new_v6::<Self>(&display),
+            xdg_shell: XdgShellState::new::<Self>(&display),
+            shm: ShmState::new::<Self>(&display, []),
+            seats,
+            data_device: DataDeviceState::new::<Self>(&display),
+            _globals: (
+                OutputManagerState::new_with_xdg_output::<Self>(&display),
+                ViewporterState::new::<Self>(&display),
+                SinglePixelBufferState::new::<Self>(&display),
+                CursorShapeManagerState::new::<Self>(&display),
+            ),
+            display,
+            keyboard,
+            pointer,
+            buttons: Vec::new(),
+            output,
+            work_area: Rectangle::default(),
+            windows: Vec::new(),
+            next_id: 1,
+            placed: 0,
+            grabs: Vec::new(),
+            moving: None,
+            resizing: None,
+            cursor: Cursor::new(),
+            link: None,
+            presenter,
+            wake: None,
+        };
+        let first = rdp::FIRST_DESKTOP;
+        state.set_desktop((first.width.into(), first.height.into()).into());
+        Ok(state)
+    }
+
+    pub fn time(&self) -> u32 {
+        // Wraps after 49 days, as the protocol expects.
+        self.started.elapsed().as_millis() as u32
+    }
+
+    fn set_desktop(&mut self, size: Size<i32, Logical>) {
+        let refresh = 1_000_000_000 / i32::try_from(self.interval.as_micros()).unwrap_or(i32::MAX);
+        let mode = OutputMode {
+            size: size.to_physical(1),
+            refresh,
+        };
+        for old in self.output.modes() {
+            self.output.delete_mode(old);
+        }
+        let origin = Some((0, 0).into());
+        let (transform, scale) = (Some(Transform::Normal), Some(Scale::Integer(1)));
+        self.output
+            .change_current_state(Some(mode), transform, scale, origin);
+        self.output.set_preferred(mode);
+        self.work_area = Rectangle::from_size(size);
+    }
+
+    pub fn desktop(&self) -> Rectangle<i32, Logical> {
+        let size = self
+            .output
+            .current_mode()
+            .map(|mode| mode.size.to_logical(1));
+        Rectangle::from_size(size.unwrap_or_default())
+    }
+
+    // ---- Windows ----
+
+    pub fn window(&self, id: u32) -> Option<&Window> {
+        self.windows.iter().find(|window| window.id == id)
+    }
+
+    pub fn window_mut(&mut self, id: u32) -> Option<&mut Window> {
+        self.windows.iter_mut().find(|window| window.id == id)
+    }
+
+    /// The window that a surface belongs to, at any depth.
+    fn window_of(&self, surface: &WlSurface) -> Option<u32> {
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        let of_root = |window: &&Window| window.surface().as_ref() == Some(&root);
+        self.windows.iter().find(of_root).map(|window| window.id)
+    }
+
+    pub fn add(&mut self, kind: Kind) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.windows.push(Window::new(id, kind));
+        id
+    }
+
+    fn remove(&mut self, id: u32) {
+        let Some(at) = self.windows.iter().position(|window| window.id == id) else {
+            return;
+        };
+        let window = self.windows.remove(at);
+        let focus = self.keyboard.current_focus();
+        let had_focus = focus.is_some() && focus == window.surface().map(Focus::Wayland);
+        self.hide(window.id, window.told.is_some());
+        for other in &mut self.windows {
+            if other.owner == Some(id) {
+                other.owner = window.owner;
+            }
+        }
+        if window.is_popup() {
+            match (self.grabs.last(), window.owner) {
+                (Some(popup), _) => self.focus(Some(Focus::Wayland(popup.wl_surface().clone()))),
+                (None, Some(owner)) if had_focus => self.activate(owner),
+                _ => {}
+            }
+        }
+        self.focus_top();
+    }
+
+    /// Takes a window from the client.
+    fn hide(&mut self, id: u32, told: bool) {
+        let _ = self.presenter.send(ToPresenter::Remove(id));
+        if let (true, Some(link)) = (told, &self.link) {
+            link.windows(vec![shown::deleted(id)]);
+        }
+    }
+
+    /// Where a window is on the desktop.
+    pub fn area(&self, window: &Window) -> Rectangle<i32, Logical> {
+        let mut position = window.position;
+        let mut window_or_owner = window;
+        while window_or_owner.is_popup() {
+            let Some(owner) = window_or_owner.owner.and_then(|id| self.window(id)) else {
+                break;
+            };
+            position += owner.position;
+            window_or_owner = owner;
+        }
+        Rectangle::new(position, window.size)
+    }
+
+    /// Finds a place for a window that appears.
+    fn place(&mut self, id: u32) {
+        let Some(window) = self.window(id) else {
+            return;
+        };
+        let owner = window.owner.and_then(|owner| self.window(owner));
+        let size = window.size;
+        let center = |area: Rectangle<i32, Logical>| {
+            area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2))
+        };
+        let mut position = match owner {
+            Some(owner) => center(self.area(owner)),
+            None => {
+                let step = CASCADE * (self.placed % 8 - 2);
+                self.placed += 1;
+                center(self.work_area) + Point::from((step, step))
+            }
+        };
+        let area = self.work_area;
+        // The top left matters most, because the title bar is there.
+        position.x = position
+            .x
+            .min(area.loc.x + area.size.w - size.w)
+            .max(area.loc.x);
+        position.y = position
+            .y
+            .min(area.loc.y + area.size.h - size.h)
+            .max(area.loc.y);
+        if let Some(window) = self.window_mut(id) {
+            window.position = position;
+        }
+    }
+
+    fn raise(&mut self, id: u32) {
+        let mut ids = vec![id];
+        // Windows that belong to it come along, in their order.
+        for window in &self.windows {
+            if window.owner.is_some_and(|owner| ids.contains(&owner)) {
+                ids.push(window.id);
+            }
+        }
+        self.windows.sort_by_key(|window| ids.contains(&window.id));
+    }
+
+    pub fn activate(&mut self, id: u32) {
+        let Some(window) = self.window(id).filter(|window| !window.is_popup()) else {
+            return;
+        };
+        let Some(surface) = window.surface() else {
+            return;
+        };
+        self.raise(id);
+        if self.grabs.is_empty() {
+            self.focus(Some(Focus::Wayland(surface)));
+        }
+    }
+
+    pub fn focus(&mut self, focus: Option<Focus>) {
+        let keyboard = self.keyboard.clone();
+        if keyboard.current_focus() == focus {
+            return;
+        }
+        // The window of a menu stays the active one.
+        let mut active = match &focus {
+            Some(Focus::Wayland(surface)) => self.window_of(surface),
+            None => None,
+        };
+        while let Some(popup) = active
+            .and_then(|id| self.window(id))
+            .filter(|window| window.is_popup())
+        {
+            active = popup.owner;
+        }
+        for other in &self.windows {
+            if let Kind::Toplevel(toplevel) = &other.kind {
+                toplevel.with_pending_state(|pending| {
+                    if active == Some(other.id) {
+                        pending.states.set(xdg_toplevel::State::Activated);
+                    } else {
+                        pending.states.unset(xdg_toplevel::State::Activated);
+                    }
+                });
+                if toplevel.is_initial_configure_sent() {
+                    toplevel.send_pending_configure();
+                }
+            }
+        }
+        keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
+    }
+
+    fn focus_top(&mut self) {
+        let focused = self.keyboard.current_focus();
+        if focused.is_some_and(|focus| smithay::utils::IsAlive::alive(&focus)) {
+            return;
+        }
+        let top = |window: &&Window| {
+            window.is_shown() && !window.is_popup() && window.mode != Mode::Minimized
+        };
+        match self.windows.iter().rfind(top).map(|window| window.id) {
+            Some(id) => self.activate(id),
+            None => self.focus(None),
+        }
+    }
+
+    pub fn close(&mut self, id: u32) {
+        match self.window(id).map(|window| &window.kind) {
+            Some(Kind::Toplevel(toplevel)) => toplevel.send_close(),
+            Some(Kind::Popup(popup)) => popup.send_popup_done(),
+            None => {}
+        }
+    }
+
+    /// Closes the popups of the app if the user clicked outside of them.
+    pub fn close_popups_outside(&mut self, surface: Option<&WlSurface>) {
+        let same_app = |popup: &PopupSurface| {
+            surface.is_some_and(|surface| popup.wl_surface().id().same_client_as(&surface.id()))
+        };
+        if self.grabs.last().is_none_or(same_app) {
+            return;
+        }
+        while let Some(popup) = self.grabs.pop() {
+            popup.send_popup_done();
+        }
+    }
+
+    pub fn set_mode(&mut self, id: u32, mode: Mode) {
+        let (work_area, desktop) = (self.work_area, self.desktop());
+        let Some(window) = self.window_mut(id) else {
+            return;
+        };
+        if window.mode == mode || window.is_popup() {
+            return;
+        }
+        // Coming back from the task bar does not change the window itself.
+        let was_minimized = window.mode == Mode::Minimized;
+        if window.mode == Mode::Normal && !window.size.is_empty() {
+            window.normal = Some(Rectangle::new(window.position, window.size));
+        }
+        window.mode = mode;
+        window.changed = true;
+        if mode == Mode::Minimized {
+            return self.focus_below(id);
+        }
+        let area = match mode {
+            Mode::Maximized => Some(work_area),
+            Mode::Fullscreen => Some(desktop),
+            Mode::Normal | Mode::Minimized => window.normal,
+        };
+        if let Some(area) = area {
+            window.position = area.loc;
+        }
+        window.configure(area.map(|area| area.size));
+        if was_minimized {
+            self.activate(id);
+        }
+    }
+
+    fn focus_below(&mut self, id: u32) {
+        let next = |window: &&Window| {
+            window.id != id
+                && window.is_shown()
+                && !window.is_popup()
+                && window.mode != Mode::Minimized
+        };
+        match self.windows.iter().rfind(next).map(|window| window.id) {
+            Some(id) => self.activate(id),
+            None => self.focus(None),
+        }
+    }
+
+    /// The client's window manager has moved or resized a window.
+    fn moved_by_client(&mut self, id: u32, area: Rectangle<i32, Logical>) {
+        let Some(window) = self.window_mut(id) else {
+            return;
+        };
+        // Only we place popups.
+        if window.is_popup() || area.is_empty() || window.mode == Mode::Minimized {
+            return;
+        }
+        let Some(told) = &mut window.told else { return };
+        if told.moved_by_client(area, Instant::now()) {
+            window.take_area(area);
+        }
+    }
+
+    fn start_move(&mut self, id: u32) {
+        let Some(window) = self.window(id) else {
+            return;
+        };
+        if self.buttons.is_empty() || window.mode == Mode::Fullscreen {
+            return;
+        }
+        let pointer = self.pointer.clone();
+        let inside = pointer.current_location().to_i32_round() - self.area(window).loc;
+        self.moving = Some(Move { window: id, inside });
+        // The app gets nothing more of this drag.
+        let (serial, time) = (SERIAL_COUNTER.next_serial(), self.time());
+        pointer.unset_grab(self, serial, time);
+    }
+
+    /// Moves the window that the user drags. Returns whether there is one.
+    pub fn continue_move(&mut self, pointer: Point<i32, Logical>) -> bool {
+        let Some(change) = &mut self.moving else {
+            return false;
+        };
+        let id = change.window;
+        let Some(window) = self.windows.iter_mut().find(|window| window.id == id) else {
+            return false;
+        };
+        let was_maximized = window.mode == Mode::Maximized;
+        if was_maximized {
+            let way = pointer - window.position - change.inside;
+            if way.x.abs().max(way.y.abs()) < DRAG_START {
+                return true;
+            }
+            // It shrinks around the pointer.
+            let width = window.normal.map_or(window.size.w, |normal| normal.size.w);
+            change.inside.x = change.inside.x * width / window.size.w.max(1);
+        }
+        let position = pointer - change.inside;
+        if was_maximized {
+            self.set_mode(id, Mode::Normal);
+        }
+        if let Some(window) = self.window_mut(id) {
+            window.position = position;
+        }
+        true
+    }
+
+    /// Lets the client's window manager resize a window.
+    fn start_resize(&mut self, id: u32, edge: MoveSizeType) {
+        let Some(window) = self.window(id) else {
+            return;
+        };
+        let change = Resize {
+            window: id,
+            edge,
+            pointer: self.pointer.current_location().to_i32_round(),
+            area: self.area(window),
+        };
+        self.tell_resize(&change, true, change.pointer);
+        self.resizing = Some(change);
+    }
+
+    /// The user has let go of the window.
+    pub fn finish_drag(&mut self) {
+        self.moving = None;
+        let Some(change) = self.resizing.take() else {
+            return;
+        };
+        // The client says only that the button is up.
+        let pointer = self.pointer.current_location().to_i32_round();
+        self.tell_resize(&change, false, pointer);
+        let Some(window) = self.window_mut(change.window) else {
+            return;
+        };
+        if window.mode == Mode::Normal && pointer != change.pointer {
+            let area = change.result(pointer, window.min_size());
+            if let Some(told) = &mut window.told {
+                told.resized_by_client(area, Instant::now());
+            }
+            window.take_area(area);
+        }
+    }
+
+    fn tell_resize(&self, change: &Resize, is_start: bool, pointer: Point<i32, Logical>) {
+        if let Some(link) = &self.link {
+            link.rail(&RailPdu::LocalMoveSize(LocalMoveSizePdu {
+                window_id: change.window,
+                is_start,
+                move_size_type: change.edge,
+                x: clamp(pointer.x),
+                y: clamp(pointer.y),
+            }));
+        }
+    }
+
+    // ---- The client ----
+
+    pub fn client_message(&mut self, message: FromClient) {
+        match message {
+            FromClient::Ready(client) => {
+                info!(desktop = ?client.desktop, "a client is ready");
+                let desktop = client.desktop;
+                self.set_desktop((desktop.width.into(), desktop.height.into()).into());
+                let keyboard = self.keyboard.clone();
+                let layout = keys::layout(client.keyboard_layout);
+                if let Err(error) = keyboard.set_xkb_config(self, layout) {
+                    warn!(%error, "could not set the keyboard layout");
+                }
+                // Without this, the client's decoders get the size of the first window.
+                client
+                    .link
+                    .graphics(|server| server.resize(desktop.width, desktop.height));
+                begin(&client.link);
+                let _ = self
+                    .presenter
+                    .send(ToPresenter::Client(Some(client.link.clone())));
+                self.link = Some(client.link);
+                self.cursor.forget();
+                self.cursor.send(self.link.as_ref());
+                self.fit_into_desktop();
+                for window in &mut self.windows {
+                    window.forget();
+                }
+            }
+            FromClient::Gone => {
+                self.link = None;
+                self.moving = None;
+                self.resizing = None;
+                let _ = self.presenter.send(ToPresenter::Client(None));
+                self.release_all();
+                for window in &mut self.windows {
+                    window.forget();
+                }
+            }
+            FromClient::Keyboard(event) => self.keyboard_event(&event),
+            FromClient::Mouse(event) => self.mouse_event(&event),
+            FromClient::Rail(message) => self.rail_message(message),
+        }
+    }
+
+    /// Brings every window back into sight.
+    fn fit_into_desktop(&mut self) {
+        let (work_area, desktop) = (self.work_area, self.desktop());
+        for window in self.windows.iter_mut().filter(|window| !window.is_popup()) {
+            let area = match window.mode {
+                Mode::Maximized => work_area,
+                Mode::Fullscreen => desktop,
+                Mode::Normal | Mode::Minimized => {
+                    let corner = |position: i32, start: i32, length: i32| {
+                        position.min(start + length - 2 * CASCADE).max(start)
+                    };
+                    window.position.x =
+                        corner(window.position.x, work_area.loc.x, work_area.size.w);
+                    window.position.y =
+                        corner(window.position.y, work_area.loc.y, work_area.size.h);
+                    continue;
+                }
+            };
+            window.position = area.loc;
+            window.configure(Some(area.size));
+        }
+    }
+
+    fn rail_message(&mut self, message: RailPdu) {
+        match message {
+            RailPdu::Activate(activate) if activate.enabled => self.activate(activate.window_id),
+            RailPdu::Activate(_) => {
+                self.close_popups_outside(None);
+                self.focus(None);
+            }
+            RailPdu::SystemCommand(command) => match command.command {
+                SystemCommand::Close => self.close(command.window_id),
+                SystemCommand::Minimize => self.set_mode(command.window_id, Mode::Minimized),
+                SystemCommand::Maximize => self.set_mode(command.window_id, Mode::Maximized),
+                SystemCommand::Restore => self.restore(command.window_id),
+                _ => {}
+            },
+            RailPdu::WindowMove(change) => {
+                let area = change.rectangle;
+                let (left, top) = (i32::from(area.left), i32::from(area.top));
+                let size = (i32::from(area.right) - left, i32::from(area.bottom) - top);
+                let area = Rectangle::new((left, top).into(), size.into());
+                self.moved_by_client(change.window_id, area);
+            }
+            RailPdu::ClientSystemParameters(parameters) => {
+                use ironrdp_rail::ClientSystemParameter::WorkArea;
+                if let WorkArea(area) = parameters.parameter {
+                    let (left, top) = (i32::from(area.left), i32::from(area.top));
+                    let size = (i32::from(area.right) - left, i32::from(area.bottom) - top);
+                    let area = Rectangle::new((left, top).into(), size.into());
+                    if let Some(area) = area.intersection(self.desktop()) {
+                        debug!(?area, "the client has this much room");
+                        self.work_area = area;
+                        self.fit_into_desktop();
+                    }
+                }
+            }
+            other => debug!(?other, "nothing to do for this message"),
+        }
+    }
+
+    fn restore(&mut self, id: u32) {
+        let Some(window) = self.window(id) else {
+            return;
+        };
+        // A window that was maximized before it was minimized gets a message
+        // of its own for that.
+        if matches!(window.mode, Mode::Minimized | Mode::Maximized) {
+            self.set_mode(id, Mode::Normal);
+        }
+    }
+
+    // ---- What is due ----
+
+    /// Runs after every round of the event loop.
+    pub fn refresh(&mut self) {
+        let now = Instant::now();
+        let mut next: Option<Instant> = None;
+        let mut later = |at: Instant| next = Some(next.map_or(at, |next| next.min(at)));
+        let mut orders = Vec::new();
+        for at in 0..self.windows.len() {
+            let window = &self.windows[at];
+            let owner_missing = window
+                .owner
+                .and_then(|owner| self.window(owner))
+                .is_some_and(|owner| self.link.is_some() && !owner.is_shown());
+            if !window.is_shown() || owner_missing {
+                continue;
+            }
+            let area = self.area(window);
+            let window = &mut self.windows[at];
+            match window.resizing {
+                Some(end) if end <= now => window.resizing = None,
+                Some(end) => later(end),
+                None => {}
+            }
+            let shown = window.shown(area);
+            if self.link.is_some() {
+                let (order, retry) = shown::update(window.id, &mut window.told, &shown, now);
+                orders.extend(order);
+                if let Some(at) = retry {
+                    later(at);
+                }
+            }
+        }
+        // They go first, because a frame needs its window.
+        if let Some(link) = &self.link {
+            link.windows(orders);
+        }
+        let time = self.started.elapsed();
+        for window in &mut self.windows {
+            if !window.changed || window.busy {
+                continue;
+            }
+            if window.due > now {
+                later(window.due);
+                continue;
+            }
+            let seen = self.link.is_some() && window.mode != Mode::Minimized;
+            window.wait(now, if seen { self.interval } else { UNSEEN_INTERVAL });
+            let frame = (seen && window.is_shown())
+                .then(|| window.frame())
+                .flatten();
+            window.changed = !seen && window.is_shown();
+            if let Some(frame) = frame {
+                window.busy = true;
+                let _ = self.presenter.send(ToPresenter::Frame(frame));
+            }
+            if window.changed {
+                later(window.due);
+            }
+            if let Some(surface) = window.surface() {
+                smithay::desktop::utils::send_frames_surface_tree(
+                    &surface,
+                    &self.output,
+                    time,
+                    Some(Duration::ZERO),
+                    |_, _| None,
+                );
+            }
+        }
+        self.wake_at(next);
+        if let Err(error) = self.display.flush_clients() {
+            debug!(%error, "could not write to an app");
+        }
+    }
+
+    fn wake_at(&mut self, next: Option<Instant>) {
+        if self.wake.as_ref().map(|(at, _)| *at) == next {
+            return;
+        }
+        if let Some((_, token)) = self.wake.take() {
+            self.handle.remove(token);
+        }
+        let Some(at) = next else { return };
+        let timer = Timer::from_deadline(at);
+        let inserted = self.handle.insert_source(timer, |_, (), state: &mut Self| {
+            state.wake = None;
+            TimeoutAction::Drop
+        });
+        match inserted {
+            Ok(token) => self.wake = Some((at, token)),
+            Err(error) => warn!(%error, "could not set a timer"),
+        }
+    }
+
+    pub fn presented(&mut self, id: u32) {
+        if let Some(window) = self.window_mut(id) {
+            window.busy = false;
+        }
+    }
+
+    // ---- Apps ----
+
+    fn committed(&mut self, surface: &WlSurface) {
+        let Some(id) = self.window_of(surface) else {
+            return;
+        };
+        let Some(at) = self.windows.iter().position(|window| window.id == id) else {
+            return;
+        };
+        let window = &mut self.windows[at];
+        window.changed = true;
+        let Some(root) = window.surface() else { return };
+        match &window.kind {
+            Kind::Toplevel(toplevel) => {
+                if !toplevel.is_initial_configure_sent() {
+                    let bounds = self.work_area.size;
+                    toplevel.with_pending_state(|pending| pending.bounds = Some(bounds));
+                    toplevel.send_configure();
+                }
+            }
+            Kind::Popup(popup) => {
+                if !popup.is_initial_configure_sent() && popup.send_configure().is_err() {
+                    debug!("a popup changed that was not allowed to");
+                }
+            }
+        }
+        let has_buffer =
+            with_renderer_surface_state(&root, |state| state.buffer().is_some()).unwrap_or(false);
+        let was_shown = window.is_shown();
+        let size = if has_buffer {
+            window.geometry().size
+        } else {
+            Size::default()
+        };
+        if window.size != size {
+            window.size = size;
+            window.resizing = None;
+        }
+        match (was_shown, window.is_shown()) {
+            (false, true) => {
+                if !window.is_popup() {
+                    if window.mode == Mode::Normal {
+                        self.place(id);
+                    }
+                    self.activate(id);
+                }
+            }
+            (true, false) => {
+                let told = window.told.is_some();
+                window.forget();
+                self.hide(id, told);
+                self.focus_top();
+            }
+            _ => {}
+        }
+    }
+
+    fn remove_surface(&mut self, surface: &WlSurface) {
+        self.grabs.retain(|popup| popup.wl_surface() != surface);
+        if let Some(id) = self.window_of(surface) {
+            self.remove(id);
+        }
+    }
+
+    /// Keeps a popup on the desktop.
+    fn unconstrain(
+        &self,
+        popup: &PopupSurface,
+        positioner: PositionerState,
+    ) -> Option<Point<i32, Logical>> {
+        let owner = self.window_of(&popup.get_parent_surface()?)?;
+        let owner = self.window(owner)?;
+        let mut target = self.work_area;
+        target.loc -= self.area(owner).loc;
+        let geometry = positioner.get_unconstrained_geometry(target);
+        popup.with_pending_state(|pending| {
+            pending.geometry = geometry;
+            pending.positioner = positioner;
+        });
+        Some(geometry.loc)
+    }
+}
+
+pub fn clamp(value: i32) -> i16 {
+    i16::try_from(value.clamp(i16::MIN.into(), i16::MAX.into())).expect("in range")
+}
+
+/// Tells a new client that it gets windows and no desktop.
+fn begin(link: &Link) {
+    for parameter in [
+        ServerSystemParameter::ScreenSaverSecure,
+        ServerSystemParameter::ScreenSaverActive,
+    ] {
+        link.rail(&RailPdu::ServerSystemParameters(
+            ServerSystemParametersPdu {
+                parameter,
+                enabled: false,
+            },
+        ));
+    }
+    link.rail(&RailPdu::ZOrderSync(ZOrderSyncPdu {
+        window_id_marker: MARKER_WINDOW,
+    }));
+    let desktop = MonitoredDesktop {
+        hooked: false,
+        arc_began: false,
+        arc_completed: false,
+        active_window_id: None,
+        z_order: None,
+    };
+    let orders = [
+        MonitoredDesktop {
+            hooked: true,
+            arc_began: true,
+            ..desktop.clone()
+        },
+        MonitoredDesktop {
+            active_window_id: Some(MonitoredDesktop::NO_ACTIVE_WINDOW),
+            z_order: Some(vec![MARKER_WINDOW]),
+            ..desktop.clone()
+        },
+        MonitoredDesktop {
+            arc_completed: true,
+            ..desktop
+        },
+    ];
+    let order = |desktop| WindowingOrder::Desktop(DesktopOrder::ActivelyMonitored(desktop));
+    link.windows(orders.map(order).into());
+}
+
+impl Window {
+    /// Follows the client.
+    fn take_area(&mut self, area: Rectangle<i32, Logical>) {
+        self.position = area.loc;
+        if self.size != area.size {
+            self.configure(Some(area.size));
+            self.resizing = Some(Instant::now() + RESIZE_TIME);
+        }
+    }
+
+    /// Asks the app for a size and tells it about the mode.
+    fn configure(&self, size: Option<Size<i32, Logical>>) {
+        let Kind::Toplevel(toplevel) = &self.kind else {
+            return;
+        };
+        toplevel.with_pending_state(|pending| {
+            let mut set = |state, on| {
+                if on {
+                    pending.states.set(state)
+                } else {
+                    pending.states.unset(state)
+                }
+            };
+            set(xdg_toplevel::State::Maximized, self.mode == Mode::Maximized);
+            set(
+                xdg_toplevel::State::Fullscreen,
+                self.mode == Mode::Fullscreen,
+            );
+            pending.size = size;
+        });
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+    }
+}
+
+impl CompositorHandler for State {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        let state = client.get_data::<ClientState>();
+        &state.expect("every app gets one").compositor
+    }
+
+    fn commit(&mut self, surface: &WlSurface) {
+        on_commit_buffer_handler::<Self>(surface);
+        self.cursor.committed(surface, self.link.as_ref());
+        if !is_sync_subsurface(surface) {
+            self.committed(surface);
+        }
+    }
+}
+
+impl BufferHandler for State {
+    fn buffer_destroyed(&mut self, _: &WlBuffer) {}
+}
+
+impl ShmHandler for State {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm
+    }
+}
+
+impl XdgShellHandler for State {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg_shell
+    }
+
+    fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        self.add(Kind::Toplevel(surface));
+    }
+
+    fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
+        let position = self.unconstrain(&surface, positioner);
+        let owner = surface
+            .get_parent_surface()
+            .and_then(|parent| self.window_of(&parent));
+        let id = self.add(Kind::Popup(surface));
+        if let Some(window) = self.window_mut(id) {
+            window.owner = owner;
+            window.position = position.unwrap_or_default();
+        }
+    }
+
+    fn grab(&mut self, surface: PopupSurface, _: WlSeat, _: Serial) {
+        self.focus(Some(Focus::Wayland(surface.wl_surface().clone())));
+        self.grabs.push(surface);
+    }
+
+    fn reposition_request(
+        &mut self,
+        surface: PopupSurface,
+        positioner: PositionerState,
+        token: u32,
+    ) {
+        let position = self.unconstrain(&surface, positioner);
+        surface.send_repositioned(token);
+        let id = self.window_of(surface.wl_surface());
+        if let (Some(position), Some(window)) = (position, id.and_then(|id| self.window_mut(id))) {
+            window.position = position;
+        }
+    }
+
+    fn move_request(&mut self, surface: ToplevelSurface, _: WlSeat, _: Serial) {
+        if let Some(id) = self.window_of(surface.wl_surface()) {
+            self.start_move(id);
+        }
+    }
+
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _: WlSeat,
+        _: Serial,
+        edges: xdg_toplevel::ResizeEdge,
+    ) {
+        use xdg_toplevel::ResizeEdge;
+        let edge = match edges {
+            ResizeEdge::Top => MoveSizeType::Top,
+            ResizeEdge::Bottom => MoveSizeType::Bottom,
+            ResizeEdge::Left => MoveSizeType::Left,
+            ResizeEdge::TopLeft => MoveSizeType::TopLeft,
+            ResizeEdge::BottomLeft => MoveSizeType::BottomLeft,
+            ResizeEdge::Right => MoveSizeType::Right,
+            ResizeEdge::TopRight => MoveSizeType::TopRight,
+            ResizeEdge::BottomRight => MoveSizeType::BottomRight,
+            _ => return,
+        };
+        if let Some(id) = self.window_of(surface.wl_surface()) {
+            self.start_resize(id, edge);
+        }
+    }
+
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        self.request_mode(&surface, Mode::Maximized);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        self.request_mode(&surface, Mode::Normal);
+    }
+
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _: Option<WlOutput>) {
+        self.request_mode(&surface, Mode::Fullscreen);
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.request_mode(&surface, Mode::Normal);
+    }
+
+    fn minimize_request(&mut self, surface: ToplevelSurface) {
+        if let Some(id) = self.window_of(surface.wl_surface()) {
+            self.set_mode(id, Mode::Minimized);
+        }
+    }
+
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        let title = with_states(surface.wl_surface(), |states| {
+            let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+            data.lock().ok()?.title.clone()
+        });
+        let id = self.window_of(surface.wl_surface());
+        if let Some(window) = id.and_then(|id| self.window_mut(id)) {
+            window.title = title.unwrap_or_default();
+        }
+    }
+
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        let owner = surface.parent().and_then(|parent| self.window_of(&parent));
+        let id = self.window_of(surface.wl_surface());
+        if let Some(window) = id.and_then(|id| self.window_mut(id)) {
+            window.owner = owner.filter(|owner| *owner != window.id);
+        }
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.remove_surface(surface.wl_surface());
+    }
+
+    fn popup_destroyed(&mut self, surface: PopupSurface) {
+        self.remove_surface(surface.wl_surface());
+    }
+}
+
+impl State {
+    /// The protocol wants an answer even if nothing changes.
+    fn request_mode(&mut self, surface: &ToplevelSurface, mode: Mode) {
+        if let Some(id) = self.window_of(surface.wl_surface()) {
+            self.set_mode(id, mode);
+        }
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
+    }
+}
+
+impl SeatHandler for State {
+    type KeyboardFocus = Focus;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<Self> {
+        &mut self.seats
+    }
+
+    fn focus_changed(&mut self, seat: &Seat<Self>, focus: Option<&Focus>) {
+        let surface = focus.and_then(smithay::wayland::seat::WaylandFocus::wl_surface);
+        let client = surface.and_then(|surface| self.display.get_client(surface.id()).ok());
+        set_data_device_focus(&self.display, seat, client);
+    }
+
+    fn cursor_image(&mut self, _: &Seat<Self>, status: CursorImageStatus) {
+        self.cursor.set(status, self.link.as_ref());
+    }
+}
+
+impl SelectionHandler for State {
+    type SelectionUserData = ();
+}
+
+impl DataDeviceHandler for State {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.data_device
+    }
+}
+
+impl ClientDndGrabHandler for State {}
+impl ServerDndGrabHandler for State {}
+impl OutputHandler for State {}
+// The protocol for the shapes of the pointer includes those of tablets.
+impl TabletSeatHandler for State {}
+
+smithay::delegate_compositor!(State);
+smithay::delegate_cursor_shape!(State);
+smithay::delegate_data_device!(State);
+smithay::delegate_output!(State);
+smithay::delegate_seat!(State);
+smithay::delegate_shm!(State);
+smithay::delegate_single_pixel_buffer!(State);
+smithay::delegate_viewporter!(State);
+smithay::delegate_xdg_shell!(State);
+
+pub fn new_client_data() -> Arc<ClientState> {
+    Arc::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dragged(edge: MoveSizeType, x: i32, y: i32) -> (i32, i32, i32, i32) {
+        let change = Resize {
+            window: 1,
+            edge,
+            pointer: (150, 110).into(),
+            area: Rectangle::new((100, 100).into(), (400, 300).into()),
+        };
+        let end = change.pointer + Point::from((x, y));
+        let area = change.result(end, (50, 60).into());
+        (area.loc.x, area.loc.y, area.size.w, area.size.h)
+    }
+
+    #[test]
+    fn an_edge_follows_the_pointer() {
+        assert_eq!(dragged(MoveSizeType::Right, 10, 99), (100, 100, 410, 300));
+        assert_eq!(dragged(MoveSizeType::TopLeft, 10, 20), (110, 120, 390, 280));
+    }
+
+    #[test]
+    fn an_edge_stops_at_the_smallest_size() {
+        assert_eq!(dragged(MoveSizeType::Left, 999, 0), (450, 100, 50, 300));
+        assert_eq!(dragged(MoveSizeType::Bottom, 0, -999), (100, 100, 400, 60));
+    }
+}

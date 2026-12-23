@@ -1,0 +1,496 @@
+//! The RDP side. It serves one client at a time on a thread of its own.
+//!
+//! Everything a client sends becomes a [`FromClient`]. A [`Link`] is the way back.
+
+use std::{
+    fs::File,
+    io::BufReader,
+    os::unix::net::UnixListener,
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    thread,
+    time::Duration,
+};
+
+use anyhow::Context;
+use ironrdp_acceptor::{Acceptor, RemoteAppCapabilities};
+use ironrdp_core::{decode, encode_vec, impl_as_any};
+use ironrdp_dvc::encode_dvc_messages;
+use ironrdp_egfx::{
+    pdu::{CapabilitiesAdvertisePdu, CapabilitySet},
+    server::{GraphicsPipelineHandler, GraphicsPipelineServer},
+};
+use ironrdp_pdu::{
+    PduResult,
+    gcc::ChannelName,
+    rdp::capability_sets::{Rail, RailSupportLevel, WindowList, WindowSupportLevel},
+    window::WindowingOrder,
+};
+use ironrdp_rail::{ExecuteResult, ExecuteResultPdu, HandshakeExPdu, RailPdu};
+use ironrdp_server::{
+    ConnectionHandler, ConnectionInfo, DesktopSize, DisplayContext, DisplayUpdate,
+    EgfxServerMessage, GfxContext, GfxDvcBridge, GfxServerFactory, GfxServerHandle, KeyboardEvent,
+    MouseEvent, RdpServer, RdpServerDisplay, RdpServerDisplayUpdates, RdpServerInputHandler,
+    ServerEvent, ServerEventSender, ServerResult, StaticChannelFactory, WindowingOrders,
+    WindowingOrdersStatus,
+};
+use ironrdp_svc::{ChannelFlags, SvcMessage, SvcProcessor, SvcServerProcessor};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+use smithay::reexports::calloop::channel::Sender;
+use tokio::sync::{Semaphore, mpsc, oneshot};
+use tracing::{debug, info, warn};
+
+/// The largest desktop a client can ask for, the limit of the protocol.
+const MAX_DESKTOP: DesktopSize = DesktopSize {
+    width: 8192,
+    height: 8192,
+};
+/// The size until a client says what it has.
+pub const FIRST_DESKTOP: DesktopSize = DesktopSize {
+    width: 1920,
+    height: 1080,
+};
+/// How long a client that is being replaced gets to leave.
+const LEAVE_TIMEOUT: Duration = Duration::from_secs(1);
+
+pub enum FromClient {
+    /// A client is there and has every channel open.
+    Ready(Client),
+    Gone,
+    Keyboard(KeyboardEvent),
+    Mouse(MouseEvent),
+    Rail(RailPdu),
+}
+
+pub struct Client {
+    pub desktop: DesktopSize,
+    /// A Windows keyboard layout number.
+    pub keyboard_layout: u32,
+    pub link: Link,
+}
+
+/// Sends to one client. After that client has left, everything sent is lost.
+#[derive(Clone)]
+pub struct Link {
+    events: mpsc::UnboundedSender<ServerEvent>,
+    pointers: mpsc::UnboundedSender<DisplayUpdate>,
+    graphics: GfxServerHandle,
+    runtime: tokio::runtime::Handle,
+    permits: Arc<Semaphore>,
+}
+
+impl Link {
+    pub fn windows(&self, orders: Vec<WindowingOrder>) {
+        if orders.is_empty() {
+            return;
+        }
+        let (batch, written) = WindowingOrders::new(orders);
+        if self
+            .events
+            .send(ServerEvent::WindowingOrders(batch))
+            .is_err()
+        {
+            return;
+        }
+        // Dropping the receiver would cancel the orders.
+        self.runtime.spawn(async move {
+            match written.await {
+                Ok(Ok(WindowingOrdersStatus::Written)) | Err(_) => {}
+                Ok(Ok(WindowingOrdersStatus::NotStarted)) => debug!("window orders were dropped"),
+                Ok(Err(error)) => warn!(%error, "could not send window orders"),
+            }
+        });
+    }
+
+    pub fn rail(&self, message: &RailPdu) {
+        let payload = match encode_vec(message) {
+            Ok(payload) => payload,
+            Err(error) => return warn!(%error, ?message, "could not encode a RAIL message"),
+        };
+        let Ok(permit) = self.permits.clone().try_acquire_owned() else {
+            return warn!("the client does not read its RAIL messages");
+        };
+        let (completion, written) = oneshot::channel();
+        // The message counts as canceled when the receiver is dropped, so it
+        // stays with the message.
+        let is_current = Box::new(move || !written.is_terminated());
+        let _ = self.events.send(ServerEvent::StaticChannelWithCompletion {
+            name: rail_channel(),
+            payload,
+            completion,
+            permit,
+            is_current,
+        });
+    }
+
+    pub fn pointer(&self, update: DisplayUpdate) {
+        let _ = self.pointers.send(update);
+    }
+
+    /// Calls `submit` and sends whatever it has queued.
+    pub fn graphics<T>(&self, submit: impl FnOnce(&mut GraphicsPipelineServer) -> T) -> T {
+        let mut server = lock(&self.graphics);
+        let result = submit(&mut server);
+        let messages = server.drain_output();
+        if let Some(channel) = server.channel_id().filter(|_| !messages.is_empty()) {
+            match encode_dvc_messages(channel, messages, ChannelFlags::SHOW_PROTOCOL) {
+                Ok(messages) => {
+                    let message = EgfxServerMessage::SendMessages { messages };
+                    let _ = self.events.send(ServerEvent::Egfx(message));
+                }
+                Err(error) => warn!(%error, "could not encode graphics"),
+            }
+        }
+        result
+    }
+}
+
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn rail_channel() -> ChannelName {
+    ChannelName::from_static(b"rail\0\0\0\0")
+}
+
+/// Where the parts of a new connection meet. They arrive in any order.
+struct Arrival {
+    to_main: Sender<FromClient>,
+    /// Called for every frame that the client has shown.
+    shown: Arc<dyn Fn() + Send + Sync>,
+    events: Option<mpsc::UnboundedSender<ServerEvent>>,
+    runtime: tokio::runtime::Handle,
+    parts: Mutex<Parts>,
+}
+
+#[derive(Default)]
+struct Parts {
+    info: Option<(DesktopSize, u32)>,
+    pointers: Option<mpsc::UnboundedSender<DisplayUpdate>>,
+    graphics: Option<GfxServerHandle>,
+    graphics_ready: bool,
+    rail_ready: bool,
+    announced: bool,
+}
+
+impl Arrival {
+    fn add(&self, change: impl FnOnce(&mut Parts)) {
+        let mut parts = lock(&self.parts);
+        change(&mut parts);
+        if parts.announced || !parts.graphics_ready || !parts.rail_ready {
+            return;
+        }
+        let (Some((desktop, keyboard_layout)), Some(pointers), Some(graphics), Some(events)) =
+            (parts.info, &parts.pointers, &parts.graphics, &self.events)
+        else {
+            return;
+        };
+        let link = Link {
+            events: events.clone(),
+            pointers: pointers.clone(),
+            graphics: graphics.clone(),
+            runtime: self.runtime.clone(),
+            permits: Arc::new(Semaphore::new(1024)),
+        };
+        parts.announced = true;
+        let _ = self.to_main.send(FromClient::Ready(Client {
+            desktop,
+            keyboard_layout,
+            link,
+        }));
+    }
+}
+
+/// Starts to serve clients that connect to `listener`.
+pub fn start(
+    listener: UnixListener,
+    certificate: &Path,
+    key: &Path,
+    to_main: Sender<FromClient>,
+    shown: Arc<dyn Fn() + Send + Sync>,
+) -> anyhow::Result<()> {
+    let certificate = CertificateDer::from_pem_reader(BufReader::new(
+        File::open(certificate).context("open the certificate")?,
+    ))
+    .context("read the certificate")?;
+    let key =
+        PrivateKeyDer::from_pem_reader(BufReader::new(File::open(key).context("open the key")?))
+            .context("read the key")?;
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let tls = rustls::ServerConfig::builder_with_provider(provider.into())
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], key)
+        .context("use the certificate")?;
+    listener.set_nonblocking(true)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    thread::Builder::new()
+        .name("rdp".to_owned())
+        .spawn(move || {
+            let result = runtime.block_on(serve(listener, tls, to_main, shown));
+            // Without this thread nobody can connect again.
+            warn!(?result, "stopped serving RDP");
+            std::process::exit(1);
+        })?;
+    Ok(())
+}
+
+async fn serve(
+    listener: UnixListener,
+    tls: rustls::ServerConfig,
+    to_main: Sender<FromClient>,
+    shown: Arc<dyn Fn() + Send + Sync>,
+) -> anyhow::Result<()> {
+    let listener = tokio::net::UnixListener::from_std(listener)?;
+    let mut waiting = None;
+    loop {
+        let stream = match waiting.take() {
+            Some(stream) => stream,
+            None => listener.accept().await?.0,
+        };
+        let mut server = server(&tls, &to_main, &shown)?;
+        let events = server.event_sender().clone();
+        info!("a client connects");
+        {
+            let mut connection = std::pin::pin!(server.run_connection(stream));
+            tokio::select! {
+                result = &mut connection => report(&result),
+                next = listener.accept() => {
+                    waiting = Some(next?.0);
+                    info!("another client takes over");
+                    let _ = events.send(ServerEvent::EvictedByOtherConnection);
+                    match tokio::time::timeout(LEAVE_TIMEOUT, connection).await {
+                        Ok(result) => report(&result),
+                        Err(_) => debug!("the old client did not answer"),
+                    }
+                }
+            }
+        }
+        let _ = to_main.send(FromClient::Gone);
+    }
+}
+
+fn report(result: &ServerResult<()>) {
+    match result {
+        Ok(()) => info!("the client has left"),
+        Err(error) => info!(%error, "lost the client"),
+    }
+}
+
+/// A server for one connection. It shares nothing with the one before.
+fn server(
+    tls: &rustls::ServerConfig,
+    to_main: &Sender<FromClient>,
+    shown: &Arc<dyn Fn() + Send + Sync>,
+) -> anyhow::Result<RdpServer> {
+    let shared = Shared::default();
+    let part = || Part {
+        arrival: shared.clone(),
+        to_main: to_main.clone(),
+    };
+    let capabilities = RemoteAppCapabilities {
+        rail: Rail {
+            support_level: RailSupportLevel::SUPPORTED | RailSupportLevel::HANDSHAKE_EX_SUPPORTED,
+        },
+        window_list: WindowList {
+            support_level: WindowSupportLevel::SupportedEx,
+            num_icon_caches: 0,
+            num_icon_cache_entries: 0,
+        },
+    };
+    let server = RdpServer::builder()
+        // Never used, because this side does the listening.
+        .with_addr(([127, 0, 0, 1], 0))
+        .with_tls(tokio_rustls::TlsAcceptor::from(Arc::new(tls.clone())))
+        .with_input_handler(part())
+        .with_display_handler(part())
+        .with_remote_app(Some(capabilities))
+        .with_static_channel_factory(Box::new(part()))
+        .with_gfx_factory(Some(Box::new(part())))
+        .with_connection_handler(Some(Box::new(part())))
+        .with_honor_client_desktop_size(Some(MAX_DESKTOP))
+        .build();
+    let arrival = Arrival {
+        to_main: to_main.clone(),
+        shown: shown.clone(),
+        events: Some(server.event_sender().clone()),
+        runtime: tokio::runtime::Handle::current(),
+        parts: Mutex::default(),
+    };
+    *lock(&shared) = Some(Arc::new(arrival));
+    Ok(server)
+}
+
+type Shared = Arc<Mutex<Option<Arc<Arrival>>>>;
+
+/// One type for all the callbacks of the server.
+struct Part {
+    arrival: Shared,
+    to_main: Sender<FromClient>,
+}
+
+impl Part {
+    fn arrival(&self) -> Arc<Arrival> {
+        lock(&self.arrival)
+            .clone()
+            .expect("set before the first connection")
+    }
+}
+
+impl ServerEventSender for Part {
+    fn set_sender(&mut self, _: mpsc::UnboundedSender<ServerEvent>) {}
+}
+
+impl ConnectionHandler for Part {
+    fn on_connection_info(&mut self, info: &ConnectionInfo) {
+        let size = info.client_desktop_size;
+        let layout = info.keyboard_layout;
+        self.arrival()
+            .add(|parts| parts.info = Some((size, layout)));
+    }
+}
+
+impl RdpServerInputHandler for Part {
+    fn keyboard(&mut self, event: KeyboardEvent) {
+        let _ = self.to_main.send(FromClient::Keyboard(event));
+    }
+
+    fn mouse(&mut self, event: MouseEvent) {
+        let _ = self.to_main.send(FromClient::Mouse(event));
+    }
+}
+
+/// Windows have graphics of their own, so the desktop itself never has any.
+/// Only changes of the mouse pointer go this way.
+struct Pointers(mpsc::UnboundedReceiver<DisplayUpdate>);
+
+#[async_trait::async_trait]
+impl RdpServerDisplayUpdates for Pointers {
+    async fn next_update(&mut self) -> ServerResult<Option<DisplayUpdate>> {
+        match self.0.recv().await {
+            Some(update) => Ok(Some(update)),
+            None => std::future::pending().await,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl RdpServerDisplay for Part {
+    async fn size(&mut self) -> DesktopSize {
+        let info = lock(&self.arrival().parts).info;
+        info.map_or(FIRST_DESKTOP, |(size, _)| size)
+    }
+
+    async fn request_initial_size(&mut self, client: DesktopSize) -> DesktopSize {
+        client
+    }
+
+    async fn updates(
+        &mut self,
+        _: DisplayContext,
+    ) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.arrival().add(|parts| parts.pointers = Some(sender));
+        Ok(Box::new(Pointers(receiver)))
+    }
+}
+
+impl GfxServerFactory for Part {
+    fn build_gfx_handler(&self, _: GfxContext) -> Box<dyn GraphicsPipelineHandler> {
+        Box::new(Graphics(self.arrival()))
+    }
+
+    fn build_server_with_handle(
+        &self,
+        context: GfxContext,
+    ) -> Option<(GfxDvcBridge, GfxServerHandle)> {
+        let server = GraphicsPipelineServer::new(self.build_gfx_handler(context));
+        let handle = Arc::new(Mutex::new(server));
+        let copy = handle.clone();
+        self.arrival().add(|parts| parts.graphics = Some(copy));
+        Some((GfxDvcBridge::new(handle.clone()), handle))
+    }
+}
+
+struct Graphics(Arc<Arrival>);
+
+impl GraphicsPipelineHandler for Graphics {
+    fn capabilities_advertise(&mut self, _: &CapabilitiesAdvertisePdu) {}
+
+    fn on_ready(&mut self, negotiated: &CapabilitySet) {
+        info!(?negotiated, "graphics are ready");
+        self.0.add(|parts| parts.graphics_ready = true);
+    }
+
+    fn on_frame_ack(&mut self, _: u32, _: u32, _: u32) {
+        (self.0.shown)();
+    }
+}
+
+impl StaticChannelFactory for Part {
+    fn attach(&self, acceptor: &mut Acceptor) {
+        acceptor.attach_static_channel(RailChannel(self.arrival()));
+    }
+}
+
+/// The server's end of the RAIL channel.
+struct RailChannel(Arc<Arrival>);
+
+impl std::fmt::Debug for RailChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RailChannel")
+    }
+}
+
+impl_as_any!(RailChannel);
+
+impl SvcProcessor for RailChannel {
+    fn channel_name(&self) -> ChannelName {
+        rail_channel()
+    }
+
+    fn start(&mut self) -> PduResult<Vec<SvcMessage>> {
+        Ok(vec![message(RailPdu::HandshakeEx(HandshakeExPdu {
+            build_number: 0,
+            flags: HandshakeExPdu::HIDEF | HandshakeExPdu::EXTENDED_SPI,
+        }))])
+    }
+
+    fn process(&mut self, payload: &[u8]) -> PduResult<Vec<SvcMessage>> {
+        let pdu = match decode::<RailPdu>(payload) {
+            Ok(pdu) => pdu,
+            Err(error) => {
+                debug!(%error, "ignored a RAIL message");
+                return Ok(Vec::new());
+            }
+        };
+        match pdu {
+            RailPdu::Handshake(_) | RailPdu::HandshakeEx(_) => {
+                self.0.add(|parts| parts.rail_ready = true);
+            }
+            // Never start a program because the RDP client asked for it. The
+            // agent decides what runs. A client always asks, and disconnects
+            // when it is refused, so this reports a success and does nothing.
+            RailPdu::Execute(execute) => {
+                return Ok(vec![message(RailPdu::ExecuteResult(ExecuteResultPdu {
+                    flags: execute.flags,
+                    result: ExecuteResult::Ok,
+                    raw_result: 0,
+                    executable: execute.executable,
+                }))]);
+            }
+            pdu => {
+                let _ = self.0.to_main.send(FromClient::Rail(pdu));
+            }
+        }
+        Ok(Vec::new())
+    }
+}
+
+impl SvcServerProcessor for RailChannel {}
+
+fn message(pdu: RailPdu) -> SvcMessage {
+    SvcMessage::from(pdu).with_flags(ChannelFlags::SHOW_PROTOCOL)
+}

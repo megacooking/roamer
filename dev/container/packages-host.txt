@@ -42,6 +42,27 @@ libxcb-shape0-dev
 libx11-dev
 libx11-xcb-dev
 libxcursor-dev
+# roamer-compositor build dependencies. Rust itself comes from rustup.
+rustup
+libgbm-dev
+libegl-dev
+libgles-dev
+libavcodec-dev
+libavutil-dev
+libclang-dev
+# The GPU: drivers for Intel, AMD and software, and tools to look at them
+intel-media-va-driver
+mesa-va-drivers
+mesa-vulkan-drivers
+vulkan-tools
+vainfo
+ffmpeg
+# Things to draw with it
+libsdl2-tests
+glmark2-es2-wayland
+glmark2-x11
+python3-sdl2
+python3-opengl
 # Runtime
 xwayland
 # Xwayland aborts at start without these
@@ -68,3 +89,4 @@ gnome-terminal
 pipewire
 wireplumber
 pulseaudio-utils
+openssl

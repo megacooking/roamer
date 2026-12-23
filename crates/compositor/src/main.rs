@@ -1,0 +1,153 @@
+//! A Wayland compositor for one session of the Roamer agent.
+//!
+//! It has no screen. Every window of its apps becomes a window on an RDP client
+//! that connects through the agent. It never listens on the network, and it does
+//! not check who connects: the socket it inherits is in a private directory.
+
+mod cursor;
+mod focus;
+mod input;
+mod keys;
+mod pixels;
+mod planar;
+mod present;
+mod rdp;
+mod shown;
+mod state;
+mod window;
+
+use std::{
+    io::Write,
+    os::{
+        fd::{FromRawFd, OwnedFd, RawFd},
+        unix::net::UnixListener,
+    },
+    path::PathBuf,
+    sync::Arc,
+};
+
+use anyhow::Context;
+use clap::Parser;
+use smithay::{
+    reexports::{
+        calloop::{
+            EventLoop, Interest, Mode, PostAction,
+            channel::{self, Event},
+            generic::Generic,
+        },
+        wayland_server::Display,
+    },
+    wayland::socket::ListeningSocketSource,
+};
+use tracing::warn;
+use tracing_subscriber::EnvFilter;
+
+use crate::{
+    present::{Done, ToPresenter},
+    rdp::FromClient,
+    state::State,
+};
+
+/// Shows the windows of Linux apps on an RDP client. The Roamer agent starts it.
+#[derive(Parser)]
+#[command(version)]
+struct Arguments {
+    /// The number of an inherited file descriptor, a Unix socket that listens for RDP clients
+    #[arg(long)]
+    rdp_fd: RawFd,
+    /// The certificate for RDP, as PEM
+    #[arg(long)]
+    certificate: PathBuf,
+    /// The private key of the certificate, as PEM
+    #[arg(long)]
+    key: PathBuf,
+    /// The name of the socket for Wayland apps, in $XDG_RUNTIME_DIR
+    #[arg(long, default_value = "wayland-0")]
+    socket: String,
+    /// The most frames per second that a window can show
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    max_fps: u32,
+}
+
+fn main() -> anyhow::Result<()> {
+    let filter = EnvFilter::try_from_default_env();
+    tracing_subscriber::fmt()
+        .with_env_filter(filter.unwrap_or_else(|_| EnvFilter::new("warn,roamer_compositor=info")))
+        .with_writer(std::io::stderr)
+        .init();
+    let arguments = Arguments::parse();
+    // SAFETY: the one who started this passed the descriptor for this purpose,
+    // and nothing else here uses it.
+    #[expect(unsafe_code)]
+    let listener = unsafe { OwnedFd::from_raw_fd(arguments.rdp_fd) };
+    let listener = UnixListener::from(listener);
+
+    let mut events = EventLoop::<State>::try_new()?;
+    let handle = events.handle();
+    let display = Display::<State>::new()?;
+
+    let (to_main, done) = channel::channel::<Done>();
+    let presenter = present::start(to_main)?;
+    let insert_failed = |error: &dyn std::fmt::Display| anyhow::anyhow!("event loop: {error}");
+    handle
+        .insert_source(done, |event, (), state| {
+            if let Event::Msg(Done(window)) = event {
+                state.presented(window);
+            }
+        })
+        .map_err(|error| insert_failed(&error))?;
+
+    let mut state = State::new(
+        handle.clone(),
+        display.handle(),
+        presenter.clone(),
+        arguments.max_fps,
+    )?;
+
+    let socket = ListeningSocketSource::with_name(&arguments.socket)
+        .context("open the socket for Wayland apps")?;
+    handle
+        .insert_source(socket, |stream, (), state| {
+            let data = state::new_client_data();
+            if let Err(error) = state.display.insert_client(stream, data) {
+                warn!(%error, "could not accept an app");
+            }
+        })
+        .map_err(|error| insert_failed(&error))?;
+    handle
+        .insert_source(
+            Generic::new(display, Interest::READ, Mode::Level),
+            |_, display, state| {
+                // SAFETY: the display is not dropped while it is in use here.
+                #[expect(unsafe_code)]
+                let display = unsafe { display.get_mut() };
+                display.dispatch_clients(state)?;
+                Ok(PostAction::Continue)
+            },
+        )
+        .map_err(|error| insert_failed(&error))?;
+
+    let (to_main, from_client) = channel::channel::<FromClient>();
+    handle
+        .insert_source(from_client, |event, (), state| {
+            if let Event::Msg(message) = event {
+                state.client_message(message);
+            }
+        })
+        .map_err(|error| insert_failed(&error))?;
+    let shown = Arc::new(move || {
+        let _ = presenter.send(ToPresenter::Shown);
+    });
+    rdp::start(
+        listener,
+        &arguments.certificate,
+        &arguments.key,
+        to_main,
+        shown,
+    )?;
+
+    println!("ready");
+    std::io::stdout().flush()?;
+    events.run(None, &mut state, State::refresh)?;
+    Ok(())
+}

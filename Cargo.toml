@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli"]
+members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli", "crates/compositor"]
+# The compositor needs development packages that most machines lack. It is built
+# with dev/compositor/build.sh, or with -p roamer-compositor.
+default-members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli"]
 
 [workspace.package]
 version = "0.1.0"
