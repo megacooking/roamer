@@ -80,9 +80,15 @@ impl Shown {
             (Role::Dialog, _) => (WINDOW | WS_POPUP, WS_EX_DLGMODALFRAME),
             (Role::Window, _) => (WINDOW, 0),
         };
+        // This makes transparent parts possible. The client for Windows does not
+        // need it for popups, and takes one that has it for a mere shadow.
+        let layered = match self.role {
+            Role::Popup => 0,
+            Role::Window | Role::Dialog => WS_EX_LAYERED,
+        };
         WindowStyle {
             style: style | WS_VISIBLE | WS_CLIPSIBLINGS,
-            extended_style: extended_style | WS_EX_LAYERED,
+            extended_style: extended_style | layered,
         }
     }
 
