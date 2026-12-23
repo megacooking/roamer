@@ -3,7 +3,8 @@ name = "roamer-compositor"
 description = "A Wayland compositor that shows every window of a session on an RDP client"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# IronRDP needs it.
+rust-version = "1.94"
 license = "GPL-3.0-or-later"
 publish.workspace = true
 

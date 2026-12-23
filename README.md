@@ -15,7 +15,7 @@ See [docs/architecture.md](docs/architecture.md) for how it works and for its li
 | Client | Linux with X11 or Wayland (through Xwayland), and FreeRDP 3 as `xfreerdp3` |
 | Linux host | See [docs/linux-host.md](docs/linux-host.md). A GPU is optional, but helps with video and games |
 | Windows host | Windows Pro with Remote Desktop |
-| To build | Rust 1.89 or newer |
+| To build | Rust 1.89 or newer, and 1.94 or newer for a Linux host |
 | Network | The client must reach UDP port 47600 of the host |
 
 ## Set up

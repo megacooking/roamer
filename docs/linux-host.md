@@ -35,7 +35,7 @@ An NVIDIA card encodes with NVIDIA's own driver, from its packages
 
 Write down which packages apt says are new. You need the list to undo this step.
 
-You also need Rust 1.89 or newer, for example from <https://rustup.rs>.
+You also need Rust 1.94 or newer, for example from <https://rustup.rs>.
 
 ## 2. Install the agent and the compositor
 
