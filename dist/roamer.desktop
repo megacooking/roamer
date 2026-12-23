@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Roamer
+GenericName=Remote Apps
+Comment=Use the apps of other computers, and share those of this one
+Exec=roamer-gui
+Icon=roamer
+Categories=Network;RemoteAccess;
+Keywords=remote;rdp;host;
+StartupWMClass=roamer

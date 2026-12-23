@@ -1,0 +1,380 @@
+//! The page of this computer: whether others can use it, who, and which apps.
+
+use std::{collections::BTreeSet, path::PathBuf, time::Duration};
+
+use gpui_kit::{
+    component::{
+        ActiveTheme, Sizable, WindowExt, h_flex, input::InputState, notification::Notification,
+        switch::Switch, v_flex,
+    },
+    prelude::*,
+    *,
+};
+use roamer_agent::store::Client;
+use roamer_protocol::{computer_name, message::AppId};
+
+use crate::{
+    agent::{self, Agent, Installed, Overview, Service},
+    dialogs::{CodeView, confirm},
+    look::{
+        button, main_button, note, page, problem, quiet, row, search, section, sentence, title,
+        waiting,
+    },
+    work,
+};
+
+const LOOK_AGAIN: Duration = Duration::from_secs(3);
+
+pub struct ThisComputer {
+    state: Option<PathBuf>,
+    agent: Option<Agent>,
+    /// The last look at the agent. `None` before the first one is done.
+    overview: Option<Result<Overview, SharedString>>,
+    /// The switches that have been flipped, until the next look.
+    changing: BTreeSet<AppId>,
+    /// How many changes are on their way. Nobody looks until they are stored.
+    unfinished: usize,
+    /// The service is being started or stopped.
+    switching: bool,
+    search: Entity<InputState>,
+    /// Runs while the page is open.
+    watching: Option<Task<()>>,
+    _search: Subscription,
+}
+
+impl ThisComputer {
+    pub fn new(state: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        Self {
+            state,
+            agent: None,
+            overview: None,
+            changing: BTreeSet::new(),
+            unfinished: 0,
+            switching: false,
+            watching: None,
+            _search: cx.observe(&search, |_, _, cx| cx.notify()),
+            search,
+        }
+    }
+
+    /// Looks again and again, until [`Self::rest`]. The commands of the agent and
+    /// other computers can change the same files.
+    pub fn watch(&mut self, cx: &mut Context<Self>) {
+        self.watching = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok((agent, state)) =
+                    this.update(cx, |this, _| (this.agent.clone(), this.state.clone()))
+                else {
+                    return;
+                };
+                let looked = work::run(async move {
+                    let agent = agent.map_or_else(|| Agent::open(state), Ok)?;
+                    let overview = agent.look().await?;
+                    anyhow::Ok((agent, overview))
+                })
+                .await;
+                if this.update(cx, |this, cx| this.keep(looked, cx)).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(LOOK_AGAIN).await;
+            }
+        }));
+    }
+
+    pub fn rest(&mut self) {
+        self.watching = None;
+    }
+
+    fn keep(&mut self, looked: anyhow::Result<(Agent, Overview)>, cx: &mut Context<Self>) {
+        let overview = match looked {
+            Ok((agent, overview)) => {
+                self.agent = Some(agent);
+                Ok(overview)
+            }
+            Err(error) => {
+                self.agent = None;
+                Err(format!("{error:#}").into())
+            }
+        };
+        let waited = self.switching || !self.changing.is_empty();
+        if waited || self.overview.as_ref() != Some(&overview) {
+            self.switching = false;
+            self.changing.clear();
+            self.overview = Some(overview);
+            cx.notify();
+        }
+    }
+
+    /// Does something with the agent, and looks again.
+    fn change(
+        &mut self,
+        change: impl Future<Output = anyhow::Result<()>> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // An older look must not come in between.
+        if self.watching.is_some() {
+            self.watching = Some(Task::ready(()));
+        }
+        self.unfinished += 1;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let changed = work::run(change).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.unfinished -= 1;
+                // Not if the page has been left.
+                if this.unfinished == 0 && this.watching.is_some() {
+                    this.watch(cx);
+                }
+                if let Err(error) = changed {
+                    let note = Notification::error(sentence(format!("{error:#}")));
+                    window.push_notification(note.autohide(false), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn set_published(
+        &mut self,
+        app: AppId,
+        published: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(agent) = self.agent.clone() else {
+            return;
+        };
+        self.changing.insert(app.clone());
+        let change = async move { agent.set_published(app, published).await };
+        self.change(change, window, cx);
+    }
+
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.switching = true;
+        self.change(agent::start(), window, cx);
+    }
+
+    fn ask_to_stop(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        confirm(
+            "Stop the agent?",
+            "Apps that other computers run here end, and unsaved work in them is lost.",
+            "Stop",
+            window,
+            cx,
+            move |window, cx| {
+                this.update(cx, |this, cx| {
+                    this.switching = true;
+                    this.change(agent::stop(), window, cx);
+                });
+            },
+        );
+    }
+
+    fn ask_to_unpair(&self, client: &Client, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        let client = client.clone();
+        confirm(
+            format!("Remove {}?", name_of(&client)),
+            "It is disconnected at once, and needs a new code to come back. Its apps keep \
+             running here.",
+            "Remove",
+            window,
+            cx,
+            move |window, cx| {
+                let client = client.clone();
+                this.update(cx, |this, cx| {
+                    let Some(agent) = this.agent.clone() else {
+                        return;
+                    };
+                    this.change(async move { agent.unpair(&client) }, window, cx);
+                });
+            },
+        );
+    }
+
+    fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let service = self.overview.as_ref().and_then(|o| o.as_ref().ok());
+        let service = service.map(|overview| &overview.service);
+        let (state, on) = match service {
+            None => ("", false),
+            Some(Service::Running) => ("Other computers can connect", true),
+            Some(Service::Stopped) => ("The agent is stopped. Nobody can connect", false),
+            Some(Service::NotInstalled) => ("The agent is not set up as a service", false),
+            Some(Service::Unknown(_)) => ("It is not known whether the agent runs", false),
+        };
+        let colors = cx.theme();
+        let dot = div()
+            .size_2()
+            .border_1()
+            .border_color(colors.muted_foreground)
+            .when(on, |this| {
+                this.bg(colors.foreground).border_color(colors.foreground)
+            });
+        let switch = match service {
+            Some(Service::Running) => Some(
+                button("stop", "Stop…")
+                    .loading(self.switching)
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_to_stop(window, cx))),
+            ),
+            Some(Service::Stopped) => Some(
+                main_button("start", "Start")
+                    .loading(self.switching)
+                    .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
+            ),
+            _ => None,
+        };
+        let name = computer_name().unwrap_or_else(|| "This computer".to_owned());
+        h_flex()
+            .justify_between()
+            .gap_4()
+            .child(
+                v_flex().min_w_0().child(title(name)).child(
+                    h_flex()
+                        .gap_2()
+                        .h(px(18.))
+                        .when(!state.is_empty(), |this| this.child(dot))
+                        .child(quiet(cx).truncate().child(state)),
+                ),
+            )
+            .children(switch)
+    }
+
+    fn render_client(&self, client: &Client, cx: &mut Context<Self>) -> impl IntoElement {
+        let fingerprint = client.fingerprint.to_string();
+        let remove = {
+            let client = client.clone();
+            let id = SharedString::from(format!("remove {fingerprint}"));
+            button(id, "Remove…")
+                .accessibility_label(format!("Remove {}", name_of(&client)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.ask_to_unpair(&client, window, cx);
+                }))
+        };
+        let short: String = fingerprint.chars().take(16).collect();
+        let detail = format!("Fingerprint {short}…");
+        row(name_of(client), Some(detail.into()), remove, cx)
+    }
+
+    fn render_app(&self, installed: &Installed, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = installed.app.id.clone();
+        let flipped = self.changing.contains(&id);
+        let switch = Switch::new(SharedString::from(format!("publish {id}")))
+            .checked(installed.published != flipped)
+            .accessibility_label(format!("Publish {}", installed.app.name))
+            .on_change(cx.listener(move |this, published: &bool, window, cx| {
+                this.set_published(id.clone(), *published, window, cx);
+            }));
+        let detail = (!installed.exists).then(|| "Published, but no longer installed".into());
+        row(installed.app.name.clone(), detail, switch, cx)
+    }
+
+    fn render_overview(&self, overview: &Overview, cx: &mut Context<Self>) -> Div {
+        let hint = match &overview.service {
+            Service::NotInstalled => Some(SharedString::from(
+                "Other computers can only connect while the agent runs. The set-up guide in \
+                 the documentation of Roamer says how to install it.",
+            )),
+            Service::Unknown(why) => Some(why.clone().into()),
+            _ => None,
+        };
+        let clients: Vec<_> = overview
+            .clients
+            .iter()
+            .map(|client| self.render_client(client, cx).into_any_element())
+            .collect();
+        let wanted = self.search.read(cx).value().trim().to_lowercase();
+        let matching = overview.apps.iter();
+        let apps: Vec<_> = matching
+            .filter(|installed| installed.app.name.to_lowercase().contains(&wanted))
+            .map(|installed| self.render_app(installed, cx).into_any_element())
+            .collect();
+        let published = overview.apps.iter().filter(|app| app.published).count();
+        let agent = self.agent.clone();
+        let pair =
+            button("get-code", "Get a pairing code")
+                .small()
+                .on_click(move |_, window, cx| {
+                    if let Some(agent) = agent.clone() {
+                        CodeView::open(agent, window, cx);
+                    }
+                });
+
+        let count = match published {
+            0 => "None published".to_owned(),
+            some => format!("{some} published"),
+        };
+        let account = overview.account.as_ref();
+        v_flex()
+            .gap_8()
+            .when_some(hint, |this, hint| this.child(quiet(cx).child(hint)))
+            .when(cfg!(windows), |this| {
+                this.child(
+                    quiet(cx).child(match account {
+                        Some(account) => format!("Apps run as {account}."),
+                        None => "No Windows account is chosen for the apps yet. Run as \
+                             administrator: roamer-agent account"
+                            .to_owned(),
+                    }),
+                )
+            })
+            .child(section(
+                "Computers that may connect",
+                pair,
+                v_flex()
+                    .when(clients.is_empty(), |this| {
+                        this.child(note("None yet. Pair one with a code.", cx))
+                    })
+                    .children(clients),
+                cx,
+            ))
+            .child(section(
+                "Apps they may start",
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_end()
+                    .gap_4()
+                    .child(quiet(cx).flex_shrink_0().child(count))
+                    .child(search(&self.search)),
+                v_flex()
+                    .when(apps.is_empty(), |this| {
+                        this.child(note("No app has this name.", cx))
+                    })
+                    .children(apps),
+                cx,
+            ))
+    }
+}
+
+/// The client has chosen this itself, and it may be empty.
+fn name_of(client: &Client) -> String {
+    if client.name.trim().is_empty() {
+        "A computer without a name".to_owned()
+    } else {
+        client.name.clone()
+    }
+}
+
+impl Render for ThisComputer {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = match &self.overview {
+            None => waiting("Looking at the agent…", cx),
+            Some(Ok(overview)) => self.render_overview(overview, cx),
+            Some(Err(error)) => {
+                v_flex()
+                    .gap_2()
+                    .child(problem(error.clone(), cx))
+                    .when(cfg!(windows), |this| {
+                        this.child(quiet(cx).child(
+                            "Only an administrator can change what this computer shares. Close \
+                         Roamer, and open it with \"Run as administrator\".",
+                        ))
+                    })
+            }
+        };
+        page(self.render_title(cx), content)
+    }
+}

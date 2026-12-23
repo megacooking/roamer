@@ -1,0 +1,33 @@
+[package]
+name = "roamer-gui"
+description = "The window for using other computers and for sharing this one"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.100"
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Lets a test click and take screenshots. Debug builds only. See dev/e2e/gui.py.
+driver = ["gpui-kit/driver", "dep:rust-embed"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+gpui-kit = { version = "1.1", default-features = false, features = ["assets", "component", "gpui-pre", "x11"] }
+roamer-agent = { path = "../agent" }
+roamer-client-core.workspace = true
+roamer-protocol.workspace = true
+# Not used directly. Makes a debug build carry its icons along, as a release does.
+rust-embed = { version = "8.7", optional = true, features = ["debug-embed"] }
+tokio.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-service.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

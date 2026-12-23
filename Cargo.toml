@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli", "crates/compositor"]
+members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli", "crates/compositor", "crates/gui"]
 # The compositor needs development packages that most machines lack. It is built
 # with dev/compositor/build.sh, or with -p roamer-compositor.
 default-members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli"]
@@ -63,3 +63,7 @@ windows = { version = "0.101", features = [
 ] }
 windows-registry = "0.101"
 windows-service = "0.8.1"
+
+# Without this, a debug build of the window takes several GB.
+[profile.dev.package."*"]
+debug = false
