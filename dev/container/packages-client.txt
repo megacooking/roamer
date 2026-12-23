@@ -37,3 +37,7 @@ freerdp3-shadow-x11
 winpr3-utils
 gnome-keyring
 libsecret-tools
+# Runs the Windows agent, and makes the certificate of its stand-in for Remote Desktop
+wine
+wine64
+openssl

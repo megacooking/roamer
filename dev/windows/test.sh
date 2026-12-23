@@ -7,8 +7,11 @@
 # So this works on a copy in target/wine with a changed quinn-udp. The program
 # from build.sh never contains that change.
 #
-# Wine is not Windows. It has no Remote Desktop server, no other sessions and no
-# real access control, so none of that is tested here.
+# Wine also cannot say who is signed in. In the copy, that is the list in the file
+# C:\signed-in instead, with lines such as: 2 PC\name
+#
+# Wine is not Windows. It has no Remote Desktop server, no sessions and no real
+# access control, so none of that is tested here.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [ $# -gt 0 ] || set -- test -p roamer-agent
@@ -36,6 +39,33 @@ if [ ! -e "$copy/quinn-udp/.done-$version" ]; then
 	PY
 	touch "$copy/quinn-udp/.done-$version"
 fi
+python3 -I - "$copy/crates/agent/src/windows/system.rs" <<-'PY'
+	import sys
+	path = sys.argv[1]
+	text = open(path).read()
+	for name in ("signed_in()", "sign_out(session: u32)"):
+	    assert text.count(f"pub fn {name}") == 1, "system.rs has changed. Look at this script again"
+	    text = text.replace(f"pub fn {name}", f"#[allow(dead_code)]\npub fn real_{name}")
+	text += r"""
+	const SIGNED_IN: &str = r"C:\signed-in";
+
+	pub fn signed_in() -> io::Result<Vec<SignedIn>> {
+	    let list = std::fs::read_to_string(SIGNED_IN).unwrap_or_default();
+	    let entry = |line: &str| {
+	        let (session, account) = line.split_once(' ').unwrap();
+	        SignedIn { session: session.parse().unwrap(), account: account.parse().unwrap() }
+	    };
+	    Ok(list.lines().map(entry).collect())
+	}
+
+	pub fn sign_out(session: u32) -> io::Result<()> {
+	    let list = std::fs::read_to_string(SIGNED_IN)?;
+	    let stays = |line: &&str| !line.starts_with(&format!("{session} "));
+	    std::fs::write(SIGNED_IN, list.lines().filter(stays).collect::<Vec<_>>().join("\n"))
+	}
+	"""
+	open(path, "w").write(text)
+PY
 sed -i 's/^members = \[/exclude = ["quinn-udp"]\n&/' "$copy/Cargo.toml"
 printf '\n[patch.crates-io]\nquinn-udp = { path = "quinn-udp" }\n' >> "$copy/Cargo.toml"
 
