@@ -4,7 +4,7 @@ use std::{os::fd::OwnedFd, process::Stdio};
 
 use smithay::{
     reexports::{
-        calloop::LoopHandle,
+        calloop::{LoopHandle, RegistrationToken},
         wayland_server::{DisplayHandle, protocol::wl_surface::WlSurface},
     },
     utils::{Logical, Point, Rectangle, Size},
@@ -27,7 +27,7 @@ pub fn start(
     handle: &LoopHandle<'static, State>,
     display: &DisplayHandle,
     ready: impl FnOnce(Option<u32>) + 'static,
-) {
+) -> Option<RegistrationToken> {
     let no_environment: [(&str, &str); 0] = [];
     let started = XWayland::spawn(
         display,
@@ -42,7 +42,8 @@ pub fn start(
         Ok(started) => started,
         Err(error) => {
             warn!(%error, "could not start Xwayland, so there are no X11 apps");
-            return ready(None);
+            ready(None);
+            return None;
         }
     };
     let mut ready = Some(ready);
@@ -72,9 +73,9 @@ pub fn start(
             tell(None);
         }
     });
-    if let Err(error) = inserted {
-        warn!(%error, "could not wait for Xwayland");
-    }
+    inserted
+        .inspect_err(|error| warn!(%error, "could not wait for Xwayland"))
+        .ok()
 }
 
 impl State {

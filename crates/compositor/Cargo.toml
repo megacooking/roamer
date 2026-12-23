@@ -37,6 +37,7 @@ xcursor = "0.3.12"
 yuv = "0.8.23"
 image = { version = "0.25.10", default-features = false, features = ["png", "bmp"] }
 ironrdp-cliprdr = "0.10.0"
+ironrdp-rdpsnd = "0.12.0"
 
 [dependencies.smithay]
 version = "0.7.1"

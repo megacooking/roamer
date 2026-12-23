@@ -20,6 +20,7 @@ mod play;
 mod present;
 mod rdp;
 mod shown;
+mod sound;
 mod state;
 mod title;
 mod transfer;
@@ -57,6 +58,7 @@ use tracing_subscriber::EnvFilter;
 use crate::{
     present::{Done, ToPresenter},
     rdp::FromClient,
+    sound::Speakers,
     state::State,
 };
 
@@ -82,6 +84,9 @@ struct Arguments {
     /// Which GPU to use: auto, none, or the path of a render node
     #[arg(long, default_value = "auto")]
     gpu: String,
+    /// A named pipe with the sound of the session: 44100 Hz, 16 bits, two channels
+    #[arg(long)]
+    sound: Option<PathBuf>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -121,6 +126,7 @@ fn main() -> anyhow::Result<()> {
 
     let mut state = State::new(
         handle.clone(),
+        events.get_signal(),
         display.handle(),
         presenter.clone(),
         arguments.max_fps,
@@ -163,22 +169,36 @@ fn main() -> anyhow::Result<()> {
     let shown = Arc::new(move |shown| {
         let _ = presenter.send(ToPresenter::Shown(shown));
     });
+    let speakers = match &arguments.sound {
+        Some(pipe) => {
+            let speakers = Speakers::default();
+            speakers.play(pipe).context("open the pipe with sound")?;
+            Some(speakers)
+        }
+        None => None,
+    };
     rdp::start(
         listener,
         &arguments.certificate,
         &arguments.key,
         to_main,
         shown,
+        speakers,
     )?;
 
     // Whoever started this waits for a line with the X display, if there is one.
-    xwayland::start(&handle, &state.display, |display| {
+    let xwayland = xwayland::start(&handle, &state.display, |display| {
         match display {
             Some(number) => println!("ready :{number}"),
             None => println!("ready"),
         }
         let _ = std::io::stdout().flush();
     });
+    // Ends on SIGTERM.
     events.run(None, &mut state, State::refresh)?;
+    // This deletes the socket and the lock file of the X server.
+    if let Some(xwayland) = xwayland {
+        handle.remove(xwayland);
+    }
     Ok(())
 }

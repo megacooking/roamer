@@ -28,7 +28,7 @@ use smithay::{
     output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::{
-            Interest, LoopHandle, RegistrationToken,
+            Interest, LoopHandle, LoopSignal, RegistrationToken,
             timer::{TimeoutAction, Timer},
         },
         wayland_server::{
@@ -102,6 +102,7 @@ const DRAG_START: i32 = 8;
 
 pub struct State {
     pub handle: LoopHandle<'static, Self>,
+    stop: LoopSignal,
     pub display: DisplayHandle,
     started: Instant,
     /// The shortest time between two frames of a window.
@@ -274,6 +275,7 @@ impl State {
 
     pub fn new(
         handle: LoopHandle<'static, Self>,
+        stop: LoopSignal,
         display: DisplayHandle,
         presenter: mpsc::Sender<ToPresenter>,
         max_fps: u32,
@@ -297,6 +299,7 @@ impl State {
         output.create_global::<Self>(&display);
         let mut state = Self {
             handle,
+            stop,
             started: Instant::now(),
             interval: Duration::from_secs(1) / max_fps,
             compositor: CompositorState::new_v6::<Self>(&display),
@@ -416,12 +419,12 @@ impl State {
                 other.owner = window.owner;
             }
         }
-        if window.is_popup() {
-            match (self.grabs.last(), window.owner) {
-                (Some(popup), _) => self.focus(Some(Focus::Wayland(popup.wl_surface().clone()))),
-                (None, Some(owner)) if had_focus => self.activate(owner),
-                _ => {}
+        match (self.grabs.last(), window.owner) {
+            (Some(popup), _) if window.is_popup() => {
+                self.focus(Some(Focus::Wayland(popup.wl_surface().clone())));
             }
+            (None, Some(owner)) if had_focus => self.activate(owner),
+            _ => {}
         }
         self.focus_top();
     }
@@ -540,8 +543,10 @@ impl State {
     }
 
     fn focus_top(&mut self) {
+        // A surface can outlive its window, so it does not count by itself.
         let focused = self.keyboard.current_focus();
-        if focused.is_some_and(|focus| smithay::utils::IsAlive::alive(&focus)) {
+        let has_focus = |window: &Window| window.is_shown() && window.focus() == focused;
+        if focused.is_some() && self.windows.iter().any(has_focus) {
             return;
         }
         let top = |window: &&Window| {
@@ -775,6 +780,7 @@ impl State {
                     window.forget();
                 }
             }
+            FromClient::Stop => self.stop.stop(),
             FromClient::Keyboard(event) => self.keyboard_event(&event),
             FromClient::Mouse(event) => self.mouse_event(&event),
             FromClient::Rail(message) => self.rail_message(message),

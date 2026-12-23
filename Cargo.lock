@@ -4030,6 +4030,7 @@ dependencies = [
  "ironrdp-graphics",
  "ironrdp-pdu",
  "ironrdp-rail",
+ "ironrdp-rdpsnd",
  "ironrdp-server",
  "ironrdp-server-session",
  "ironrdp-svc",

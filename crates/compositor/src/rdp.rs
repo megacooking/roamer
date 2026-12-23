@@ -34,21 +34,25 @@ use ironrdp_pdu::{
     window::WindowingOrder,
 };
 use ironrdp_rail::{ExecuteResult, ExecuteResultPdu, HandshakeExPdu, RailPdu};
+use ironrdp_rdpsnd::server::RdpsndServerHandler;
 use ironrdp_server::{
     CliprdrServerFactory, ConnectionHandler, ConnectionInfo, DesktopSize, DisplayContext,
     DisplayUpdate, DynamicChannelFactory, EgfxServerMessage, GfxContext, GfxDvcBridge,
     GfxServerFactory, GfxServerHandle, KeyboardEvent, MouseEvent, RdpServer, RdpServerDisplay,
     RdpServerDisplayUpdates, RdpServerInputHandler, ServerEvent, ServerEventSender, ServerResult,
-    StaticChannelFactory, WindowingOrders, WindowingOrdersStatus,
+    SoundServerFactory, StaticChannelFactory, WindowingOrders, WindowingOrdersStatus,
 };
 use ironrdp_server_session::AInputHandler;
 use ironrdp_svc::{ChannelFlags, SvcMessage, SvcProcessor, SvcServerProcessor};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use smithay::reexports::calloop::channel::Sender;
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    sync::{Semaphore, mpsc, oneshot},
+};
 use tracing::{debug, info, warn};
 
-use crate::clipboard::FromClipboard;
+use crate::{clipboard::FromClipboard, sound::Speakers};
 
 /// The largest desktop a client can ask for, the limit of the protocol.
 const MAX_DESKTOP: DesktopSize = DesktopSize {
@@ -67,6 +71,8 @@ pub enum FromClient {
     /// A client is there and has every channel open.
     Ready(Client),
     Gone,
+    /// Somebody wants this program to end.
+    Stop,
     Keyboard(KeyboardEvent),
     Mouse(MouseEvent),
     Rail(RailPdu),
@@ -173,7 +179,7 @@ struct Arrival {
     to_main: Sender<FromClient>,
     /// Called for every frame that the client has shown.
     shown: Arc<dyn Fn(Shown) + Send + Sync>,
-    events: Option<mpsc::UnboundedSender<ServerEvent>>,
+    events: mpsc::UnboundedSender<ServerEvent>,
     runtime: tokio::runtime::Handle,
     parts: Mutex<Parts>,
 }
@@ -195,13 +201,13 @@ impl Arrival {
         if parts.announced || !parts.graphics_ready || !parts.rail_ready {
             return;
         }
-        let (Some((desktop, keyboard_layout)), Some(pointers), Some(graphics), Some(events)) =
-            (parts.info, &parts.pointers, &parts.graphics, &self.events)
+        let (Some((desktop, keyboard_layout)), Some(pointers), Some(graphics)) =
+            (parts.info, &parts.pointers, &parts.graphics)
         else {
             return;
         };
         let link = Link {
-            events: events.clone(),
+            events: self.events.clone(),
             pointers: pointers.clone(),
             graphics: graphics.clone(),
             runtime: self.runtime.clone(),
@@ -231,6 +237,7 @@ pub fn start(
     key: &Path,
     to_main: Sender<FromClient>,
     shown: Arc<dyn Fn(Shown) + Send + Sync>,
+    speakers: Option<Speakers>,
 ) -> anyhow::Result<()> {
     let certificate = CertificateDer::from_pem_reader(BufReader::new(
         File::open(certificate).context("open the certificate")?,
@@ -249,10 +256,19 @@ pub fn start(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    let mut terminated = {
+        let _runtime = runtime.enter();
+        signal(SignalKind::terminate())?
+    };
+    let stop = to_main.clone();
+    runtime.spawn(async move {
+        terminated.recv().await;
+        let _ = stop.send(FromClient::Stop);
+    });
     thread::Builder::new()
         .name("rdp".to_owned())
         .spawn(move || {
-            let result = runtime.block_on(serve(listener, tls, to_main, shown));
+            let result = runtime.block_on(serve(listener, tls, to_main, shown, speakers));
             // Without this thread nobody can connect again.
             warn!(?result, "stopped serving RDP");
             std::process::exit(1);
@@ -265,6 +281,7 @@ async fn serve(
     tls: rustls::ServerConfig,
     to_main: Sender<FromClient>,
     shown: Arc<dyn Fn(Shown) + Send + Sync>,
+    speakers: Option<Speakers>,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::UnixListener::from_std(listener)?;
     let mut waiting = None;
@@ -273,7 +290,7 @@ async fn serve(
             Some(stream) => stream,
             None => listener.accept().await?.0,
         };
-        let mut server = server(&tls, &to_main, &shown)?;
+        let mut server = server(&tls, &to_main, &shown, speakers.as_ref())?;
         let events = server.event_sender().clone();
         info!("a client connects");
         {
@@ -307,6 +324,7 @@ fn server(
     tls: &rustls::ServerConfig,
     to_main: &Sender<FromClient>,
     shown: &Arc<dyn Fn(Shown) + Send + Sync>,
+    speakers: Option<&Speakers>,
 ) -> anyhow::Result<RdpServer> {
     let shared = Shared::default();
     let part = || Part {
@@ -333,6 +351,9 @@ fn server(
         .with_static_channel_factory(Box::new(part()))
         .with_dynamic_channel_factory(Box::new(OneMouse))
         .with_cliprdr_factory(Some(Box::new(part())))
+        .with_sound_factory(speakers.map(|speakers| {
+            Box::new(Sound(part(), speakers.clone())) as Box<dyn SoundServerFactory>
+        }))
         .with_gfx_factory(Some(Box::new(part())))
         .with_connection_handler(Some(Box::new(part())))
         .with_honor_client_desktop_size(Some(MAX_DESKTOP))
@@ -340,7 +361,7 @@ fn server(
     let arrival = Arrival {
         to_main: to_main.clone(),
         shown: shown.clone(),
-        events: Some(server.event_sender().clone()),
+        events: server.event_sender().clone(),
         runtime: tokio::runtime::Handle::current(),
         parts: Mutex::default(),
     };
@@ -525,6 +546,18 @@ impl CliprdrBackend for ClipboardChannel {
     fn on_lock(&mut self, _: LockDataId) {}
 
     fn on_unlock(&mut self, _: LockDataId) {}
+}
+
+struct Sound(Part, Speakers);
+
+impl ServerEventSender for Sound {
+    fn set_sender(&mut self, _: mpsc::UnboundedSender<ServerEvent>) {}
+}
+
+impl SoundServerFactory for Sound {
+    fn build_backend(&self) -> Box<dyn RdpsndServerHandler> {
+        Box::new(self.1.for_client(self.0.arrival().events.clone()))
+    }
 }
 
 /// Leaves out the extra channel for the mouse. FreeRDP would send positions
