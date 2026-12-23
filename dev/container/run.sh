@@ -7,7 +7,8 @@
 #   --net host|none  none (default) gives the container a private loopback and nothing else
 #   --bind SRC:DST   bind mount SRC read-write at DST. Repeatable.
 #   --setenv K=V     set an environment variable. Repeatable.
-#   --gpu            pass the GPU render nodes. Headless KWin needs one for screenshots.
+#   --gpu            pass the GPU render nodes, and the driver of NVIDIA for encoding video.
+#                    Headless KWin needs one for screenshots.
 #                    Only --user root can open them, because it maps to your own user id.
 #
 # The container never sees this machine's runtime directory, D-Bus, X11 or Wayland sockets.
@@ -20,7 +21,13 @@ while [[ ${1:-} == --* ]]; do
 		--user) user=$2; shift 2 ;;
 		--net) net=$2; shift 2 ;;
 		--bind) extra+=(--bind "${2%%:*}" "${2#*:}"); shift 2 ;;
-		--gpu) extra+=(--dev-bind /dev/dri /dev/dri --ro-bind /sys /sys); shift ;;
+		--gpu)
+			extra+=(--dev-bind /dev/dri /dev/dri --ro-bind /sys /sys)
+			# The driver of NVIDIA has to be the one that the kernel has loaded.
+			for file in /dev/nvidia{0,ctl,-uvm} /usr/lib/x86_64-linux-gnu/lib{cuda,nvidia-encode,nvcuvid}.so.1; do
+				[ ! -e "$file" ] || extra+=(--dev-bind "$(realpath "$file")" "$file")
+			done
+			shift ;;
 		--setenv) extra+=(--setenv "${2%%=*}" "${2#*=}"); shift 2 ;;
 		*) echo "unknown option $1" >&2; exit 2 ;;
 	esac

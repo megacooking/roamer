@@ -40,7 +40,7 @@ use crate::{
     rdp::{Link, Shown},
     state::State,
     title::{self, Painter, TitleBar},
-    video::{self, Backend, Encoder},
+    video::{self, Backend, Choice, Encoder},
 };
 
 const MAX_THREADS: usize = 8;
@@ -82,10 +82,12 @@ pub struct Done {
 }
 
 /// `gpu` draws the windows of apps that use it too, and encodes video, if it can.
+/// `encoder` is the one that the owner has chosen for that.
 /// The formats are those of the buffers that apps can share with it.
 pub fn start(
     to_main: Sender<Done>,
     gpu: Option<PathBuf>,
+    encoder: Option<Choice>,
 ) -> anyhow::Result<(mpsc::Sender<ToPresenter>, Vec<Format>)> {
     // More of them wait for memory rather than do more, and the apps need cores too.
     let cores = thread::available_parallelism()?.get();
@@ -98,7 +100,7 @@ pub fn start(
     thread::Builder::new()
         .name("present".to_owned())
         .spawn(move || {
-            let backend = Backend::find(gpu.as_deref());
+            let backend = Backend::find(gpu.as_deref(), encoder);
             // Its context belongs to this thread.
             let gpu = gpu.and_then(|path| {
                 let gpu = Gpu::open(&path);

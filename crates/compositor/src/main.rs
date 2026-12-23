@@ -40,7 +40,7 @@ use std::{
 };
 
 use anyhow::Context;
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
 use smithay::{
     reexports::{
         calloop::{
@@ -60,11 +60,35 @@ use crate::{
     rdp::FromClient,
     sound::Speakers,
     state::State,
+    video::Choice,
 };
 
 /// Shows the windows of Linux apps on an RDP client. The Roamer agent starts it.
 #[derive(Parser)]
-#[command(version)]
+#[command(
+    version,
+    subcommand_negates_reqs = true,
+    args_conflicts_with_subcommands = true
+)]
+struct Program {
+    #[command(subcommand)]
+    question: Option<Question>,
+    #[command(flatten)]
+    arguments: Option<Arguments>,
+}
+
+#[derive(Subcommand)]
+enum Question {
+    /// List the encoders for video, best first: a name, what it needs, and why it
+    /// does not work here, with tabs in between
+    Encoders {
+        /// Which GPU to use: auto, none, or the path of a render node
+        #[arg(long, default_value = "auto")]
+        gpu: String,
+    },
+}
+
+#[derive(Args)]
 struct Arguments {
     /// The number of an inherited file descriptor, a Unix socket that listens for RDP clients
     #[arg(long)]
@@ -84,9 +108,29 @@ struct Arguments {
     /// Which GPU to use: auto, none, or the path of a render node
     #[arg(long, default_value = "auto")]
     gpu: String,
+    /// Which encoder to use for video [default: the first that works]
+    #[arg(long)]
+    encoder: Option<Choice>,
     /// A named pipe with the sound of the session: 44100 Hz, 16 bits, two channels
     #[arg(long)]
     sound: Option<PathBuf>,
+}
+
+fn find_gpu(chosen: &str) -> Option<PathBuf> {
+    match chosen {
+        "auto" => video::first_gpu(),
+        "none" => None,
+        path => Some(PathBuf::from(path)),
+    }
+}
+
+fn list_encoders(gpu: &str) {
+    for (encoder, works) in video::list(find_gpu(gpu).as_deref()) {
+        let help = encoder.get_help().map(ToString::to_string);
+        let problem = works.err().map(|error| format!("{error:#}"));
+        let [help, problem] = [help, problem].map(Option::unwrap_or_default);
+        println!("{}\t{help}\t{problem}", encoder.get_name());
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -95,7 +139,12 @@ fn main() -> anyhow::Result<()> {
         .with_env_filter(filter.unwrap_or_else(|_| EnvFilter::new("warn,roamer_compositor=info")))
         .with_writer(std::io::stderr)
         .init();
-    let arguments = Arguments::parse();
+    let program = Program::parse();
+    if let Some(Question::Encoders { gpu }) = program.question {
+        list_encoders(&gpu);
+        return Ok(());
+    }
+    let arguments = program.arguments.context("nothing to do")?;
     // Nobody else may connect to a socket that is made here.
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     // SAFETY: the one who started this passed the descriptor for this purpose,
@@ -109,12 +158,8 @@ fn main() -> anyhow::Result<()> {
     let display = Display::<State>::new()?;
 
     let (to_main, done) = channel::channel::<Done>();
-    let gpu = match arguments.gpu.as_str() {
-        "auto" => video::first_gpu(),
-        "none" => None,
-        path => Some(PathBuf::from(path)),
-    };
-    let (presenter, formats) = present::start(to_main, gpu.clone())?;
+    let gpu = find_gpu(&arguments.gpu);
+    let (presenter, formats) = present::start(to_main, gpu.clone(), arguments.encoder)?;
     let insert_failed = |error: &dyn std::fmt::Display| anyhow::anyhow!("event loop: {error}");
     handle
         .insert_source(done, |event, (), state| {

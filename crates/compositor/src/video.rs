@@ -14,13 +14,14 @@ use std::{
 };
 
 use anyhow::{Context, bail};
+use clap::{ValueEnum, builder::PossibleValue};
 use ffmpeg_sys_next as ff;
 use rayon::{
     iter::{IndexedParallelIterator, ParallelIterator},
     slice::ParallelSliceMut,
 };
 use smithay::utils::{Logical, Rectangle, Size};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use yuv::{
     BufferStoreMut, YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix,
     bgra_to_yuv_nv12,
@@ -110,6 +111,26 @@ impl<T: Free> Drop for Owned<T> {
 // SAFETY: FFmpeg lets any thread use these, one at a time.
 unsafe impl<T: Free> Send for Owned<T> {}
 
+/// What the host's owner can choose, in the order in which they are tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Choice {
+    /// Intel and AMD GPUs
+    Vaapi,
+    /// NVIDIA GPUs
+    Nvenc,
+    /// The CPU
+    X264,
+}
+
+/// Says which encoders there are, and what keeps them from working here.
+pub fn list(gpu: Option<&Path>) -> Vec<(PossibleValue, anyhow::Result<()>)> {
+    let choices = Choice::value_variants().iter();
+    let named = choices.filter_map(|choice| Some((choice.to_possible_value()?, *choice)));
+    named
+        .map(|(name, choice)| (name, Backend::open(choice, gpu).map(drop)))
+        .collect()
+}
+
 /// What encodes on this machine.
 pub enum Backend {
     /// Intel and AMD.
@@ -135,39 +156,50 @@ impl fmt::Display for Backend {
 }
 
 impl Backend {
-    /// Finds the best one that really works.
-    pub fn find(gpu: Option<&Path>) -> Option<Self> {
-        // SAFETY: this only sets a number.
-        unsafe { ff::av_log_set_level(ff::AV_LOG_QUIET) };
-        let mut candidates: Vec<(&str, anyhow::Result<Self>)> = Vec::new();
-        if let Some(path) = gpu {
-            for low_power in [true, false] {
-                let device = Device::open(path);
-                let backend = device.map(|device| Self::Vaapi { device, low_power });
-                candidates.push(("VAAPI", backend));
-            }
-            candidates.push(("NVENC", Ok(Self::Nvenc)));
-        }
-        candidates.push(("x264", Ok(Self::Software)));
-        for (name, backend) in candidates {
-            match backend.and_then(|backend| backend.try_out().map(|()| backend)) {
+    /// Takes the chosen one, or else the best one that really works.
+    pub fn find(gpu: Option<&Path>, chosen: Option<Choice>) -> Option<Self> {
+        let others = Choice::value_variants().iter().copied();
+        for choice in chosen.into_iter().chain(others) {
+            match Self::open(choice, gpu) {
                 Ok(backend) => {
                     info!("video is encoded by {backend}");
                     return Some(backend);
                 }
-                Err(error) => debug!(name, %error, "this encoder does not work here"),
+                Err(error) if Some(choice) == chosen => {
+                    warn!("{choice:?} was chosen for video, but does not work here: {error:#}");
+                }
+                Err(error) => debug!(?choice, "this encoder does not work here: {error:#}"),
             }
         }
         None
     }
 
-    fn try_out(&self) -> anyhow::Result<()> {
+    fn open(choice: Choice, gpu: Option<&Path>) -> anyhow::Result<Self> {
+        // SAFETY: this only sets a number.
+        unsafe { ff::av_log_set_level(ff::AV_LOG_QUIET) };
+        let gpu = gpu.context("there is no GPU to use");
+        match choice {
+            Choice::Vaapi => {
+                let path = gpu?;
+                let open = |low_power| {
+                    let device = Device::open(path)?;
+                    Self::Vaapi { device, low_power }.tried()
+                };
+                open(true).or_else(|_| open(false))
+            }
+            Choice::Nvenc => gpu.and(Self::Nvenc.tried()),
+            Choice::X264 => Self::Software.tried(),
+        }
+    }
+
+    /// Fails if it cannot encode a picture.
+    fn tried(self) -> anyhow::Result<Self> {
         let mut canvas = Canvas::default();
         let size = Size::from((320, 240));
         canvas.resize(size);
-        let mut encoder = Encoder::new(self, size)?;
+        let mut encoder = Encoder::new(&self, size)?;
         encoder.encode(&canvas, &[Rectangle::from_size(size)])?;
-        Ok(())
+        Ok(self)
     }
 
     fn options(&self) -> (&'static CStr, Vec<(&'static str, String)>) {
@@ -540,7 +572,7 @@ mod tests {
 
     #[test]
     fn a_picture_becomes_h264() {
-        let backend = Backend::find(None).expect("x264 works everywhere");
+        let backend = Backend::find(None, None).expect("x264 works everywhere");
         let mut canvas = Canvas::default();
         // Both are odd.
         let size = Size::from((333, 201));
@@ -552,5 +584,13 @@ mod tests {
         let small = Rectangle::new((101, 51).into(), (3, 3).into());
         let second = encoder.encode(&canvas, &[small]).expect("a picture");
         assert!(second.len() < first.len());
+    }
+
+    #[test]
+    fn a_choice_that_does_not_work_leaves_another() {
+        let works: Vec<_> = list(None).into_iter().map(|(_, it)| it.is_ok()).collect();
+        assert_eq!(works, [false, false, true]);
+        let backend = Backend::find(None, Some(Choice::Nvenc));
+        assert!(matches!(backend, Some(Backend::Software)));
     }
 }
