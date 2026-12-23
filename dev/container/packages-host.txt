@@ -1,11 +1,6 @@
 # Tools
 ca-certificates
 passwd
-git
-build-essential
-meson
-ninja-build
-pkgconf
 procps
 iproute2
 strace
@@ -13,43 +8,15 @@ python3
 x11-utils
 gdb
 util-linux
-# Weston build dependencies
-libwayland-dev
-wayland-protocols
-libxkbcommon-dev
-libpixman-1-dev
-libinput-dev
-libevdev-dev
-libudev-dev
-libdrm-dev
-libcairo2-dev
-libpango1.0-dev
-libpng-dev
-libjpeg-dev
-libwebp-dev
-librsvg2-dev
-libglib2.0-dev
-libdbus-1-dev
-libssl-dev
-freerdp3-dev
-libwinpr3-dev
-libpulse-dev
-libxcb1-dev
-libxcb-composite0-dev
-libxcb-xfixes0-dev
-libxcb-xkb-dev
-libxcb-shape0-dev
-libx11-dev
-libx11-xcb-dev
-libxcursor-dev
-# roamer-compositor build dependencies. Rust itself comes from rustup.
+# To build roamer-compositor. docs/linux-host.md lists the same packages.
+# Rust itself comes from rustup.
 rustup
-libgbm-dev
-libegl-dev
-libgles-dev
-libavcodec-dev
-libavutil-dev
+build-essential
+pkgconf
 libclang-dev
+libavcodec-dev
+libgbm-dev
+libxkbcommon-dev
 # The GPU: drivers for Intel, AMD and software, and tools to look at them
 intel-media-va-driver
 mesa-va-drivers

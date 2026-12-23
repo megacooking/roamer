@@ -8,44 +8,43 @@ undoes each of them.
 
 ## 1. Install the packages (system)
 
-To build Weston and the agent:
+To build it:
 
 ```sh
-sudo apt install git build-essential meson ninja-build pkgconf \
-  libwayland-dev wayland-protocols libxkbcommon-dev libpixman-1-dev \
-  libinput-dev libevdev-dev libudev-dev libdrm-dev libcairo2-dev \
-  libpango1.0-dev libpng-dev libjpeg-dev libwebp-dev librsvg2-dev \
-  libglib2.0-dev libdbus-1-dev libssl-dev freerdp3-dev libwinpr3-dev \
-  libpulse-dev libxcb1-dev libxcb-composite0-dev libxcb-xfixes0-dev \
-  libxcb-xkb-dev libxcb-shape0-dev libx11-dev libx11-xcb-dev libxcursor-dev
+sudo apt install git build-essential pkgconf libclang-dev \
+  libavcodec-dev libgbm-dev libxkbcommon-dev
 ```
 
 To run it:
 
 ```sh
-sudo apt install xwayland libegl1 libgl1-mesa-dri xkb-data dbus-daemon adwaita-icon-theme
+sudo apt install xwayland libegl1 libgles2 libgl1-mesa-dri xkb-data dbus-daemon \
+  adwaita-icon-theme fonts-dejavu-core
 sudo apt install pipewire wireplumber          # for sound. Without them apps are silent
 ```
+
+To encode video with the GPU. Without it, the CPU does that:
+
+```sh
+sudo apt install intel-media-va-driver         # Intel
+sudo apt install mesa-va-drivers               # AMD
+```
+
+An NVIDIA card encodes with NVIDIA's own driver, from its packages
+`libnvidia-encode1` and `libcuda1`. **That has not been tested yet.**
 
 Write down which packages apt says are new. You need the list to undo this step.
 
 You also need Rust 1.89 or newer, for example from <https://rustup.rs>.
 
-## 2. Build Weston (system)
+## 2. Install the agent and the compositor
 
-The agent needs a patched Weston. It goes into a directory of its own, and a
-Weston from Debian is not touched.
-
-```sh
-sudo install -d -o "$USER" /opt/weston
-weston/build.sh
-```
-
-## 3. Install the agent
+The compositor shows the windows of the apps. The agent looks for it in its own
+directory.
 
 ```sh
-cargo build --release -p roamer-agent
-install -D target/release/roamer-agent ~/.local/bin/roamer-agent
+cargo build --release -p roamer-agent -p roamer-compositor
+install -D -t ~/.local/bin target/release/roamer-agent target/release/roamer-compositor
 install -D -m 644 dist/roamer-agent.service ~/.config/systemd/user/roamer-agent.service
 systemctl --user daemon-reload
 systemctl --user enable --now roamer-agent
@@ -58,7 +57,7 @@ and to start it at boot (**system**):
 sudo loginctl enable-linger "$USER"
 ```
 
-## 4. Open the port (system, only with a firewall)
+## 3. Open the port (system, only with a firewall)
 
 The agent listens on UDP port 47600. Debian has no firewall by default. If you
 use one, open the port, and only to your own network if you can.
@@ -67,7 +66,7 @@ use one, open the port, and only to your own network if you can.
 sudo ufw allow proto udp from 192.168.1.0/24 to any port 47600   # your own network
 ```
 
-## 5. Choose the apps
+## 4. Choose the apps
 
 ```sh
 roamer-agent apps
@@ -89,6 +88,9 @@ ExecStart=%h/.local/bin/roamer-agent serve --scale 150
 
 - `--scale 150` makes text larger for a client with a high-resolution screen.
   It works for GTK and Qt apps. xterm, for example, ignores it.
+- `--max-fps 120` lets windows show more than 60 frames per second.
+- `--gpu none` keeps sessions off the GPU. `--gpu /dev/dri/renderD129` chooses
+  one of several. By default sessions use the first that works.
 - `--listen 192.168.1.5:47600` listens on one address only.
 
 ## Look for problems
@@ -98,21 +100,29 @@ journalctl --user -u roamer-agent
 ```
 
 Each running session has a directory in `$XDG_RUNTIME_DIR/roamer`,
-with Weston's log in `weston.log`.
+with the compositor's log in `compositor.log`. It says whether the GPU or the
+CPU encodes video.
+
+**Slow or uneven pictures?** The user who runs the agent has to be able to open the
+GPU. Somebody who is logged in at the screen always can. For an agent that runs
+without a login, add the user to the group (**system**):
+
+```sh
+sudo adduser "$USER" render            # undo with: sudo deluser "$USER" render
+```
 
 **No sound?** The agent's log says `this session has no sound` if PipeWire is
 missing. An app that knows only ALSA also needs the package `pipewire-alsa`.
 
 ## Update
 
-Build Weston and the agent again as in steps 2 and 3. Restarting the agent ends
-all sessions, so save your work first:
+Build both programs again. Restarting the agent ends all sessions, so save your
+work first:
 
 ```sh
-weston/build.sh
-cargo build --release -p roamer-agent
+cargo build --release -p roamer-agent -p roamer-compositor
 systemctl --user stop roamer-agent
-install -D target/release/roamer-agent ~/.local/bin/roamer-agent
+install -D -t ~/.local/bin target/release/roamer-agent target/release/roamer-compositor
 systemctl --user start roamer-agent
 ```
 
@@ -122,11 +132,11 @@ This ends all sessions. Save your work first.
 
 ```sh
 systemctl --user disable --now roamer-agent
-rm ~/.config/systemd/user/roamer-agent.service ~/.local/bin/roamer-agent
+rm ~/.config/systemd/user/roamer-agent.service
+rm ~/.local/bin/roamer-agent ~/.local/bin/roamer-compositor
 rm -rf ~/.config/systemd/user/roamer-agent.service.d
 systemctl --user daemon-reload
 rm -r ~/.local/state/roamer/agent      # the key, the paired clients and the list of apps
-rm -rf ~/.cache/roamer/weston-src      # Weston's source
 ```
 
 Then undo the system changes that you made:
@@ -134,6 +144,6 @@ Then undo the system changes that you made:
 ```sh
 sudo loginctl disable-linger "$USER"
 sudo ufw delete allow proto udp from 192.168.1.0/24 to any port 47600
-sudo rm -r /opt/weston
+sudo deluser "$USER" render
 sudo apt purge PACKAGES                        # the new ones from step 1
 ```

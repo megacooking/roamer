@@ -13,7 +13,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.lints.rust]
-# Allowed only in the two modules of the agent that talk to Windows.
+# Allowed only where docs/architecture.md says.
 unsafe_code = "deny"
 
 [workspace.dependencies]

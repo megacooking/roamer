@@ -6,17 +6,20 @@
  │ roamer                     │      QUIC      │ roamer-agent                 │
  │   client core ─────────────┼────────────────┼─ checks ── backend           │
  │      │ 127.0.0.1:random    │  UDP 47600     │               │ Unix socket  │
- │   xfreerdp3                │                │            Weston ── the app │
+ │   xfreerdp3                │                │        compositor ── the app │
  └────────────────────────────┘                └──────────────────────────────┘
 ```
 
-Backends and viewers are existing programs in processes of their own. This
-project does not contain RDP code or cryptography.
+Backends and viewers are programs in processes of their own. On Windows the
+backend is Remote Desktop. On Linux it is `roamer-compositor`, which is built
+from the libraries Smithay (Wayland), IronRDP (RDP) and FFmpeg (video). This
+project contains no cryptography.
 
 | Crate | What it does |
 |---|---|
 | `roamer-protocol` | Messages, QUIC with pinned certificates, pairing |
 | `roamer-agent` | The service on the host. All access checks are in `server.rs` |
+| `roamer-compositor` | Shows the windows of Linux apps over RDP |
 | `roamer-client-core` | Everything a client needs. A later GUI uses the same crate |
 | `roamer-cli` | The command `roamer` |
 
@@ -54,9 +57,10 @@ used up on disk before the agent answers.
 agent looks for it in the published list. It has no request for a command, a
 path, an argument or an address.
 
-**RDP on the host.** Weston lets in everyone who reaches its RDP socket, so the
-socket is the thing to protect. The agent opens a Unix socket in a directory that
-only the user can open, and Weston inherits it. Weston opens no network port.
+**RDP on the host.** The compositor lets in everyone who reaches its RDP socket,
+so the socket is the thing to protect. The agent opens a Unix socket in a
+directory that only the user can open, and the compositor inherits it. The
+compositor opens no network port.
 
 **RDP on the client.** xfreerdp3 connects to a random port on 127.0.0.1. The
 port accepts one connection. On Linux it must come from the same user. Each
@@ -84,11 +88,11 @@ apps. Windows does that, as the account that signs in.
 
 ## Linux sessions
 
-Every launch makes a session with its own Weston, runtime directory and D-Bus
+Every launch makes a session with its own compositor, runtime directory and D-Bus
 session. A shared D-Bus would let a single-instance app open its window on the
 host's own desktop.
 
-Weston starts first. The agent waits for its Wayland and X11 sockets, starts
+The compositor starts first and says when apps can connect. Then the agent starts
 `dbus-daemon` and then the app. The app's `Exec` line is split by the rules of
 the Desktop Entry Specification and started directly, without a shell.
 
@@ -104,33 +108,56 @@ do not read or change the user's own settings. So an app cannot play on the
 host's speakers, and sessions do not hear each other. Apps find PipeWire, or its
 PulseAudio interface, in the session's runtime directory.
 
-PipeWire writes the sound into a pipe. The agent passes it on to a Unix socket of
-Weston, which sends it uncompressed over RDP, about 1.4 Mbit/s and only while
-something plays. While no client is connected, the sound is thrown away. If the
-network stalls, late sound is dropped instead of played later.
+PipeWire writes the sound into a pipe. The compositor reads it and sends it
+uncompressed over RDP, about 1.4 Mbit/s and only while something plays. While no
+client is connected, the sound is thrown away. If the network stalls, late sound
+is dropped instead of played later.
 
-Weston expects this from a plugin for Microsoft's own PulseAudio, which Debian
-does not have. The agent does what that plugin does.
+### The compositor
 
-### Weston
+It speaks Wayland to apps, starts Xwayland for X11 apps, and sends every window
+separately (RAIL). There is no desktop and no output. A few threads share the
+work:
 
-Weston is Microsoft's fork for WSLg, because only that one can send every window
-separately over RDP. `weston/build.sh` pins the commit and adds the patches in
-`weston/patches`. Each patch says what it fixes. Upstream Weston merge request
-1667 brings the same feature to a current Weston. In December 2026 it was open,
-had conflicts and was being split up. It is the better base once it is merged.
+| Thread | What it does |
+|---|---|
+| main | Wayland, X11, windows and input. Never waits for the client |
+| present | Finds what has changed, encodes it and sends it |
+| pixels | Helps to compare and compress pictures, one thread for each core |
+| rdp | The connection |
+
+**Pictures.** Apps draw with the GPU, and the picture stays there until it is
+encoded. The compositor compares each new picture with the last one and sends
+only what differs. Text and other still parts are sent without loss. A part that
+keeps changing, such as a video or a game, becomes H.264, encoded by the GPU if
+it can. Once such a part stands still, it is sent again without loss.
+
+**Pace.** An app gets the signal to draw its next picture when the client can
+take one. A slow network lowers the frame rate and does not build up a delay.
+
+**Games.** A game that takes the pointer gets the movement of the mouse itself,
+so it can turn without end. RDP has this only for a whole screen. While a game
+holds the pointer, the client therefore shows the session as one screen instead
+of separate windows. The windows come back when the game lets go.
+
+**Unsafe code** is needed for FFmpeg, OpenGL and the memory that apps share. It
+is in `video.rs`, `gpu.rs`, `pixels.rs` and two lines of `main.rs`.
+
+**Clipboard.** Text, HTML and pictures go both ways. Data moves only when
+somebody pastes. A client learns that something was copied, and what kind of data
+it is.
 
 ### Known limits
 
-- Sound arrives about 0.3 seconds late, which shows in videos. Most of that is the
+- Sound arrives about a quarter of a second late, which shows in videos. Most of that is the
   buffer of xfreerdp3.
 - Microphones do not work.
 - With several windows in one session, switching to another one with Alt+Tab or
   the taskbar may leave the keyboard with the old one. A click fixes it.
   xfreerdp3 3.34 does not tell the host about the switch.
-- Files copied on the host can only be pasted on the client with FUSE.
-- Weston's own scaling does not work with xfreerdp3 for X11 apps. `--scale` uses
-  the scaling of GTK and Qt instead.
+- Files cannot be copied to the other side.
+- Gamepads do not work, because xfreerdp3 does not pass them on.
+- `--scale` uses the scaling of GTK and Qt. Other apps ignore it.
 - Two sessions of one app share its settings and files. Firefox, for example,
   needs a second profile for that.
 - An app that hands over to a D-Bus service can leave its session running after
@@ -153,6 +180,6 @@ agent refuses, because other work may be open there.
 The certificate of Remote Desktop comes from Windows' certificate store when a
 session is launched or listed. The client gets it over the pinned connection.
 
-The code that calls Windows is in `windows/system.rs`, and the only unsafe code
-of this project is there and in `windows/service.rs`. Wine cannot run two of the
-calls, those that list who is signed in and that sign somebody out.
+The code that calls Windows is in `windows/system.rs`. That file and
+`windows/service.rs` hold the only unsafe code of the agent. Wine cannot run two
+of the calls, those that list who is signed in and that sign somebody out.

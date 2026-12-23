@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Delete the container images and the Weston build that build-rootfs.sh and build-weston.sh made.
+# Delete the container images that build-rootfs.sh made.
 set -euo pipefail
 cache=${ROAMER_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/roamer}
 [ -d "$cache" ] || exit 0

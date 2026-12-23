@@ -87,13 +87,15 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-`cargo test` needs no other programs. The end-to-end test runs real apps in two
+These commands leave out `roamer-compositor`, because it needs the packages from
+[docs/linux-host.md](docs/linux-host.md). The end-to-end test runs real apps in two
 containers, and needs about 5 GB:
 
 ```sh
 dev/container/build-rootfs.sh host
 dev/container/build-rootfs.sh client
-dev/container/run.sh --user root --net host --bind "$PWD:/src" host /src/weston/build.sh
+dev/compositor/build.sh                # builds roamer-compositor
+dev/compositor/build.sh test -p roamer-compositor
 dev/e2e/run.sh
 dev/container/build-rootfs.sh windows  # for the Windows agent, about 4 GB more
 dev/windows/build.sh                   # builds roamer-agent.exe
@@ -106,5 +108,6 @@ dev/container/clean.sh                 # deletes the containers
 
 Apache License 2.0. See [LICENSE](LICENSE).
 
-The patches in `weston/patches` contain parts of Weston. Those parts keep
-Weston's own licence, which is in [weston/COPYING](weston/COPYING).
+`roamer-compositor` uses FFmpeg's libavcodec from the host. Debian builds that
+with parts under the GPL, such as x264. This matters if you want to give away the
+compositor together with those libraries.

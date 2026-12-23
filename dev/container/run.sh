@@ -46,7 +46,7 @@ exec unshare --map-auto --map-root-user \
 	--perms 1777 --dir /tmp/.X11-unix \
 	--perms 0755 --dir /run/user --perms 0700 --dir "/run/user/$uid" --chmod 1777 /tmp \
 	--unshare-pid --unshare-ipc --unshare-uts --hostname "roamer-$image" --die-with-parent --new-session \
-	--cap-add ALL --clearenv --setenv PATH /opt/weston/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+	--cap-add ALL --clearenv --setenv PATH /usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
 	--setenv HOME "$home" --setenv USER "$user" --setenv LOGNAME "$user" --setenv LANG C.UTF-8 \
 	--setenv XDG_RUNTIME_DIR "/run/user/$uid" \
 	"${extra[@]}" \

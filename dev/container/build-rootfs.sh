@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a rootless Debian root filesystem for development and tests.
 #
-#   dev/container/build-rootfs.sh host     Debian trixie, builds and runs Weston and the agent
+#   dev/container/build-rootfs.sh host     Debian trixie, builds the compositor and runs the host
 #   dev/container/build-rootfs.sh client   Debian sid, runs xfreerdp3 under a headless KWin
 #   dev/container/build-rootfs.sh windows  Debian trixie, builds the Windows agent and runs it in Wine
 #
