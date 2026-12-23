@@ -317,4 +317,10 @@ mod tests {
         // A long session.
         assert!(started(CONNECT_TIME, true).after(true).is_some());
     }
+
+    /// Only a real Windows can fail this. In Wine the answer comes from a file.
+    #[test]
+    fn windows_says_who_is_signed_in() {
+        system::signed_in().unwrap();
+    }
 }

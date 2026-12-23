@@ -135,6 +135,11 @@ dev/e2e/windows.sh                     # the agent in Wine with the real client
 dev/container/clean.sh                 # deletes the containers
 ```
 
+GitHub runs all of this for every push to `main` and every pull request, and once
+a week. See [ci.yml](.github/workflows/ci.yml). It also checks the licences and
+known security holes of all dependencies, with the rules in [deny.toml](deny.toml).
+It has no GPU and no Windows Pro, so those stay to be checked by hand.
+
 ## Licence
 
 | Part | Licence |

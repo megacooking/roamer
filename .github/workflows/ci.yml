@@ -1,0 +1,199 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # New security holes and new Debian packages come without a commit.
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Keeps the caches small.
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: echo "WEEK=$(date +%G-%V)" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: check-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: check-
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Check with the oldest Rust that we promise
+        run: |
+          oldest=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup -q toolchain install "$oldest" --profile minimal
+          cargo "+$oldest" check --locked --all-targets --target-dir target/oldest
+
+  compositor:
+    name: Compositor
+    runs-on: ubuntu-24.04
+    # The system in docs/linux-host.md, with the packages that it names.
+    container: debian:trixie
+    timeout-minutes: 45
+    steps:
+      - name: Install the packages
+        run: |
+          apt-get update -q
+          apt-get install -qy --no-install-recommends ca-certificates rustup zstd \
+            git build-essential pkgconf libclang-dev libavcodec-dev libgbm-dev libxkbcommon-dev
+          rustup -q toolchain install stable --profile minimal -c clippy
+          echo "WEEK=$(date +%G-%V)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: compositor-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: compositor-
+      - run: cargo clippy --locked --all-targets -p roamer-compositor -- -D warnings
+      - run: cargo test --locked -p roamer-compositor
+      - name: Check with the oldest Rust that we promise
+        run: |
+          oldest=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' crates/compositor/Cargo.toml)
+          rustup -q toolchain install "$oldest" --profile minimal
+          cargo "+$oldest" check --locked --all-targets -p roamer-compositor --target-dir target/oldest
+
+  end-to-end:
+    name: End to end
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/image
+        with:
+          name: host
+      - uses: ./.github/actions/image
+        with:
+          name: client
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/roamer/host/opt
+            target
+          key: end-to-end-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: end-to-end-
+      - run: cargo build --locked
+      - run: dev/compositor/build.sh build --locked -p roamer-compositor
+      # At the same time they would be too slow for the few cores here.
+      - name: Test the parts one by one
+        run: |
+          status=0
+          for part in use cut share sound play; do
+            dev/e2e/run.sh "$part" || status=1
+          done
+          exit $status
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: end-to-end
+          path: |
+            target/e2e/**/*.log
+            target/e2e/**/*.png
+
+  windows:
+    name: Windows agent in Wine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/image
+        with:
+          name: windows
+      - uses: ./.github/actions/image
+        with:
+          name: client
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cache/roamer/windows/opt
+            target
+          key: windows-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-
+      - run: dev/windows/build.sh clippy --locked --all-targets -p roamer-agent -- -D warnings
+      - run: dev/windows/test.sh
+      - run: dev/e2e/windows.sh
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: |
+            target/e2e/windows/log
+            target/e2e/windows/*.png
+      - name: Build the tests for a real Windows
+        run: |
+          mkdir tests
+          dev/windows/build.sh test --locked --no-run -p roamer-agent --message-format=json \
+            | jq -r 'select(.profile.test and .executable) | .executable' \
+            | sed "s|^/src/||" | xargs -I{} cp {} tests/
+          ls -l tests
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-tests
+          path: tests
+          if-no-files-found: error
+
+  real-windows:
+    name: Windows agent on Windows Server
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-tests
+      - shell: pwsh
+        run: |
+          foreach ($test in Get-ChildItem *.exe) {
+            & $test.FullName
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+
+  dependencies:
+    name: Dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Reads deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          arguments: --all-features --locked

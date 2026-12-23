@@ -1,0 +1,40 @@
+# What cargo deny checks: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# The systems that Roamer is built for.
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-gnu"]
+
+[advisories]
+# Both come with opaque-ke. Only its pre-releases use versions with the fixes.
+# Remove these once there is a new release.
+ignore = [
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint is for curves other than Ristretto255, the one that pairing uses. No program contains its code" },
+  { id = "RUSTSEC-2026-0620", reason = "only affects builds with a nightly compiler. Roamer is built with the stable one" },
+]
+
+[licenses]
+# All of these fit both Apache-2.0 and GPL-3.0-or-later. The MPL covers only the
+# files of the crates that have it.
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "MIT",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "WTFPL",
+  "Zlib",
+]
+# Only the compositor may be under the GPL.
+exceptions = [{ crate = "roamer-compositor", allow = ["GPL-3.0-or-later"] }]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

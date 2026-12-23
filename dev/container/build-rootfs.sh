@@ -39,7 +39,11 @@ tarball=$(mktemp -p "$cache" "$image.XXXXXX.tar")
 trap 'rm -f "$tarball"' EXIT
 include=$(grep -vE '^\s*(#|$)' "$packages" | paste -sd,)
 
-"$mmdebstrap" --mode=unshare --variant=apt --format=tar \
+# On Ubuntu mmdebstrap does not find the keys of Debian by itself.
+keys=/usr/share/keyrings/debian-archive-keyring.gpg
+[ -r $keys ] || { echo "$keys is missing. It is in the package debian-archive-keyring" >&2; exit 1; }
+
+"$mmdebstrap" --mode=unshare --variant=apt --format=tar --keyring="$keys" \
 	--aptopt='APT::Install-Recommends "false"' \
 	--include="$include" \
 	"$suite" "$tarball" "deb http://deb.debian.org/debian $suite main"

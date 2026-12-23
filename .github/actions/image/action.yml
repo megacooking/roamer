@@ -1,0 +1,58 @@
+name: Container image
+description: Makes an image of dev/container ready, from the cache if it is there
+
+inputs:
+  name:
+    description: host, client or windows
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Allow containers without root
+      shell: bash
+      run: |
+        # Ubuntu keeps programs without a profile from using user namespaces.
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        sudo apt-get update -q
+        sudo apt-get install -qy --no-install-recommends \
+          bubblewrap debian-archive-keyring mmdebstrap rsync uidmap zstd
+        # The containers do not see the environment, but cargo reads this there.
+        mkdir -p .cargo
+        printf '[build]\nincremental = false\n[profile.dev]\ndebug = false\n' > .cargo/config.toml
+        # A new week brings new packages.
+        echo "WEEK=$(date +%G-%V)" >> "$GITHUB_ENV"
+
+    - id: cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/image-${{ inputs.name }}.tar.zst
+        key: image-${{ inputs.name }}-${{ env.WEEK }}-${{ hashFiles('dev/container/build-rootfs.sh', format('dev/container/packages-{0}.txt', inputs.name)) }}
+
+    # The files belong to many users, which only tar inside the namespace can keep.
+    - name: Build the image
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        dev/container/build-rootfs.sh ${{ inputs.name }}
+        unshare --map-auto --map-root-user \
+          tar -C ~/.cache/roamer/${{ inputs.name }} --numeric-owner -cf - . \
+          | zstd -q -T0 -o ~/image-${{ inputs.name }}.tar.zst
+
+    - if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/image-${{ inputs.name }}.tar.zst
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    - name: Unpack the image
+      if: steps.cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        mkdir -p ~/.cache/roamer/${{ inputs.name }}
+        zstd -qdc ~/image-${{ inputs.name }}.tar.zst | unshare --map-auto --map-root-user \
+          tar -C ~/.cache/roamer/${{ inputs.name }} --numeric-owner -xpf -
+
+    - name: Free the disk
+      shell: bash
+      run: rm ~/image-${{ inputs.name }}.tar.zst
