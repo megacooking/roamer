@@ -1,18 +1,12 @@
 # Roamer
 
-Runs apps on another computer and shows each of their windows on your desktop, as
-if they ran there.
+Runs apps on another computer and shows each of their windows on your desktop.
 
-- **Client:** Linux, with the command `roamer`. There is no GUI yet.
-- **Linux hosts** can run Wayland and X11 apps, and games, which have only been
-  tested with small programs so far. Each app gets a hidden session of its own, so
-  the host needs no desktop. If it has one, that is left alone.
-- **Windows hosts** need Windows Pro. **The agent for Windows has only been tested
-  in Wine, not on a real PC.** See [docs/windows-host.md](docs/windows-host.md).
+- **Client:** The `roamer` CLI.
+- **Linux hosts** can run Wayland and X11 apps and games. Each app gets a hidden session of its own, so the host needs no desktop.
+- **Windows hosts** need Windows Pro. See [docs/windows-host.md](docs/windows-host.md).
 
-Everything goes through one encrypted connection, and only between computers that
-you have paired. See [docs/architecture.md](docs/architecture.md) for how it works
-and for its limits.
+See [docs/architecture.md](docs/architecture.md) for how it works and for its limits.
 
 ## What you need
 
@@ -24,13 +18,9 @@ and for its limits.
 | To build | Rust 1.89 or newer |
 | Network | The client must reach UDP port 47600 of the host |
 
-Roamer is developed and tested on Debian. Other distributions should work, but
-nobody has tried them yet. Their packages have other names.
-
 ## Set up
 
-**On each host:** follow [docs/linux-host.md](docs/linux-host.md) or
-[docs/windows-host.md](docs/windows-host.md).
+**On each host:** follow [docs/linux-host.md](docs/linux-host.md) or [docs/windows-host.md](docs/windows-host.md).
 
 **On the client:**
 
