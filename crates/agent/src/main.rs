@@ -32,15 +32,19 @@ struct Arguments {
     /// How to run apps
     #[arg(long, global = true, hide = true, default_value = DEFAULT_BACKEND)]
     backend: BackendKind,
-    /// The Weston that `weston/build.sh` has built
+    /// The compositor [default: roamer-compositor beside this program]
     #[cfg(target_os = "linux")]
-    #[arg(
-        long,
-        global = true,
-        value_name = "PROGRAM",
-        default_value = "/opt/weston/bin/weston"
-    )]
-    weston: PathBuf,
+    #[arg(long, global = true, value_name = "PROGRAM")]
+    compositor: Option<PathBuf>,
+    /// Which GPU sessions use: auto, none, or the path of a render node
+    #[cfg(target_os = "linux")]
+    #[arg(long, global = true, default_value = "auto")]
+    gpu: String,
+    /// The most frames per second that a window can show
+    #[cfg(target_os = "linux")]
+    #[arg(long, global = true, value_name = "NUMBER", default_value_t = 60)]
+    #[arg(value_parser = clap::value_parser!(u32).range(1..=1000))]
+    max_fps: u32,
     /// The size of text in GTK apps, and of everything in Qt apps, in percent. For
     /// a client with a high-resolution screen. Other apps ignore it
     #[cfg(target_os = "linux")]
@@ -130,21 +134,28 @@ fn main() -> Result<()> {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
     let store = Store::open(&state)?;
-    let backend = make_backend(&arguments, &store);
+    let backend = make_backend(&arguments, &store)?;
     tokio::runtime::Runtime::new()?.block_on(run(arguments.command, store, backend))
 }
 
-fn make_backend(arguments: &Arguments, #[allow(unused)] store: &Store) -> Arc<dyn Backend> {
-    match arguments.backend {
+fn make_backend(arguments: &Arguments, #[allow(unused)] store: &Store) -> Result<Arc<dyn Backend>> {
+    Ok(match arguments.backend {
         BackendKind::Fake => Arc::new(FakeBackend::new(&[("fake.editor", "Fake Editor")])),
         #[cfg(target_os = "linux")]
         BackendKind::Linux => Arc::new(LinuxBackend::new(Options {
-            weston: arguments.weston.clone(),
+            compositor: match &arguments.compositor {
+                Some(program) => program.clone(),
+                None => std::env::current_exe()
+                    .context("could not find this program's directory. Use --compositor")?
+                    .with_file_name("roamer-compositor"),
+            },
+            gpu: arguments.gpu.clone(),
+            max_fps: arguments.max_fps,
             scale_percent: arguments.scale,
         })),
         #[cfg(windows)]
         BackendKind::Windows => Arc::new(WindowsBackend::new(store.clone())),
-    }
+    })
 }
 
 async fn run(command: Command, store: Store, backend: Arc<dyn Backend>) -> Result<()> {
@@ -204,7 +215,7 @@ fn run_service(arguments: Arguments, state: PathBuf, listen: SocketAddr) -> Resu
                 .init();
             std::panic::set_hook(Box::new(|panic| tracing::error!("{panic}")));
             let store = Store::open(&state)?;
-            let backend = make_backend(&arguments, &store);
+            let backend = make_backend(&arguments, &store)?;
             let stop = async {
                 let _ = stopped.await;
                 Ok(())

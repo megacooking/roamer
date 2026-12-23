@@ -49,7 +49,7 @@ def connect(path):
 
 
 def processes():
-    names = "^(weston.*|Xwayland|dbus-daemon|mousepad|xterm|bash|gnome-t.*|dconf.*|pipewire|wireplumber|paplay|pw-.*)$"
+    names = "^(roamer-composi.*|Xwayland|dbus-daemon|mousepad|xterm|bash|gnome-t.*|dconf.*|pipewire|wireplumber|paplay|pw-.*)$"
     return [line for line in output("ps", "-eo", "uid,pid,comm").splitlines() if re.search(names, line.split()[2])]
 
 
@@ -69,11 +69,13 @@ def access():
         problems.append(f"UDP sockets: {udp}")
     if root := [line for line in processes() if line.split()[0] != "1000"]:
         problems.append(f"not the user's processes: {root}")
-    sockets = ("rdp", "wayland-0", "bus", "pulse/native", "pipewire-0", "weston-sound")
+    sockets = ("rdp", "wayland-0", "bus", "pulse/native", "pipewire-0", "sound")
     private = [f"{d}/{name}" for d in glob.glob(SESSIONS + "/*") for name in sockets]
     private = [p for p in private if os.path.exists(p)]
     numbers = [os.path.basename(p)[1:] for p in glob.glob("/tmp/.X11-unix/X*")]
-    shared = [f"{prefix}/tmp/.X11-unix/X{n}" for n in numbers for prefix in ("", "\0")]
+    shared = [f"/tmp/.X11-unix/X{n}" for n in numbers]
+    if abstract := [line for line in open("/proc/net/unix") if "@" in line and "X11" in line]:
+        problems.append(f"sockets without a file, which anybody can reach: {abstract}")
     if len(private) < 12 or len(numbers) < 2:
         problems.append(f"expected two sessions: {private} {numbers}")
     for path in private:
@@ -109,8 +111,8 @@ def stop():
 
 def logs():
     """For whoever looks into a failure."""
-    for path in glob.glob(SESSIONS + "/*/weston.log"):
-        shutil.copy(path, f"/share/weston-{path.split('/')[-2]}.log")
+    for path in glob.glob(SESSIONS + "/*/compositor.log"):
+        shutil.copy(path, f"/share/compositor-{path.split('/')[-2]}.log")
     return []
 
 

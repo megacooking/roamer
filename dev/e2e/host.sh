@@ -24,5 +24,5 @@ printf '[Desktop Entry]\nType=Application\nName=Tone\nExec=xterm -T Tone -e pyth
 as_dev $agent publish tone org.xfce.mousepad debian-xterm org.gnome.TextEditor org.gnome.Terminal
 as_dev $agent apps
 as_dev $agent pair | sed -n 's/Pairing code: //p' > /share/code
-as_dev $agent serve --listen 127.0.0.1:47600 $AGENT_OPTIONS &
+as_dev $agent serve --listen 127.0.0.1:47600 --compositor /bin-host/roamer-compositor $AGENT_OPTIONS &
 exec python3 /e2e/check.py

@@ -100,14 +100,16 @@ def use():
     screen.keys("Control_L+a")
     screen.keys("Control_L+c")
     paste = ["xclip", "-o", "-selection", "clipboard"]
-    copied = subprocess.run(paste, capture_output=True, text=True, timeout=10).stdout
-    assert copied == "kept text", copied
+    end = time.time() + 3
+    while (copied := subprocess.run(paste, capture_output=True, text=True, timeout=10)).stdout != "kept text":
+        assert time.time() < end, copied
+        time.sleep(0.1)
     passed("menus, dialogs and copying to this side work")
     terminal = Shown("launch", "box", "debian-xterm")
     windows = screen.wait_for(lambda w: len(w) == 2, "two windows")
     # Both are in the middle of the screen. Pull the upper one away by its title.
     _, x, y, w, h = next(w for w in windows if "Mousepad" not in w[0])
-    screen.drag(x + w // 3, y + 46, x + w // 3 + 380, y + 46 + 200)
+    screen.drag(x + w // 3, y + 15, x + w // 3 + 380, y + 15 + 200)
     windows = screen.wait_for(lambda w: len(w) == 2, "both windows after the move")
     screen.shot("1-two-apps")
     moved = next(w for w in windows if "Mousepad" not in w[0])
@@ -172,7 +174,8 @@ def share():
     assert first.id != other.id
     windows = screen.wait_for(lambda w: len(w) == 2, "two windows of the text editor")
     _, x, y, w, h = windows[0]
-    screen.drag(x + w // 3, y + 78, x + w // 3 - 250, y + 78 + 150)
+    screen.drag(x + w // 3, y + 20, x + w // 3 - 250, y + 20 + 150)
+    screen.wait_for(lambda w: len({at[1:3] for at in w}) == 2, "one of them after the move")
     screen.shot("3-single-instance")
     ask("access")
     passed("nothing listens on the network, and another local user gets in nowhere")

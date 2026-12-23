@@ -1,4 +1,4 @@
-//! One session: a private directory, Weston, a D-Bus session and the app.
+//! One session: a private directory, a compositor, a D-Bus session and the app.
 
 use std::{
     collections::BTreeMap,
@@ -22,8 +22,9 @@ use roamer_protocol::{
 };
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::{
+    io::{AsyncBufReadExt, BufReader},
     net::UnixStream,
-    process::{Child, Command},
+    process::{Child, ChildStdout, Command},
     sync::watch,
     time::{sleep, timeout},
 };
@@ -46,6 +47,7 @@ const END_TIMEOUT: Duration = Duration::from_secs(5);
 const HAND_OVER: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
 const WAYLAND_SOCKET: &str = "wayland-0";
+const LOG: &str = "compositor.log";
 /// Set for the app only, so that its processes can be found in `/proc`.
 const MARKER: &str = "ROAMER_SESSION";
 /// These point at the host's own desktop or at the program that started the agent.
@@ -101,14 +103,14 @@ pub struct Running {
 /// The processes of a session. If starting fails halfway, dropping this kills them.
 struct Processes {
     marks: Marks,
-    /// The number of the X11 display, for example `:1`.
+    /// The number of the X11 display, for example `:1`. Empty if there is none.
     display: String,
     // Fields are dropped in this order, so the directory goes last.
     app: Option<Child>,
     /// Missing if the host has no PipeWire. Apps are silent then.
     sound: Option<Sound>,
     bus: Option<Child>,
-    weston: Child,
+    compositor: Child,
     directory: Directory,
 }
 
@@ -125,17 +127,19 @@ impl Running {
         let rdp_socket = path.join("rdp");
         let listener = UnixListener::bind(&rdp_socket).map_err(failed("open a socket"))?;
         let certificate = write_certificate(&path)?;
-        let weston = start_weston(options, &path, listener.into())?;
+        let pipe = sound::make_pipe(&path).map_err(failed("make a pipe for the sound"))?;
+        let mut compositor = start_compositor(options, &path, &pipe, listener.into())?;
+        let ready = compositor.stdout.take().expect("it is piped");
         let mut processes = Processes {
             marks: Marks::new(&id, &path),
             display: String::new(),
             app: None,
             sound: None,
             bus: None,
-            weston,
+            compositor,
             directory,
         };
-        if let Err(error) = processes.start(options, &launcher, &id).await {
+        if let Err(error) = processes.start(options, &launcher, &id, &pipe, ready).await {
             processes.end().await;
             return Err(error);
         }
@@ -143,7 +147,7 @@ impl Running {
         let details = rdp::Details {
             certificates: vec![certificate],
             program: "session".to_owned().try_into().expect("a valid name"),
-            // Weston has no login. The agent decides who may connect.
+            // The compositor has no login. The agent decides who may connect.
             account: None,
         };
         let running = Arc::new(Self {
@@ -175,10 +179,10 @@ impl Running {
         &self.session
     }
 
-    /// Connects to Weston and disconnects whoever was connected before.
+    /// Connects to the compositor and disconnects whoever was connected before.
     pub async fn attach(&self) -> Result<UnixStream, BackendError> {
         let could_not = failed("connect to the session");
-        // The old connection has to be gone first, because Weston serves only one.
+        // The old connection has to be gone first, because the compositor serves only one.
         let previous = self.current().take();
         if let Some(previous) = previous {
             let _ = previous.shutdown(std::net::Shutdown::Both);
@@ -227,54 +231,61 @@ impl Processes {
         options: &Options,
         launcher: &Launcher,
         id: &str,
+        pipe: &Path,
+        ready: ChildStdout,
     ) -> Result<(), BackendError> {
-        let environment = self.wait_for_weston(options).await?;
+        self.wait_for_compositor(ready).await?;
+        let environment = self.environment(options);
         self.start_bus(&environment).await?;
-        match Sound::start(self.path(), &environment).await {
+        match Sound::start(self.path(), pipe, &environment).await {
             Ok(sound) => self.sound = Some(sound),
             Err(error) => warn!(%error, "this session has no sound"),
         }
         self.start_app(&environment, launcher, id).await
     }
 
-    /// Waits until apps can connect. Returns the environment for them.
-    async fn wait_for_weston(&mut self, options: &Options) -> Result<Environment, BackendError> {
-        let log = self.path().join("weston.log");
-        let socket = self.path().join(WAYLAND_SOCKET);
-        let started = Instant::now();
-        let display = loop {
-            if let Ok(Some(status)) = self.weston.try_wait() {
-                let last = fs::read_to_string(&log).unwrap_or_default();
-                let last = last.lines().last().unwrap_or_default().to_owned();
-                warn!(%status, last, "Weston did not start");
-                return Err(BackendError::Failed("Weston did not start".to_owned()));
+    /// Waits until apps can connect.
+    async fn wait_for_compositor(&mut self, ready: ChildStdout) -> Result<(), BackendError> {
+        let mut line = String::new();
+        let mut ready = BufReader::new(ready);
+        let read = timeout(START_TIMEOUT, ready.read_line(&mut line)).await;
+        let problem = match read {
+            Ok(Ok(_)) if line.trim_end() == "ready" => {
+                warn!("this session has no Xwayland, so X11 apps cannot run");
+                return Ok(());
             }
-            let text = fs::read_to_string(&log).unwrap_or_default();
-            if let Some(display) = x_display(&text).filter(|_| socket.exists()) {
-                break display;
+            Ok(Ok(_)) if line.starts_with("ready :") => {
+                line["ready ".len()..]
+                    .trim_end()
+                    .clone_into(&mut self.display);
+                return Ok(());
             }
-            if started.elapsed() > START_TIMEOUT {
-                return Err(BackendError::Failed(
-                    "Weston took too long to start".to_owned(),
-                ));
-            }
-            sleep(POLL).await;
+            Ok(_) => "the compositor did not start",
+            Err(_) => "the compositor took too long to start",
         };
-        self.display.clone_from(&display);
+        let log = fs::read_to_string(self.path().join(LOG)).unwrap_or_default();
+        let last = log.lines().last().unwrap_or_default();
+        warn!(last, "{problem}");
+        Err(BackendError::Failed(problem.to_owned()))
+    }
+
+    /// What apps need to find their session.
+    fn environment(&self, options: &Options) -> Environment {
         let mut environment = inherited_environment();
         let mut set = |name: &str, value: OsString| environment.insert(name.into(), value);
         set("XDG_RUNTIME_DIR", self.path().into());
         set("WAYLAND_DISPLAY", WAYLAND_SOCKET.into());
-        set("DISPLAY", display.into());
+        if !self.display.is_empty() {
+            set("DISPLAY", self.display.clone().into());
+        }
         set("XDG_SESSION_TYPE", "wayland".into());
         set("DBUS_SESSION_BUS_ADDRESS", bus_address(self.path()));
         if options.scale_percent != 100 {
-            // Weston's own scaling does not work with xfreerdp3 for X11 apps.
             let scale = format!("{:.2}", f32::from(options.scale_percent) / 100.0);
             set("GDK_DPI_SCALE", scale.clone().into());
             set("QT_SCALE_FACTOR", scale.into());
         }
-        Ok(environment)
+        environment
     }
 
     async fn start_bus(&mut self, environment: &Environment) -> Result<(), BackendError> {
@@ -344,7 +355,9 @@ impl Processes {
             &self.display,
         );
         tokio::select! {
-            status = self.weston.wait() => warn!(status = %show(status), "Weston ended by itself"),
+            status = self.compositor.wait() => {
+                warn!(status = %show(status), "the compositor ended by itself");
+            }
             _ = state.wait_for(|state| *state != State::Running) => {}
             () = app => {}
         }
@@ -363,9 +376,9 @@ impl Processes {
             sleep(POLL).await;
         }
         signal_all(ours, Signal::KILL);
-        // Weston removes its X11 socket and lock file if it can end by itself.
+        // The compositor removes its X11 socket and lock file if it can end by itself.
         let sound = self.sound.iter_mut().flat_map(|sound| &mut sound.programs);
-        for child in sound.chain(&mut self.bus).chain([&mut self.weston]) {
+        for child in sound.chain(&mut self.bus).chain([&mut self.compositor]) {
             if let Some(pid) = child.id().and_then(|id| Pid::from_raw(id.cast_signed())) {
                 let _ = kill_process(pid, Signal::TERM);
             }
@@ -448,7 +461,7 @@ fn failed(what: &'static str) -> impl Fn(io::Error) -> BackendError {
 }
 
 /// Makes a directory that no other user can open. That protects the sockets in
-/// it, because Weston lets in everyone who can reach its RDP socket.
+/// it, because the compositor lets in everyone who can reach its RDP socket.
 fn make_directory(id: &str) -> io::Result<Directory> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|path| !path.is_empty());
     let runtime = runtime.ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is not set"))?;
@@ -472,60 +485,44 @@ fn write_certificate(directory: &Path) -> Result<Fingerprint, BackendError> {
     Ok(Fingerprint::of(made.cert.der()))
 }
 
-fn start_weston(
+fn start_compositor(
     options: &Options,
     directory: &Path,
+    sound: &Path,
     listener: OwnedFd,
 ) -> Result<Child, BackendError> {
     const LISTENER: i32 = 3;
-    let option = |name: &str, file: &str| {
-        let mut option = OsString::from(name);
-        option.push(directory.join(file));
-        option
-    };
-    let mut command = Command::new(&options.weston);
+    let log = fs::File::create(directory.join(LOG)).map_err(failed("write a log"))?;
+    let mut command = Command::new(&options.compositor);
     command
-        .args([
-            "--backend=rdp-backend.so",
-            "--shell=rdprail-shell.so",
-            "--xwayland",
-        ])
-        .args(["--no-config", "--idle-time=0"])
-        .arg(format!("--socket={WAYLAND_SOCKET}"))
-        .arg(option("--rdp-tls-cert=", "rdp.crt"))
-        .arg(option("--rdp-tls-key=", "rdp.key"))
-        .arg(option("--log=", "weston.log"))
+        // An inherited socket, so that it opens none for the network.
+        .args(["--rdp-fd", &LISTENER.to_string()])
+        .args(["--socket", WAYLAND_SOCKET])
+        .args(["--gpu", &options.gpu])
+        .args(["--max-fps", &options.max_fps.to_string()])
+        .arg("--certificate")
+        .arg(directory.join("rdp.crt"))
+        .arg("--key")
+        .arg(directory.join("rdp.key"))
+        .arg("--sound")
+        .arg(sound)
         .env_clear()
         .envs(inherited_environment())
         .env("XDG_RUNTIME_DIR", directory)
-        // An inherited socket. Without it Weston would listen on the network.
-        .env("USE_VSOCK", LISTENER.to_string())
-        .env("WLOG_LEVEL", "ERROR")
-        .env("WESTON_RDP_AUDIO_PLAYBACK", "true")
-        .env("PULSE_AUDIO_RDP_SINK", sound::weston_socket(directory))
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        // It has a log of its own.
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(log)
         .kill_on_drop(true);
-    // These belong to WSL, or change window titles.
-    for name in [
-        "WESTON_RDP_APPEND_DISTRONAME_TITLE",
-        "WESTON_RDP_APPLIST",
-        "WESTON_RDP_AUDIO_CAPTURE",
-        "WESTON_RDP_COPY_WARNING_TITLE",
-        "WESTON_RDP_SHARED_MEMORY",
-    ] {
-        command.env(name, "false");
-    }
     let mapping = FdMapping {
         parent_fd: listener,
         child_fd: LISTENER,
     };
     let mapped = command.fd_mappings(vec![mapping]);
     mapped.map_err(|error| BackendError::Failed(error.to_string()))?;
-    let what = "start Weston. Build it with weston/build.sh";
-    command.spawn().map_err(failed(what))
+    let program = options.compositor.display();
+    command
+        .spawn()
+        .map_err(|error| BackendError::Failed(format!("could not start {program}: {error}")))
 }
 
 fn inherited_environment() -> Environment {
@@ -538,14 +535,6 @@ fn bus_address(directory: &Path) -> OsString {
     let mut address = OsString::from("unix:path=");
     address.push(directory.join("bus"));
     address
-}
-
-/// Finds the number of the X11 display, for example `:1`, in Weston's log.
-fn x_display(log: &str) -> Option<String> {
-    let (_, rest) = log.split_once("xserver listening on display ")?;
-    // Without the line's end the number could still be incomplete.
-    let (display, _) = rest.split_once('\n')?;
-    Some(display.trim().to_owned())
 }
 
 /// Finds this user's processes that were started with a matching variable.
@@ -572,13 +561,6 @@ fn signal_all(matches: impl Fn(&[u8]) -> bool, signal: Signal) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_display_is_read_only_from_a_complete_line() {
-        assert_eq!(x_display("x\nxserver listening on display :1"), None);
-        let log = "[1] xserver listening on display :12\nmore\n";
-        assert_eq!(x_display(log).as_deref(), Some(":12"));
-    }
 
     #[test]
     fn a_service_belongs_to_one_session() {

@@ -1,4 +1,4 @@
-//! Runs each app in a Weston of its own, and never on the host's desktop.
+//! Runs each app in a compositor of its own, and never on the host's desktop.
 
 use std::{
     collections::BTreeMap,
@@ -20,8 +20,11 @@ use session::Running;
 /// What the host's owner can choose.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// The patched Weston from `weston/build.sh`.
-    pub weston: PathBuf,
+    /// The program `roamer-compositor`.
+    pub compositor: PathBuf,
+    /// What the compositor takes for `--gpu`.
+    pub gpu: String,
+    pub max_fps: u32,
     /// The size of text and, where the toolkit can do it, of everything else.
     pub scale_percent: u16,
 }
