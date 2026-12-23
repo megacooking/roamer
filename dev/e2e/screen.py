@@ -1,0 +1,100 @@
+"""Real input events and screenshots for the client container's X server."""
+import subprocess, time
+
+from Xlib import X, XK, display
+from Xlib.ext import xtest
+
+
+class Screen:
+    def __init__(self):
+        self.d = display.Display()
+
+    def key(self, code, down):
+        xtest.fake_input(self.d, X.KeyPress if down else X.KeyRelease, code)
+        self.d.sync()
+        time.sleep(0.02)
+
+    def code(self, keysym):
+        code = self.d.keysym_to_keycode(keysym)
+        return code, self.d.keycode_to_keysym(code, 0) != keysym
+
+    def keys(self, combination):
+        codes = [self.code(XK.string_to_keysym(name))[0] for name in combination.split("+")]
+        for code in codes:
+            self.key(code, True)
+        for code in reversed(codes):
+            self.key(code, False)
+        time.sleep(0.3)
+
+    def type(self, text):
+        shift = self.code(XK.XK_Shift_L)[0]
+        for character in text:
+            code, shifted = self.code(ord(character))
+            if shifted:
+                self.key(shift, True)
+            self.key(code, True)
+            self.key(code, False)
+            if shifted:
+                self.key(shift, False)
+        time.sleep(0.3)
+
+    def click(self, x, y):
+        xtest.fake_input(self.d, X.MotionNotify, x=x, y=y)
+        self.d.sync()
+        time.sleep(0.1)
+        for event in (X.ButtonPress, X.ButtonRelease):
+            xtest.fake_input(self.d, event, 1)
+            self.d.sync()
+            time.sleep(0.05)
+        time.sleep(0.3)
+
+    def drag(self, x1, y1, x2, y2):
+        xtest.fake_input(self.d, X.MotionNotify, x=x1, y=y1)
+        self.d.sync()
+        time.sleep(0.2)
+        xtest.fake_input(self.d, X.ButtonPress, 1)
+        for step in range(1, 21):
+            x, y = x1 + (x2 - x1) * step // 20, y1 + (y2 - y1) * step // 20
+            xtest.fake_input(self.d, X.MotionNotify, x=x, y=y)
+            self.d.sync()
+            time.sleep(0.02)
+        time.sleep(0.2)
+        xtest.fake_input(self.d, X.ButtonRelease, 1)
+        self.d.sync()
+        time.sleep(0.5)
+
+    def windows(self):
+        """The visible app windows, as (title, x, y, width, height)."""
+        found = []
+
+        def walk(window):
+            for child in window.query_tree().children:
+                size, name = child.get_geometry(), child.get_wm_class()
+                if name and name[0] == "RAIL" and size.width > 1:
+                    if child.get_attributes().map_state == X.IsViewable:
+                        at = child.translate_coords(self.d.screen().root, 0, 0)
+                        name = child.get_full_property(self.d.intern_atom("_NET_WM_NAME"), 0)
+                        title = name.value.decode() if name else child.get_wm_name()
+                        found.append((title, -at.x, -at.y, size.width, size.height))
+                walk(child)
+
+        walk(self.d.screen().root)
+        return found
+
+    def wait_for(self, check, what, seconds=12):
+        """Waits until `check` holds and no window moves any more."""
+        end = time.time() + seconds
+        windows = before = error = None
+        while time.time() < end:
+            try:
+                before, windows, error = windows, self.windows(), None
+            except Exception as problem:  # A window can vanish while it is being looked at.
+                windows, error = None, problem
+            if windows is not None and windows == before and check(windows):
+                return windows
+            time.sleep(0.4)
+        self.shot("failed")
+        raise AssertionError(f"{what}: {windows} {error!r}")
+
+    def shot(self, name):
+        subprocess.run(["import", "-window", "root", f"/share/{name}.png"], check=True)

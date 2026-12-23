@@ -62,3 +62,5 @@ xterm
 zenity
 wl-clipboard
 xclip
+# Its window belongs to a D-Bus service and not to the program that is started
+gnome-terminal

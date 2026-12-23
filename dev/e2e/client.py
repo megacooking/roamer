@@ -1,0 +1,195 @@
+"""Runs one part of the test in the client container, and looks at the result.
+
+Everything goes through `remote-app`, as it would for a user.
+"""
+import os, re, signal, subprocess, sys, time
+
+os.environ["DISPLAY"] = ":0"
+CLI = "/bin-debug/remote-app"
+quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+
+
+def run(*arguments, stdin="", ok=True):
+    done = subprocess.run([CLI, *arguments], input=stdin, capture_output=True, text=True, timeout=30)
+    text = done.stdout + done.stderr
+    print(f"$ remote-app {' '.join(arguments)}\n{text}", end="", flush=True)
+    assert (done.returncode == 0) == ok, f"exit status {done.returncode}"
+    return text
+
+
+class Shown:
+    """A `remote-app launch` or `connect` that is still running."""
+
+    def __init__(self, *arguments):
+        print(f"$ remote-app {' '.join(arguments)} &", flush=True)
+        self.process = subprocess.Popen([CLI, *arguments], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        line = self.process.stdout.readline()
+        print(line, end="", flush=True)
+        self.id = re.search(r"session (\S+)", line).group(1)
+
+    def end(self, how=None, seconds=10):
+        if how:
+            self.process.send_signal(how)
+        rest = self.process.communicate(timeout=seconds)[0]
+        print(rest, end="", flush=True)
+        return rest
+
+
+def passed(what):
+    print(f"PASS {what}\n", flush=True)
+
+
+def ask(name):
+    open(f"/share/ask-{name}", "w").close()
+    answer = f"/share/answer-{name}"
+    end = time.time() + 40
+    while not os.path.exists(answer):
+        assert time.time() < end, f"no answer to {name}"
+        time.sleep(0.1)
+    text = open(answer).read()
+    os.unlink(answer)
+    assert text == "ok", text
+
+
+def titled(part):
+    return lambda windows: any(part in window[0] for window in windows)
+
+
+subprocess.Popen(["Xvfb", ":0", "-screen", "0", "1400x900x24", "-nolisten", "tcp"], **quiet)
+while subprocess.run(["xprop", "-root"], **quiet).returncode:
+    time.sleep(0.1)
+subprocess.Popen(["openbox"], **quiet)
+subprocess.Popen([sys.executable, "/e2e/relay.py", "client"])
+from screen import Screen
+
+screen = Screen()
+time.sleep(1)
+code = open("/share/code").read()
+
+
+def use():
+    """Pairing, listing, using, reconnecting and closing."""
+    assert "root" in open("/share/as-root").read()
+    passed("the agent refuses to run as root")
+    run("pair", "127.0.0.1", "--name", "box", stdin="0000-0000\n", ok=False)
+    run("pair", "127.0.0.1", "--name", "box", stdin=code)
+    passed("pairing: a wrong code is refused and the right one works")
+    listed = run("apps", "box")
+    assert "org.xfce.mousepad" in listed and "debian-uxterm" not in listed
+    passed("only published apps are listed")
+    editor = Shown("launch", "box", "org.xfce.mousepad")
+    windows = screen.wait_for(titled("Mousepad"), "the editor shows")
+    _, x, y, w, h = windows[0]
+    screen.click(x + w // 2, y + h // 3)
+    screen.type("kept text")
+    screen.wait_for(titled("*Untitled"), "typing marks the document as changed")
+    screen.keys("Alt_L+f")
+    screen.wait_for(lambda w: len(w) == 2, "the File menu is a window of its own")
+    screen.shot("0-menu")
+    screen.keys("Escape")
+    screen.wait_for(lambda w: len(w) == 1, "the menu is gone")
+    screen.keys("Control_L+s")
+    windows = screen.wait_for(titled("Save As"), "the dialog for saving")
+    # GTK draws a shadow around it, which may be off the screen.
+    assert next(w for w in windows if "Save As" in w[0])[2] >= -40, windows
+    screen.shot("0-dialog")
+    screen.keys("Escape")
+    screen.wait_for(lambda w: len(w) == 1, "the dialog is gone")
+    screen.keys("Control_L+a")
+    screen.keys("Control_L+c")
+    paste = ["xclip", "-o", "-selection", "clipboard"]
+    copied = subprocess.run(paste, capture_output=True, text=True, timeout=10).stdout
+    assert copied == "kept text", copied
+    passed("menus, dialogs and copying to this side work")
+    terminal = Shown("launch", "box", "debian-xterm")
+    windows = screen.wait_for(lambda w: len(w) == 2, "two windows")
+    # Both are in the middle of the screen. Pull the upper one away by its title.
+    _, x, y, w, h = next(w for w in windows if "Mousepad" not in w[0])
+    screen.drag(x + w // 3, y + 46, x + w // 3 + 380, y + 46 + 200)
+    windows = screen.wait_for(lambda w: len(w) == 2, "both windows after the move")
+    screen.shot("1-two-apps")
+    moved = next(w for w in windows if "Mousepad" not in w[0])
+    assert abs(moved[1] - x - 380) < 20 and abs(moved[2] - y - 200) < 20, f"moved from {x, y} to {moved}"
+    passed("a Wayland app and an X11 app show their own windows, and typing works")
+    rest = editor.end(signal.SIGINT)
+    assert "keeps running" in rest
+    screen.wait_for(lambda w: not titled("Mousepad")(w) and len(w) == 1, "only the terminal is left")
+    assert editor.id in run("sessions", "box")
+    editor = Shown("connect", "box", editor.id)
+    screen.wait_for(titled("*Untitled"), "the changed document is back")
+    screen.shot("2-reconnected")
+    passed("disconnecting keeps the app, and it comes back with its text")
+
+    # A second connection to the same session takes it over from the first.
+    first, editor = editor, Shown("connect", "box", editor.id)
+    first.end()
+    screen.wait_for(titled("*Untitled"), "the second connection shows the document")
+    passed("a new connection replaces the old one")
+    run("close", "box", editor.id, ok=False)
+    assert editor.id in run("sessions", "box")
+    run("close", "box", editor.id, "--yes")
+    editor.end()
+    left = run("sessions", "box")
+    assert editor.id not in left and terminal.id in left
+    passed("closing needs a yes, ends one app, and leaves the other")
+
+    terminal = Shown("connect", "box", terminal.id)
+    windows = screen.wait_for(lambda w: len(w) == 1, "the terminal is back")
+    _, x, y, w, h = windows[0]
+    screen.click(x + w // 2, y + h // 2)
+    screen.type("exit")
+    screen.keys("Return")
+    assert "has ended" in terminal.end()
+    assert "Nothing is running" in run("sessions", "box")
+    passed("an app that ends by itself ends its session")
+    ask("nothing-left")
+    passed("no process, socket or file of a session is left")
+
+
+def cut():
+    """A connection that goes silent."""
+    run("pair", "127.0.0.1", "--name", "box", stdin=code)
+    editor = Shown("launch", "box", "org.xfce.mousepad")
+    _, x, y, w, h = screen.wait_for(titled("Mousepad"), "the editor shows")[0]
+    screen.click(x + w // 2, y + h // 3)
+    screen.type("kept text")
+    screen.wait_for(titled("*Untitled"), "typing marks the document as changed")
+    os.unlink("/share/cable")
+    assert "lost the connection" in editor.end(seconds=30)
+    screen.wait_for(lambda w: len(w) == 0, "nothing is shown without a connection")
+    open("/share/cable", "w").close()
+    editor = Shown("connect", "box", editor.id)
+    screen.wait_for(titled("*Untitled"), "the document is back after the cut")
+    passed("a cut connection is noticed, and the session survives it")
+
+
+def share():
+    """Several sessions beside each other, and other users of the host."""
+    run("pair", "127.0.0.1", "--name", "box", stdin=code)
+    first, other = Shown("launch", "box", "org.gnome.TextEditor"), Shown("launch", "box", "org.gnome.TextEditor")
+    assert first.id != other.id
+    windows = screen.wait_for(lambda w: len(w) == 2, "two windows of the text editor")
+    _, x, y, w, h = windows[0]
+    screen.drag(x + w // 3, y + 78, x + w // 3 - 250, y + 78 + 150)
+    screen.shot("3-single-instance")
+    ask("access")
+    passed("nothing listens on the network, and another local user gets in nowhere")
+    run("close", "box", first.id, "--yes")
+    assert other.id in run("sessions", "box")
+    passed("a single-instance app runs twice, once in each session")
+    console = Shown("launch", "box", "org.gnome.Terminal")
+    screen.wait_for(titled("Terminal"), "the window of a D-Bus service")
+    time.sleep(4)
+    screen.shot("4-dbus-service")
+    assert console.id in run("sessions", "box")
+    passed("an app that hands over to a D-Bus service keeps its session")
+    ask("stop")
+    passed("a stopped agent leaves nothing behind")
+
+
+try:
+    {"use": use, "cut": cut, "share": share}[sys.argv[1]]()
+except BaseException:
+    ask("logs")
+    raise
+print("ALL PASSED")

@@ -1,0 +1,44 @@
+#!/bin/bash
+# Tests the agent and the client in containers, with real apps, Weston and
+# xfreerdp3. Needs both images from dev/container/build-rootfs.sh, and Weston in
+# the host image. The parts run at the same time, each with its own containers.
+#
+#   dev/e2e/run.sh [use] [cut] [share]
+#
+# Screenshots and logs go to target/e2e/<part>.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+[ $# -gt 0 ] || set -- use cut share
+cargo build -q
+
+part() {
+	local share=$PWD/target/e2e/$1 host status=0
+	rm -rf "$share"
+	mkdir -p "$share"
+	chmod 777 "$share"
+	touch "$share/cable"
+	chmod 666 "$share/cable"
+	local common=(--bind "$PWD/dev/e2e:/e2e" --bind "$PWD/target/debug:/bin-debug" --bind "$share:/share")
+	timeout 110 dev/container/run.sh --user root "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" \
+		host sh /e2e/host.sh > "$share/host.log" 2>&1 &
+	host=$!
+	for _ in $(seq 100); do [ -s "$share/code" ] && break; sleep 0.1; done
+	timeout 100 dev/container/run.sh "${common[@]}" --setenv XDG_STATE_HOME=/tmp/state \
+		--setenv "RUST_LOG=${RUST_LOG:-warn}" --setenv PYTHONDONTWRITEBYTECODE=1 \
+		client python3 /e2e/client.py "$1" > "$share/client.log" 2>&1 || status=$?
+	kill $host 2>/dev/null || true
+	wait $host 2>/dev/null || true
+	grep '^PASS' "$share/client.log" || true
+	if [ $status -ne 0 ]; then
+		echo "FAIL $1. See $share"
+		tail -n 5 "$share/client.log"
+	fi
+	return $status
+}
+
+pids=()
+for name; do part "$name" & pids+=($!); done
+status=0
+for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+[ $status -ne 0 ] || echo "ALL PASSED"
+exit $status

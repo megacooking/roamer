@@ -12,6 +12,8 @@ xwayland
 # Nested KWin drops synthetic input, so the interaction tests use Xvfb and openbox
 xvfb
 openbox
+# Input and window positions for dev/e2e
+python3-xlib
 xauth
 dbus
 dbus-user-session
