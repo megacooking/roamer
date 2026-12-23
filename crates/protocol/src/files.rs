@@ -1,8 +1,8 @@
 //! JSON files in a directory that only this user can read.
 
 use std::{
-    fs::{self, File},
-    io,
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -73,7 +73,8 @@ impl PrivateDirectory {
         let json = serde_json::to_vec_pretty(&value).map_err(|error| failed(error.into()))?;
         // A rename replaces the file in one step, so readers never see half of it.
         let new = path.with_extension("new");
-        fs::write(&new, json).map_err(failed)?;
+        let mut file = private_file().truncate(true).open(&new).map_err(failed)?;
+        file.write_all(&json).map_err(failed)?;
         fs::rename(&new, &path).map_err(failed)?;
         Ok(result)
     }
@@ -82,12 +83,19 @@ impl PrivateDirectory {
     fn lock(&self) -> Result<File, FileError> {
         let path = self.0.join("lock");
         let failed = |source| failed(&path, source);
-        let mut options = File::options();
-        options.create(true).truncate(false).write(true);
-        let file = options.open(&path).map_err(failed)?;
+        let file = private_file().open(&path).map_err(failed)?;
         file.lock().map_err(failed)?;
         Ok(file)
     }
+}
+
+/// The directory already keeps others out. This still holds if its mode changes.
+fn private_file() -> OpenOptions {
+    let mut options = File::options();
+    options.create(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
 }
 
 fn failed(path: &Path, source: io::Error) -> FileError {
@@ -123,6 +131,11 @@ mod tests {
             }
         });
         assert_eq!(directory.read::<u32>("n.json").unwrap(), 8);
+        let file = parent.path().join("state/n.json");
+        assert_eq!(
+            fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]

@@ -2,5 +2,7 @@
 
 pub mod backend;
 pub mod fake;
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod server;
 pub mod store;

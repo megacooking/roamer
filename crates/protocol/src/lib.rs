@@ -6,12 +6,14 @@
 //! - [`identity`]: the certificate each side is known by.
 //! - [`transport`]: QUIC settings that pin those certificates.
 //! - [`pairing`]: how a one-time code makes both sides trust each other.
+//! - [`rdp`]: the connection details of the one backend there is so far.
 
 pub mod files;
 pub mod frame;
 pub mod identity;
 pub mod message;
 pub mod pairing;
+pub mod rdp;
 pub mod transport;
 
 /// The protocol version this build speaks.

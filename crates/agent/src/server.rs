@@ -81,9 +81,10 @@ impl Agent {
         }
     }
 
-    /// Disconnects every client. Sessions belong to the backend and go on.
+    /// Disconnects every client and stops the backend.
     pub async fn stop(&self) {
         self.endpoint.close(0_u8.into(), b"the agent is stopping");
+        self.shared.backend.stop().await;
         self.endpoint.wait_idle().await;
     }
 }

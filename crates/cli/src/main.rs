@@ -11,6 +11,7 @@ use ras_client_core::{
     Client, ClientError,
     hosts::{Host, Hosts, with_port},
     viewer::{Viewer, show},
+    xfreerdp::XFreeRdp,
 };
 use ras_protocol::{
     message::{AppId, Refusal, Session, SessionId},
@@ -104,7 +105,7 @@ fn state_directory(chosen: Option<PathBuf>) -> Result<PathBuf> {
 }
 
 fn viewers() -> Vec<Box<dyn Viewer>> {
-    Vec::new()
+    vec![Box::new(XFreeRdp)]
 }
 
 async fn open(hosts: &Hosts, name: &str) -> Result<Client> {
@@ -226,14 +227,21 @@ async fn view(client: Client, host: &str, session: &Session) -> Result<()> {
         result = tokio::signal::ctrl_c() => { result?; Ok(()) }
     };
     // The app may have ended, or this may only be a disconnect.
-    let running = client.sessions().await;
-    if running.is_ok_and(|running| running.iter().any(|other| other.id == session.id)) {
-        let (app, id) = (&session.app.name, &session.id);
-        println!("Disconnected. {app} keeps running on {host}.");
-        println!("  Show it again:  remote-app connect {host} {id}");
-        println!("  End it:         remote-app close {host} {id}");
-    }
+    let (app, id) = (&session.app.name, &session.id);
+    let Ok(running) = client.sessions().await else {
+        bail!(
+            "lost the connection to {host}. {app} was not closed. \
+             To show it again: remote-app connect {host} {id}"
+        );
+    };
     client.disconnect().await;
+    if !running.iter().any(|other| other.id == *id) {
+        println!("{app} has ended.");
+        return Ok(());
+    }
+    println!("Disconnected. {app} keeps running on {host}.");
+    println!("  Show it again:  remote-app connect {host} {id}");
+    println!("  End it:         remote-app close {host} {id}");
     Ok(shown?)
 }
 

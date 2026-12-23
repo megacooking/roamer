@@ -43,4 +43,7 @@ pub trait Backend: Send + Sync {
 
     /// Ends a session and its app. Unsaved work is lost.
     async fn close(&self, session: &SessionId) -> Result<(), BackendError>;
+
+    /// The agent is stopping. Ends whatever could not be reached afterwards.
+    async fn stop(&self) {}
 }

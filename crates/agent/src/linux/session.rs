@@ -1,0 +1,601 @@
+//! One session: a private directory, Weston, a D-Bus session and the app.
+
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs, io,
+    os::{
+        fd::OwnedFd,
+        unix::{fs::DirBuilderExt, net::UnixListener},
+    },
+    path::{Path, PathBuf},
+    process::{ExitStatus, Stdio},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+
+use command_fds::{CommandFdExt, FdMapping};
+use ras_protocol::{
+    identity::Fingerprint,
+    message::{Session, SessionId},
+    rdp,
+};
+use rustix::process::{Pid, Signal, kill_process};
+use tokio::{
+    net::UnixStream,
+    process::{Child, Command},
+    sync::watch,
+    time::{sleep, timeout},
+};
+use tracing::{info, warn};
+
+use super::{Options, Sessions, desktop::Launcher, lock};
+use crate::backend::BackendError;
+
+const START_TIMEOUT: Duration = Duration::from_secs(15);
+/// An app that fails within this time is reported to whoever launched it.
+const EARLY_EXIT: Duration = Duration::from_millis(500);
+/// How long programs get to end by themselves.
+const END_TIMEOUT: Duration = Duration::from_secs(5);
+/// A program that ends within this time may have left its window to a service.
+const HAND_OVER: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(50);
+const WAYLAND_SOCKET: &str = "wayland-0";
+/// Set for the app only, so that its processes can be found in `/proc`.
+const MARKER: &str = "REMOTE_APP_SESSION";
+/// These point at the host's own desktop or at the program that started the agent.
+const NOT_INHERITED: [&str; 14] = [
+    "DBUS_SESSION_BUS_ADDRESS",
+    "DESKTOP_STARTUP_ID",
+    "DISPLAY",
+    "I3SOCK",
+    "INVOCATION_ID",
+    "JOURNAL_STREAM",
+    "NOTIFY_SOCKET",
+    "PULSE_SERVER",
+    "SESSION_MANAGER",
+    "SWAYSOCK",
+    "WAYLAND_DISPLAY",
+    "WAYLAND_SOCKET",
+    "XAUTHORITY",
+    "XDG_ACTIVATION_TOKEN",
+];
+
+/// Removes the directory when dropped.
+struct Directory(PathBuf);
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            warn!(path = %self.0.display(), %error, "could not remove a session's files");
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Running,
+    Ending,
+    Ended,
+}
+
+pub struct Running {
+    session: Session,
+    rdp_socket: PathBuf,
+    /// The connection in use. A new one replaces it.
+    current: Mutex<Option<std::os::unix::net::UnixStream>>,
+    state: watch::Sender<State>,
+}
+
+/// The processes of a session. If starting fails halfway, dropping this kills them.
+struct Processes {
+    marks: Marks,
+    /// The number of the X11 display, for example `:1`.
+    display: String,
+    // Fields are dropped in this order, so the directory goes last.
+    app: Option<Child>,
+    bus: Option<Child>,
+    weston: Child,
+    directory: Directory,
+}
+
+impl Running {
+    pub async fn start(
+        options: &Options,
+        launcher: Launcher,
+        sessions: Sessions,
+    ) -> Result<Arc<Self>, BackendError> {
+        let started = Instant::now();
+        let id = format!("{:08x}", rand::random::<u32>());
+        let directory = make_directory(&id).map_err(failed("make a directory for the session"))?;
+        let path = directory.0.clone();
+        let rdp_socket = path.join("rdp");
+        let listener = UnixListener::bind(&rdp_socket).map_err(failed("open a socket"))?;
+        let certificate = write_certificate(&path)?;
+        let weston = start_weston(options, &path, listener.into())?;
+        let mut processes = Processes {
+            marks: Marks::new(&id, &path),
+            display: String::new(),
+            app: None,
+            bus: None,
+            weston,
+            directory,
+        };
+        if let Err(error) = processes.start(options, &launcher, &id).await {
+            processes.end().await;
+            return Err(error);
+        }
+
+        let details = rdp::Details {
+            certificate,
+            program: "session".to_owned().try_into().expect("a valid name"),
+        };
+        let running = Arc::new(Self {
+            session: Session {
+                id: SessionId::try_from(id).expect("hexadecimal digits are valid"),
+                app: launcher.app,
+                connection: details.into_connection(),
+            },
+            rdp_socket,
+            current: Mutex::new(None),
+            state: watch::Sender::new(State::Running),
+        });
+        let id = running.session.id.clone();
+        lock(&sessions).insert(id.clone(), running.clone());
+        info!(session = %id, app = %running.session.app.id, took = ?started.elapsed(), "started");
+        let watched = running.clone();
+        tokio::spawn(async move {
+            processes.run_until(watched.state.subscribe()).await;
+            // From here on nobody can connect, and then everything ends.
+            lock(&sessions).remove(&id);
+            processes.end().await;
+            info!(session = %id, "ended");
+            watched.state.send_replace(State::Ended);
+        });
+        Ok(running)
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// Connects to Weston and disconnects whoever was connected before.
+    pub async fn attach(&self) -> Result<UnixStream, BackendError> {
+        let could_not = failed("connect to the session");
+        // The old connection has to be gone first, because Weston serves only one.
+        let previous = self.current().take();
+        if let Some(previous) = previous {
+            let _ = previous.shutdown(std::net::Shutdown::Both);
+            sleep(POLL).await;
+        }
+        let stream = std::os::unix::net::UnixStream::connect(&self.rdp_socket);
+        let stream = stream.map_err(&could_not)?;
+        stream.set_nonblocking(true).map_err(&could_not)?;
+        let copy = stream.try_clone().map_err(&could_not)?;
+        *self.current() = Some(copy);
+        UnixStream::from_std(stream).map_err(could_not)
+    }
+
+    pub fn ask_to_end(&self) {
+        self.state.send_if_modified(|state| {
+            let running = *state == State::Running;
+            if running {
+                *state = State::Ending;
+            }
+            running
+        });
+    }
+
+    /// Ends the session and waits for it.
+    pub async fn close(&self) {
+        self.ask_to_end();
+        let mut state = self.state.subscribe();
+        // Fails only if the sender is gone, and `self` holds the sender.
+        let _ = state.wait_for(|state| *state == State::Ended).await;
+    }
+
+    fn current(&self) -> std::sync::MutexGuard<'_, Option<std::os::unix::net::UnixStream>> {
+        self.current.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+type Environment = BTreeMap<OsString, OsString>;
+
+impl Processes {
+    fn path(&self) -> &Path {
+        &self.directory.0
+    }
+
+    async fn start(
+        &mut self,
+        options: &Options,
+        launcher: &Launcher,
+        id: &str,
+    ) -> Result<(), BackendError> {
+        let environment = self.wait_for_weston(options).await?;
+        self.start_bus(&environment).await?;
+        self.start_app(&environment, launcher, id).await
+    }
+
+    /// Waits until apps can connect. Returns the environment for them.
+    async fn wait_for_weston(&mut self, options: &Options) -> Result<Environment, BackendError> {
+        let log = self.path().join("weston.log");
+        let socket = self.path().join(WAYLAND_SOCKET);
+        let started = Instant::now();
+        let display = loop {
+            if let Ok(Some(status)) = self.weston.try_wait() {
+                let last = fs::read_to_string(&log).unwrap_or_default();
+                let last = last.lines().last().unwrap_or_default().to_owned();
+                warn!(%status, last, "Weston did not start");
+                return Err(BackendError::Failed("Weston did not start".to_owned()));
+            }
+            let text = fs::read_to_string(&log).unwrap_or_default();
+            if let Some(display) = x_display(&text).filter(|_| socket.exists()) {
+                break display;
+            }
+            if started.elapsed() > START_TIMEOUT {
+                return Err(BackendError::Failed(
+                    "Weston took too long to start".to_owned(),
+                ));
+            }
+            sleep(POLL).await;
+        };
+        self.display.clone_from(&display);
+        let mut environment = inherited_environment();
+        let mut set = |name: &str, value: OsString| environment.insert(name.into(), value);
+        set("XDG_RUNTIME_DIR", self.path().into());
+        set("WAYLAND_DISPLAY", WAYLAND_SOCKET.into());
+        set("DISPLAY", display.into());
+        set("XDG_SESSION_TYPE", "wayland".into());
+        set("DBUS_SESSION_BUS_ADDRESS", bus_address(self.path()));
+        if options.scale_percent != 100 {
+            // Weston's own scaling does not work with xfreerdp3 for X11 apps.
+            let scale = format!("{:.2}", f32::from(options.scale_percent) / 100.0);
+            set("GDK_DPI_SCALE", scale.clone().into());
+            set("QT_SCALE_FACTOR", scale.into());
+        }
+        Ok(environment)
+    }
+
+    async fn start_bus(&mut self, environment: &Environment) -> Result<(), BackendError> {
+        let mut address = OsString::from("--address=");
+        address.push(bus_address(self.path()));
+        let bus = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--nopidfile", "--nosyslog"])
+            .arg(address)
+            .env_clear()
+            .envs(environment)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(failed("start dbus-daemon"))?;
+        self.bus = Some(bus);
+        let started = Instant::now();
+        while !self.path().join("bus").exists() {
+            if started.elapsed() > START_TIMEOUT {
+                return Err(BackendError::Failed("dbus-daemon did not start".to_owned()));
+            }
+            sleep(POLL).await;
+        }
+        Ok(())
+    }
+
+    async fn start_app(
+        &mut self,
+        environment: &Environment,
+        launcher: &Launcher,
+        id: &str,
+    ) -> Result<(), BackendError> {
+        let (program, arguments) = launcher
+            .command
+            .split_first()
+            .ok_or_else(|| BackendError::Failed("the app has no command".to_owned()))?;
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let directory = launcher.directory.clone().or(home);
+        let mut command = Command::new(program);
+        command
+            .args(arguments)
+            .env_clear()
+            .envs(environment)
+            .env(MARKER, id)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .kill_on_drop(true);
+        if let Some(directory) = directory {
+            command.current_dir(directory);
+        }
+        let mut app = command.spawn().map_err(failed("start the app"))?;
+        if let Ok(Ok(status)) = timeout(EARLY_EXIT, app.wait()).await
+            && !status.success()
+        {
+            let detail = format!("{} ended at once ({status})", launcher.app.name);
+            return Err(BackendError::Failed(detail));
+        }
+        self.app = Some(app);
+        Ok(())
+    }
+
+    async fn run_until(&mut self, mut state: watch::Receiver<State>) {
+        let app = app_ended(
+            self.app.as_mut(),
+            &self.marks,
+            &self.directory.0,
+            &self.display,
+        );
+        tokio::select! {
+            status = self.weston.wait() => warn!(status = %show(status), "Weston ended by itself"),
+            _ = state.wait_for(|state| *state != State::Running) => {}
+            () = app => {}
+        }
+    }
+
+    async fn end(mut self) {
+        // The app first, while its display and its bus are still there.
+        let ours = |variable: &[u8]| self.marks.is_app(variable) || self.marks.is_service(variable);
+        signal_all(ours, Signal::TERM);
+        let started = Instant::now();
+        while !processes_with(ours).is_empty() && started.elapsed() < END_TIMEOUT {
+            // Collects the app itself, which otherwise stays in the list.
+            if let Some(app) = &mut self.app {
+                let _ = app.try_wait();
+            }
+            sleep(POLL).await;
+        }
+        signal_all(ours, Signal::KILL);
+        // Weston removes its X11 socket and lock file if it can end by itself.
+        for child in [Some(&mut self.weston), self.bus.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(pid) = child.id().and_then(|id| Pid::from_raw(id.cast_signed())) {
+                let _ = kill_process(pid, Signal::TERM);
+            }
+            if timeout(END_TIMEOUT, child.wait()).await.is_err() {
+                let _ = child.kill().await;
+            }
+        }
+    }
+}
+
+/// How to recognize the processes of a session by their environment.
+struct Marks {
+    app: Vec<u8>,
+    service: Vec<u8>,
+}
+
+impl Marks {
+    fn new(id: &str, directory: &Path) -> Self {
+        // dbus-daemon sets this for the services that it starts.
+        let mut service = OsString::from("DBUS_STARTER_ADDRESS=");
+        service.push(bus_address(directory));
+        Self {
+            app: format!("{MARKER}={id}").into_bytes(),
+            service: service.into_encoded_bytes(),
+        }
+    }
+
+    fn is_app(&self, variable: &[u8]) -> bool {
+        variable == self.app
+    }
+
+    fn is_service(&self, variable: &[u8]) -> bool {
+        // The bus adds its own ID after a comma.
+        let rest = variable.strip_prefix(self.service.as_slice());
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(b","))
+    }
+}
+
+/// An app can hand over to another process and end, so its children count too.
+///
+/// It can also hand over to a D-Bus service, as gnome-terminal does. Then the
+/// session lasts as long as anything is connected to its displays.
+async fn app_ended(app: Option<&mut Child>, marks: &Marks, directory: &Path, display: &str) {
+    const CHECK: Duration = Duration::from_secs(1);
+    let started = Instant::now();
+    if let Some(app) = app {
+        let _ = app.wait().await;
+    }
+    while !processes_with(|variable| marks.is_app(variable)).is_empty() {
+        sleep(CHECK).await;
+    }
+    if started.elapsed() < HAND_OVER {
+        let wayland = directory.join(WAYLAND_SOCKET);
+        let x11 = format!("/tmp/.X11-unix/X{}", display.trim_start_matches(':'));
+        while fs::read_to_string("/proc/net/unix")
+            .is_ok_and(|sockets| has_clients(&sockets, &[&wayland.to_string_lossy(), &x11]))
+        {
+            sleep(CHECK).await;
+        }
+    }
+}
+
+/// Reads `/proc/net/unix`. A connection has the state 03, and only the
+/// server's end of it has a path.
+fn has_clients(sockets: &str, paths: &[&str]) -> bool {
+    sockets.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        let connected = fields.nth(5) == Some("03");
+        let path = fields.nth(1).unwrap_or_default();
+        connected && paths.contains(&path.trim_start_matches('@'))
+    })
+}
+
+fn show(status: io::Result<ExitStatus>) -> String {
+    status.map_or_else(|error| error.to_string(), |status| status.to_string())
+}
+
+fn failed(what: &'static str) -> impl Fn(io::Error) -> BackendError {
+    move |error| BackendError::Failed(format!("could not {what}: {error}"))
+}
+
+/// Makes a directory that no other user can open. That protects the sockets in
+/// it, because Weston lets in everyone who can reach its RDP socket.
+fn make_directory(id: &str) -> io::Result<Directory> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|path| !path.is_empty());
+    let runtime = runtime.ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is not set"))?;
+    let all = Path::new(&runtime).join("remote-app-suite");
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700).recursive(true).create(&all)?;
+    let path = all.join(id);
+    builder.recursive(false).create(&path)?;
+    Ok(Directory(path))
+}
+
+fn write_certificate(directory: &Path) -> Result<Fingerprint, BackendError> {
+    let could_not = |error: rcgen::Error| {
+        BackendError::Failed(format!("could not make an RDP certificate: {error}"))
+    };
+    let made = rcgen::generate_simple_self_signed(["session".to_owned()]).map_err(could_not)?;
+    let write = |name, text| fs::write(directory.join(name), text);
+    write("rdp.crt", made.cert.pem())
+        .and_then(|()| write("rdp.key", made.signing_key.serialize_pem()))
+        .map_err(failed("write the RDP certificate"))?;
+    Ok(Fingerprint::of(made.cert.der()))
+}
+
+fn start_weston(
+    options: &Options,
+    directory: &Path,
+    listener: OwnedFd,
+) -> Result<Child, BackendError> {
+    const LISTENER: i32 = 3;
+    let option = |name: &str, file: &str| {
+        let mut option = OsString::from(name);
+        option.push(directory.join(file));
+        option
+    };
+    let mut command = Command::new(&options.weston);
+    command
+        .args([
+            "--backend=rdp-backend.so",
+            "--shell=rdprail-shell.so",
+            "--xwayland",
+        ])
+        .args(["--no-config", "--idle-time=0"])
+        .arg(format!("--socket={WAYLAND_SOCKET}"))
+        .arg(option("--rdp-tls-cert=", "rdp.crt"))
+        .arg(option("--rdp-tls-key=", "rdp.key"))
+        .arg(option("--log=", "weston.log"))
+        .env_clear()
+        .envs(inherited_environment())
+        .env("XDG_RUNTIME_DIR", directory)
+        // An inherited socket. Without it Weston would listen on the network.
+        .env("USE_VSOCK", LISTENER.to_string())
+        .env("WLOG_LEVEL", "ERROR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        // It has a log of its own.
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    // These belong to WSL, or change window titles.
+    for name in [
+        "WESTON_RDP_APPEND_DISTRONAME_TITLE",
+        "WESTON_RDP_APPLIST",
+        "WESTON_RDP_AUDIO_CAPTURE",
+        "WESTON_RDP_AUDIO_PLAYBACK",
+        "WESTON_RDP_COPY_WARNING_TITLE",
+        "WESTON_RDP_SHARED_MEMORY",
+    ] {
+        command.env(name, "false");
+    }
+    let mapping = FdMapping {
+        parent_fd: listener,
+        child_fd: LISTENER,
+    };
+    let mapped = command.fd_mappings(vec![mapping]);
+    mapped.map_err(|error| BackendError::Failed(error.to_string()))?;
+    let what = "start Weston. Build it with weston/build.sh";
+    command.spawn().map_err(failed(what))
+}
+
+fn inherited_environment() -> Environment {
+    let mut environment: Environment = std::env::vars_os().collect();
+    environment.retain(|name, _| NOT_INHERITED.iter().all(|other| name != other));
+    environment
+}
+
+fn bus_address(directory: &Path) -> OsString {
+    let mut address = OsString::from("unix:path=");
+    address.push(directory.join("bus"));
+    address
+}
+
+/// Finds the number of the X11 display, for example `:1`, in Weston's log.
+fn x_display(log: &str) -> Option<String> {
+    let (_, rest) = log.split_once("xserver listening on display ")?;
+    // Without the line's end the number could still be incomplete.
+    let (display, _) = rest.split_once('\n')?;
+    Some(display.trim().to_owned())
+}
+
+/// Finds this user's processes that were started with a matching variable.
+fn processes_with(matches: impl Fn(&[u8]) -> bool) -> Vec<Pid> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let found = entries.flatten().filter_map(|entry| {
+        let pid = Pid::from_raw(entry.file_name().to_str()?.parse().ok()?)?;
+        let environment = fs::read(entry.path().join("environ")).ok()?;
+        let mut variables = environment.split(|byte| *byte == 0);
+        variables.any(&matches).then_some(pid)
+    });
+    found.collect()
+}
+
+fn signal_all(matches: impl Fn(&[u8]) -> bool, signal: Signal) {
+    for pid in processes_with(matches) {
+        // It may have ended in the meantime.
+        let _ = kill_process(pid, signal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_display_is_read_only_from_a_complete_line() {
+        assert_eq!(x_display("x\nxserver listening on display :1"), None);
+        let log = "[1] xserver listening on display :12\nmore\n";
+        assert_eq!(x_display(log).as_deref(), Some(":12"));
+    }
+
+    #[test]
+    fn a_service_belongs_to_one_session() {
+        let marks = Marks::new("1", Path::new("/run/s1"));
+        assert!(marks.is_service(b"DBUS_STARTER_ADDRESS=unix:path=/run/s1/bus,guid=5"));
+        assert!(!marks.is_service(b"DBUS_STARTER_ADDRESS=unix:path=/run/s12/bus,guid=5"));
+        assert!(!marks.is_service(b"DBUS_STARTER_ADDRESS=unix:path=/run/s1/bus2"));
+    }
+
+    #[test]
+    fn only_connections_count_as_clients() {
+        let head = "Num RefCount Protocol Flags Type St Inode Path\n";
+        let row =
+            |state, path| format!("{head}0: 00000003 00000000 00000000 0001 {state} 7 {path}\n");
+        let paths = ["/run/s1/wayland-0", "/tmp/.X11-unix/X1"];
+        assert!(has_clients(&row("03", "/run/s1/wayland-0"), &paths));
+        assert!(has_clients(&row("03", "@/tmp/.X11-unix/X1"), &paths));
+        assert!(!has_clients(&row("01", "/run/s1/wayland-0"), &paths));
+        assert!(!has_clients(&row("03", "/tmp/.X11-unix/X12"), &paths));
+        assert!(!has_clients(&row("03", ""), &paths));
+    }
+
+    #[test]
+    fn processes_are_found_by_a_whole_variable() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("10")
+            .env("RAS_TEST_MARK", "a1")
+            .spawn()
+            .unwrap();
+        let pid = Pid::from_child(&child);
+        let with = |wanted: &'static [u8]| processes_with(move |variable| variable == wanted);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(with(b"RAS_TEST_MARK=a1"), [pid]);
+        assert!(with(b"RAS_TEST_MARK=a").is_empty());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(with(b"RAS_TEST_MARK=a1").is_empty());
+    }
+}

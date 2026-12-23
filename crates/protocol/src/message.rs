@@ -69,7 +69,7 @@ pub struct Paired {
 }
 
 /// An app that the host's owner has published.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct App {
     pub id: AppId,
     pub name: String,

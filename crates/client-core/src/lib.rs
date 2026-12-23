@@ -5,5 +5,6 @@ pub mod client;
 pub mod hosts;
 pub mod local;
 pub mod viewer;
+pub mod xfreerdp;
 
 pub use client::{Client, ClientError};

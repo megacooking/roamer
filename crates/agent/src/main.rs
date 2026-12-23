@@ -9,6 +9,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
+#[cfg(target_os = "linux")]
+use ras_agent::linux::{LinuxBackend, Options};
 use ras_agent::{backend::Backend, fake::FakeBackend, server::Agent, store::Store};
 use ras_protocol::{
     message::AppId,
@@ -23,16 +25,39 @@ struct Arguments {
     /// Where the agent keeps its key, its paired clients and its published apps
     #[arg(long, global = true, value_name = "DIRECTORY")]
     state: Option<PathBuf>,
-    #[arg(long, global = true, hide = true, default_value = "fake")]
+    /// How to run apps
+    #[arg(long, global = true, hide = true, default_value = DEFAULT_BACKEND)]
     backend: BackendKind,
+    /// The Weston that `weston/build.sh` has built
+    #[cfg(target_os = "linux")]
+    #[arg(
+        long,
+        global = true,
+        value_name = "PROGRAM",
+        default_value = "/opt/weston/bin/weston"
+    )]
+    weston: PathBuf,
+    /// Make apps larger, for a client with a high-resolution screen. In percent
+    #[cfg(target_os = "linux")]
+    #[arg(long, global = true, value_name = "PERCENT", default_value_t = 100)]
+    #[arg(value_parser = clap::value_parser!(u16).range(100..=300))]
+    scale: u16,
     #[command(subcommand)]
     command: Command,
 }
+
+const DEFAULT_BACKEND: &str = if cfg!(target_os = "linux") {
+    "linux"
+} else {
+    "fake"
+};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum BackendKind {
     /// Runs no apps. For trying out the protocol
     Fake,
+    #[cfg(target_os = "linux")]
+    Linux,
 }
 
 #[derive(Subcommand)]
@@ -78,6 +103,11 @@ async fn main() -> Result<()> {
     let store = Store::open(&state_directory(arguments.state)?)?;
     let backend: Arc<dyn Backend> = match arguments.backend {
         BackendKind::Fake => Arc::new(FakeBackend::new(&[("fake.editor", "Fake Editor")])),
+        #[cfg(target_os = "linux")]
+        BackendKind::Linux => Arc::new(LinuxBackend::new(Options {
+            weston: arguments.weston,
+            scale_percent: arguments.scale,
+        })),
     };
     match arguments.command {
         Command::Serve { listen } => serve(store, backend, listen).await,
@@ -101,6 +131,10 @@ fn state_directory(chosen: Option<PathBuf>) -> Result<PathBuf> {
 }
 
 async fn serve(store: Store, backend: Arc<dyn Backend>, listen: SocketAddr) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if rustix::process::geteuid().is_root() {
+        bail!("do not run the agent as root. Apps would run as root too");
+    }
     let agent = Agent::bind(store, backend, listen, host_name())?;
     tracing::info!(address = %agent.address()?, "listening");
     tokio::select! {
