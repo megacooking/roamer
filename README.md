@@ -205,7 +205,7 @@ dev/compositor/build.sh test -p roamer-compositor
 dev/e2e/run.sh
 GPU=1 dev/e2e/run.sh sync              # explicit sync, with the GPU of this computer
 dev/container/build-rootfs.sh windows  # for the Windows programs, about 4 GB more
-dev/windows/build.sh                   # builds the programs for Windows but the window
+dev/windows/build.sh                   # builds the programs for Windows. See docs/windows-client.md for the window
 dev/windows/test.sh                    # runs their tests in Wine
 dev/e2e/windows.sh                     # the agent in Wine with the client for Linux
 WINDOWS=1 dev/e2e/run.sh               # the client for Windows, in Wine
@@ -216,9 +216,9 @@ dev/container/clean.sh                 # deletes the containers
 GitHub runs all of this for every push to `main` and every pull request, and once
 a week. See [ci.yml](.github/workflows/ci.yml). It also checks the licences and
 known security holes of all dependencies, with the rules in [deny.toml](deny.toml).
-It has no GPU and no Windows Pro, so those stay to be checked by hand. The window
-cannot be built for Windows on Linux, and Wine cannot draw it. So the CI does both
-on Windows Server, and keeps pictures of the window as `window-on-windows`.
+It has no GPU and no Windows Pro, so those stay to be checked by hand. Wine cannot draw
+the window. So the CI opens it on Windows Server, and keeps pictures of it as
+`window-on-windows`.
 
 Every run that passes keeps one download for Linux and one for Windows, made by
 [dev/bundle.sh](dev/bundle.sh). The CI also sets both up and undoes that, for Windows on
