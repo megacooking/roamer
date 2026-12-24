@@ -13,6 +13,7 @@ use ironrdp_rail::{
     LocalMoveSizePdu, MoveSizeType, RailPdu, ServerSystemParameter, ServerSystemParametersPdu,
     SystemCommand, ZOrderSyncPdu,
 };
+use roamer_protocol::stream::ToClient;
 use smithay::{
     backend::{
         allocator::{Format, dmabuf::Dmabuf},
@@ -81,10 +82,12 @@ use crate::{
     focus::Focus,
     input::BUTTON_LEFT,
     keys,
+    link::Link,
     play::Play,
     present::{Done, ToPresenter},
-    rdp::{self, FromClient, Link},
+    rdp::{self, FromClient},
     shown::{self, MOVING, Mode},
+    stream::{self, Out},
     title::Part,
     window::{Kind, RESIZE_TIME, Window},
 };
@@ -156,6 +159,10 @@ pub struct State {
 
     pub cursor: Cursor,
     pub link: Option<Link>,
+    /// The window with the pointer, if the client says so.
+    pub pointed: Option<u32>,
+    /// The client knows that a game has the pointer.
+    pub locked: bool,
     pub xwm: Option<X11Wm>,
     dmabuf: DmabufState,
     /// Nothing if the GPU or its driver cannot do that.
@@ -365,6 +372,8 @@ impl State {
             resizing: None,
             cursor: Cursor::new(),
             link: None,
+            pointed: None,
+            locked: false,
             xwm: None,
             dmabuf: DmabufState::new(),
             syncobj: None,
@@ -433,7 +442,9 @@ impl State {
     pub fn add(&mut self, kind: Kind) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        self.windows.push(Window::new(id, kind));
+        let mut window = Window::new(id, kind);
+        window.framed_by_client = self.is_framed_by_client();
+        self.windows.push(window);
         id
     }
 
@@ -444,7 +455,7 @@ impl State {
         let window = self.windows.remove(at);
         let focus = self.keyboard.current_focus();
         let had_focus = focus.is_some() && focus == window.focus();
-        self.hide(window.id, window.told.is_some());
+        self.hide(window.id, window.is_told());
         for other in &mut self.windows {
             if other.owner == Some(id) {
                 other.owner = window.owner;
@@ -464,7 +475,7 @@ impl State {
     fn hide(&mut self, id: u32, told: bool) {
         let _ = self.presenter.send(ToPresenter::Remove(id));
         if let (true, Some(link)) = (told, &self.link) {
-            link.windows(vec![shown::deleted(id)]);
+            link.gone(id);
         }
     }
 
@@ -688,6 +699,9 @@ impl State {
         if self.buttons.is_empty() || window.mode == Mode::Fullscreen {
             return;
         }
+        if let Some(viewer) = self.link.as_ref().and_then(Link::stream) {
+            return viewer.tell(&ToClient::Move(id));
+        }
         let pointer = self.pointer.clone();
         // An app may take a while to ask for this.
         let start = pointer
@@ -780,11 +794,11 @@ impl State {
                 if told.is_none_or(|told| told.shown.area != area) {
                     return None;
                 }
-                let end = link.is_xfreerdp.then(|| now + HANDING_OVER);
+                let end = link.is_xfreerdp().then(|| now + HANDING_OVER);
                 let change = self.moving.as_mut()?;
                 change.hand = Hand::Theirs { end };
                 let inside = change.inside;
-                if !link.is_xfreerdp {
+                if !link.is_xfreerdp() {
                     // It adds the way of the window to where the button was pressed.
                     change.inside = start - area.loc;
                 }
@@ -811,7 +825,7 @@ impl State {
             Hand::Ended { .. } => {}
         }
         let work_area = self.work_area;
-        let is_exact = self.link.as_ref().is_some_and(|link| !link.is_xfreerdp);
+        let is_exact = self.link.as_ref().is_some_and(|link| !link.is_xfreerdp());
         if let Some(window) = self.window_mut(change.window)
             && window.mode == Mode::Normal
         {
@@ -849,6 +863,12 @@ impl State {
 
     /// Lets the client's window manager resize a window.
     pub fn start_resize(&mut self, id: u32, edge: MoveSizeType) {
+        if let Some(viewer) = self.link.as_ref().and_then(Link::stream) {
+            if let Some(edge) = stream::edge(edge) {
+                viewer.tell(&ToClient::Resize(id, edge));
+            }
+            return;
+        }
         let Some(window) = self.window(id) else {
             return;
         };
@@ -905,19 +925,27 @@ impl State {
                 let desktop = client.desktop;
                 self.set_desktop((desktop.width.into(), desktop.height.into()).into());
                 let keyboard = self.keyboard.clone();
+                self.pointed = None;
+                self.locked = false;
                 let layout = keys::layout(client.keyboard_layout);
                 if let Err(error) = keyboard.set_xkb_config(self, layout) {
                     warn!(%error, "could not set the keyboard layout");
                 }
-                // Without this, the client's decoders get the size of the first window.
-                client
-                    .link
-                    .graphics(|server| server.resize(desktop.width, desktop.height));
-                begin(&client.link);
+                if let Some(keymap) = client.keymap
+                    && let Err(error) = keyboard.set_keymap_from_string(self, keymap)
+                {
+                    warn!(%error, "could not use the client's keymap");
+                }
+                if let Link::Rdp(link) = &client.link {
+                    // Without this, the client's decoders get the size of the first window.
+                    link.graphics(|server| server.resize(desktop.width, desktop.height));
+                    begin(link);
+                }
                 let _ = self
                     .presenter
                     .send(ToPresenter::Client(Some(client.link.clone())));
                 self.link = Some(client.link);
+                self.frame_windows();
                 self.play = Play::default();
                 self.last_position = None;
                 self.cursor.forget();
@@ -934,6 +962,8 @@ impl State {
             }
             FromClient::Gone => {
                 self.link = None;
+                self.frame_windows();
+                self.pointed = None;
                 self.clipboard_left();
                 self.play = Play::default();
                 self.moving = None;
@@ -949,7 +979,32 @@ impl State {
             FromClient::Mouse(event) => self.mouse_event(&event),
             FromClient::Rail(message) => self.rail_message(message),
             FromClient::Clipboard(message) => self.clipboard_message(message),
+            FromClient::Stream(message) => self.viewer_message(message),
         }
+    }
+
+    /// The title bars of the windows come or go with the client.
+    fn frame_windows(&mut self) {
+        let framed_by_client = self.is_framed_by_client();
+        for window in &mut self.windows {
+            let before = window.bar_height();
+            window.framed_by_client = framed_by_client;
+            if window.is_shown() {
+                window.size.h += window.bar_height() - before;
+                window.changed = true;
+            }
+        }
+    }
+
+    fn is_framed_by_client(&self) -> bool {
+        let viewer = self.link.as_ref().and_then(Link::stream);
+        viewer.is_some_and(Out::draws_frames)
+    }
+
+    /// The client cannot show it before its owner.
+    pub fn waits_for_owner(&self, window: &Window) -> bool {
+        let owner = window.owner.and_then(|owner| self.window(owner));
+        owner.is_some_and(|owner| self.link.is_some() && !owner.is_shown())
     }
 
     /// Brings every window back into sight.
@@ -1037,11 +1092,7 @@ impl State {
         let mut orders = Vec::new();
         for at in 0..self.windows.len() {
             let window = &self.windows[at];
-            let owner_missing = window
-                .owner
-                .and_then(|owner| self.window(owner))
-                .is_some_and(|owner| self.link.is_some() && !owner.is_shown());
-            if !window.is_shown() || owner_missing {
+            if !window.is_shown() || self.waits_for_owner(window) {
                 continue;
             }
             let area = self.area(window);
@@ -1053,7 +1104,7 @@ impl State {
             }
             window.place_x11(area.loc);
             let shown = window.shown(area);
-            if let Some(link) = &self.link
+            if let Some(Link::Rdp(link)) = &self.link
                 && self.play.window.is_none()
             {
                 let told = &mut window.told;
@@ -1065,8 +1116,10 @@ impl State {
             }
         }
         // They go first, because a frame needs its window.
-        if let Some(link) = &self.link {
-            link.windows(orders);
+        match self.link.clone() {
+            Some(Link::Rdp(link)) => link.windows(orders),
+            Some(Link::Stream(out)) => self.tell_viewer(&out),
+            None => {}
         }
         if let Some(at) = self.hand_over(now) {
             later(at);
@@ -1199,7 +1252,7 @@ impl State {
                 }
             }
             (true, false) => {
-                let told = window.told.is_some();
+                let told = window.is_told();
                 window.forget();
                 self.hide(id, told);
                 self.focus_top();
@@ -1233,7 +1286,7 @@ pub fn clamp(value: i32) -> i16 {
 }
 
 /// Tells a new client that it gets windows and no desktop.
-pub fn begin(link: &Link) {
+pub fn begin(link: &rdp::Link) {
     for parameter in [
         ServerSystemParameter::ScreenSaverSecure,
         ServerSystemParameter::ScreenSaverActive,

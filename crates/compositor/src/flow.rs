@@ -77,6 +77,8 @@ pub struct Flow {
     making: Duration,
     /// The client does not answer any more.
     blind: bool,
+    /// The trip, from a client that says what it did.
+    told: Option<Duration>,
 }
 
 impl Flow {
@@ -131,8 +133,30 @@ impl Flow {
         self.answered = Some(now);
     }
 
+    /// Like [`Self::shown`], for a client that says what it did, so nothing is a guess.
+    pub fn told(&mut self, frame: u32, now: Instant, waited: Duration, took: Duration) {
+        let Some(position) = self.in_flight.iter().position(|sent| sent.frame == frame) else {
+            return;
+        };
+        let Some(sent) = self.in_flight.remove(position) else {
+            return;
+        };
+        self.speed.learn(sent.work, took);
+        let trip = now
+            .saturating_duration_since(sent.at)
+            .saturating_sub(waited + took);
+        self.told = Some(match self.told {
+            Some(old) if old < trip => old + (trip - old) / 200,
+            _ => trip,
+        });
+        self.answered = Some(now);
+    }
+
     /// From sending a frame to the answer, without the work of the client.
     fn trip(&self) -> Option<Duration> {
+        if self.told.is_some() {
+            return self.told;
+        }
         let (took, work) = self.fastest?;
         Some(took.saturating_sub(self.speed.predict(work)))
     }

@@ -11,6 +11,7 @@ use image::{
     },
 };
 use ironrdp_cliprdr::pdu::{ClipboardFormat, ClipboardFormatId, ClipboardFormatName};
+use roamer_protocol::stream::Content;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -56,6 +57,15 @@ impl Kind {
         }
     }
 
+    /// What Roamer's own viewer calls it.
+    pub fn content(self) -> Content {
+        match self {
+            Self::Text => Content::Text,
+            Self::Html => Content::Html,
+            Self::Image => Content::Image,
+        }
+    }
+
     /// What Linux apps call it. The best comes first.
     pub fn types(self) -> &'static [&'static str] {
         match self {
@@ -83,6 +93,30 @@ impl Kind {
     }
 }
 
+impl From<Content> for Kind {
+    fn from(content: Content) -> Self {
+        match content {
+            Content::Text => Self::Text,
+            Content::Html => Self::Html,
+            Content::Image => Self::Image,
+        }
+    }
+}
+
+/// What the client's app wants, as `name` says, from what another Linux app has written.
+/// Only pictures may need a change.
+pub fn from_viewer(kind: Kind, name: &str, data: Vec<u8>) -> Option<Vec<u8>> {
+    if kind != Kind::Image {
+        return Some(data);
+    }
+    let format = image_format(name);
+    if image::guess_format(&data).ok()? == format {
+        return Some(data);
+    }
+    write_image(&read_image(&data)?, format)
+}
+
+/// For RDP.
 pub fn to_client(kind: Kind, data: &[u8]) -> Option<Vec<u8>> {
     match kind {
         Kind::Text => {
@@ -96,7 +130,7 @@ pub fn to_client(kind: Kind, data: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// `name` is the type that the app wants.
+/// For RDP. `name` is the type that the app wants.
 pub fn to_app(kind: Kind, name: &str, data: &[u8]) -> Option<Vec<u8>> {
     match kind {
         Kind::Text => {
@@ -154,6 +188,11 @@ fn limits() -> Limits {
 }
 
 fn image_to_client(data: &[u8]) -> Option<Vec<u8>> {
+    let mut file = write_image(&read_image(data)?, ImageFormat::Bmp)?;
+    Some(file.split_off(BMP_FILE_HEADER))
+}
+
+fn read_image(data: &[u8]) -> Option<RgbImage> {
     let mut reader = ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .ok()?;
@@ -166,22 +205,22 @@ fn image_to_client(data: &[u8]) -> Option<Vec<u8>> {
             .map(|value| ((value * alpha + 255 * (255 - alpha) + 127) / 255).to_le_bytes()[0])
     };
     let pixels = image.pixels().flat_map(on_white).collect();
-    let image = RgbImage::from_raw(image.width(), image.height(), pixels)?;
-    let mut file = write_image(&image, ImageFormat::Bmp)?;
-    Some(file.split_off(BMP_FILE_HEADER))
+    RgbImage::from_raw(image.width(), image.height(), pixels)
+}
+
+fn image_format(name: &str) -> ImageFormat {
+    if name == "image/png" {
+        ImageFormat::Png
+    } else {
+        ImageFormat::Bmp
+    }
 }
 
 fn image_to_app(name: &str, data: &[u8]) -> Option<Vec<u8>> {
     let mut decoder = BmpDecoder::new_without_file_header(Cursor::new(data)).ok()?;
     decoder.set_limits(limits()).ok()?;
     let image = image::DynamicImage::from_decoder(decoder).ok()?.into_rgb8();
-    let is_png = name == "image/png";
-    let format = if is_png {
-        ImageFormat::Png
-    } else {
-        ImageFormat::Bmp
-    };
-    write_image(&image, format)
+    write_image(&image, image_format(name))
 }
 
 fn write_image(image: &RgbImage, format: ImageFormat) -> Option<Vec<u8>> {
@@ -257,6 +296,20 @@ mod tests {
         }
         assert_eq!(image_to_app("image/png", b"nothing"), None);
         assert_eq!(image_to_client(b"nothing"), None);
+    }
+
+    #[test]
+    fn a_viewer_gets_only_pictures_changed() {
+        let image = RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3]));
+        let png = write_image(&image, ImageFormat::Png).unwrap();
+        let same = from_viewer(Kind::Image, "image/png", png.clone());
+        assert_eq!(same, Some(png.clone()));
+        let bmp = from_viewer(Kind::Image, "image/bmp", png).unwrap();
+        assert_eq!(image::guess_format(&bmp).unwrap(), ImageFormat::Bmp);
+        assert_eq!(read_image(&bmp).unwrap(), image);
+        let html = from_viewer(Kind::Html, "text/html", b"<b>".to_vec());
+        assert_eq!(html, Some(b"<b>".to_vec()));
+        assert_eq!(from_viewer(Kind::Image, "image/png", vec![1]), None);
     }
 
     #[test]

@@ -13,8 +13,8 @@ use smithay::{
 use xcursor::{CursorTheme, parser::parse_xcursor};
 
 use crate::{
+    link::Link,
     pixels::{BYTES, Canvas, Layer, Pixels},
-    rdp::Link,
 };
 
 /// What clients can show without asking for more.

@@ -137,6 +137,8 @@ pub enum ToHost {
     Minimized(u32, bool),
     Close(u32),
     Shown(Shown),
+    /// So many bytes of sound have come. Without this, they would pile up on a slow way.
+    Heard(u32),
     /// The user has copied something, or the viewer has lost what it had.
     Copied(Vec<Content>),
     /// The client pastes what an app has.

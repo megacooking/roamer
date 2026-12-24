@@ -5,10 +5,7 @@
 
 use std::{collections::VecDeque, os::fd::OwnedFd, sync::mpsc, thread};
 
-use ironrdp_cliprdr::{
-    backend::ClipboardMessage,
-    pdu::{ClipboardFormat, ClipboardFormatId, OwnedFormatDataResponse},
-};
+use ironrdp_cliprdr::pdu::ClipboardFormatId;
 use rustix::pipe::{PipeFlags, pipe_with};
 use smithay::{
     input::Seat,
@@ -29,21 +26,16 @@ use smithay::{
 };
 use tracing::{debug, warn};
 
-use crate::{
-    convert::{self, Kind},
-    rdp::Link,
-    state::State,
-    transfer,
-};
+use crate::{convert::Kind, link::Link, state::State, transfer};
 
 /// More pastes than this at once are a mistake of an app.
 const MAX_PASTES: usize = 32;
 
 pub enum FromClipboard {
     /// The user has copied something at the client.
-    Copied(Vec<ClipboardFormat>),
+    Copied(Vec<(Kind, ClipboardFormatId)>),
     /// The client wants what an app has copied.
-    Asked(ClipboardFormatId),
+    Asked(Option<Kind>),
     /// What an app has asked the client for, if the client still has it.
     Answer(Option<Vec<u8>>),
 }
@@ -149,44 +141,32 @@ fn answer(requests: &mpsc::Receiver<Request>) {
         let data = source.and_then(|(kind, fd)| {
             let data = transfer::read(&fd)
                 .inspect_err(|error| warn!(%error, ?kind, "could not read what an app has copied"));
-            convert::to_client(kind, &data.ok()?)
+            Some((kind, data.ok()?))
         });
-        let response = data.map_or_else(
-            OwnedFormatDataResponse::new_error,
-            OwnedFormatDataResponse::new_data,
-        );
-        link.clipboard(ClipboardMessage::SendFormatData(response));
+        link.answer(data);
     }
 }
 
 impl State {
     pub fn clipboard_message(&mut self, message: FromClipboard) {
         match message {
-            FromClipboard::Copied(formats) => self.client_copied(&formats),
-            FromClipboard::Asked(format) => self.client_pastes(format),
+            FromClipboard::Copied(formats) => self.client_copied(formats),
+            FromClipboard::Asked(kind) => self.client_pastes(kind),
             FromClipboard::Answer(data) => {
                 if let Some(paste) = self.clipboard.pastes.pop_front()
-                    && let Some(data) = data
+                    && let (Some(data), Some(link)) = (data, self.link.clone())
                 {
-                    deliver(paste, data);
+                    deliver(link, paste, data);
                 }
                 self.ask_client();
             }
         }
     }
 
-    fn client_copied(&mut self, formats: &[ClipboardFormat]) {
+    fn client_copied(&mut self, known: Vec<(Kind, ClipboardFormatId)>) {
         self.clipboard.is_open = true;
         // The others are for formats that no longer exist.
         self.clipboard.pastes.truncate(1);
-        let mut known: Vec<(Kind, ClipboardFormatId)> = Vec::new();
-        for format in formats {
-            if let Some(kind) = Kind::of(format)
-                && known.iter().all(|(other, _)| *other != kind)
-            {
-                known.push((kind, format.id()));
-            }
-        }
         debug!(?known, "the client has copied");
         if !known.is_empty() {
             self.owned(SelectionTarget::Clipboard, Owner::Client(known));
@@ -229,8 +209,7 @@ impl State {
         let clipboard = &self.clipboard;
         if let Some(link) = self.link.as_ref().filter(|_| clipboard.is_open) {
             let types = clipboard.clipboard.types();
-            let formats = Kind::all_in(&types).map(Kind::format).collect();
-            link.clipboard(ClipboardMessage::SendInitiateCopy(formats));
+            link.copied(Kind::all_in(&types));
         }
     }
 
@@ -323,15 +302,14 @@ impl State {
 
     fn ask_client(&self) {
         if let (Some(link), Some(paste)) = (&self.link, self.clipboard.pastes.front()) {
-            link.clipboard(ClipboardMessage::SendInitiatePaste(paste.format));
+            link.paste(paste.kind, paste.format);
         }
     }
 
-    fn client_pastes(&mut self, format: ClipboardFormatId) {
+    fn client_pastes(&mut self, kind: Option<Kind>) {
         let Some(link) = self.link.clone() else {
             return;
         };
-        let kind = Kind::of(&ClipboardFormat::new(format)).or(Kind::of_id(format));
         let types = self.clipboard.clipboard.types();
         let wanted = kind.and_then(|kind| Some((kind, kind.best_of(&types)?)));
         let mut source = None;
@@ -350,11 +328,11 @@ impl State {
     }
 }
 
-fn deliver(paste: Paste, data: Vec<u8>) {
+fn deliver(link: Link, paste: Paste, data: Vec<u8>) {
     let spawned = thread::Builder::new()
         .name("paste".to_owned())
         .spawn(move || {
-            let Some(data) = convert::to_app(paste.kind, &paste.name, &data) else {
+            let Some(data) = link.for_app(paste.kind, &paste.name, data) else {
                 return warn!(kind = ?paste.kind, "the client has sent something unreadable");
             };
             if let Err(error) = transfer::write(&paste.fd, &data) {

@@ -22,9 +22,9 @@ use rustix::pipe::fcntl_setpipe_size;
 use tokio::sync::{Semaphore, mpsc};
 use tracing::{debug, info, warn};
 
-use crate::rdp::lock;
+use crate::{rdp::lock, stream::Out};
 
-const RATE: u32 = 44_100;
+const RATE: u32 = roamer_protocol::stream::SOUND_RATE;
 /// 16 bits for each of two channels.
 const BYTES_PER_FRAME: u16 = 4;
 /// About a tenth of a second.
@@ -39,9 +39,21 @@ const MAX_SILENCE: usize = RATE as usize * BYTES_PER_FRAME as usize;
 #[derive(Clone, Default)]
 pub struct Speakers(Arc<Mutex<Option<Listener>>>);
 
-struct Listener {
-    events: mpsc::UnboundedSender<ServerEvent>,
-    waiting: Arc<Semaphore>,
+enum Listener {
+    Rdp {
+        events: mpsc::UnboundedSender<ServerEvent>,
+        waiting: Arc<Semaphore>,
+    },
+    Stream(Out),
+}
+
+/// The client hears the session until this is gone.
+pub struct Playing(Speakers);
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        *lock(&self.0.0) = None;
+    }
 }
 
 impl Speakers {
@@ -86,16 +98,26 @@ impl Speakers {
         }
     }
 
+    /// For a client that does not speak RDP.
+    pub fn play_on(&self, out: Out) -> Playing {
+        *lock(&self.0) = Some(Listener::Stream(out));
+        Playing(self.clone())
+    }
+
     fn send(&self, sound: &[u8], began: Instant) {
         let listener = lock(&self.0);
-        let Some(listener) = &*listener else { return };
-        let Ok(permit) = listener.waiting.clone().try_acquire_owned() else {
+        let (events, waiting) = match &*listener {
+            Some(Listener::Rdp { events, waiting }) => (events, waiting),
+            Some(Listener::Stream(out)) => return out.sound(sound),
+            None => return,
+        };
+        let Ok(permit) = waiting.clone().try_acquire_owned() else {
             return debug!("the client is too slow for the sound");
         };
         let now = Instant::now();
         // The protocol lets it wrap around.
         let [a, b, c, d, ..] = (now - began).as_millis().to_le_bytes();
-        let _ = listener.events.send(ServerEvent::RdpsndWithValidity {
+        let _ = events.send(ServerEvent::RdpsndWithValidity {
             message: RdpsndServerMessage::Wave(sound.to_vec(), u32::from_le_bytes([a, b, c, d])),
             permit: Some(permit),
             is_current: Box::new(move || now.elapsed() < TOO_LATE),
@@ -146,7 +168,7 @@ impl RdpsndServerHandler for Channel {
 
     fn start(&mut self, _: &NegotiatedFormat) -> Result<(), Box<dyn RdpsndError>> {
         info!("the client plays sound");
-        *lock(&self.speakers.0) = Some(Listener {
+        *lock(&self.speakers.0) = Some(Listener::Rdp {
             events: self.events.clone(),
             waiting: Arc::new(Semaphore::new(MAX_WAITING)),
         });
@@ -186,7 +208,7 @@ mod tests {
     fn heard(parts: &[&[u8]]) -> Vec<Vec<u8>> {
         let speakers = Speakers::default();
         let (events, mut received) = mpsc::unbounded_channel();
-        *lock(&speakers.0) = Some(Listener {
+        *lock(&speakers.0) = Some(Listener::Rdp {
             events,
             waiting: Arc::new(Semaphore::new(1000)),
         });
@@ -222,7 +244,7 @@ mod tests {
         let speakers = Speakers::default();
         speakers.send(b"nobody there", Instant::now());
         let (events, mut received) = mpsc::unbounded_channel();
-        *lock(&speakers.0) = Some(Listener {
+        *lock(&speakers.0) = Some(Listener::Rdp {
             events,
             waiting: Arc::new(Semaphore::new(MAX_WAITING)),
         });

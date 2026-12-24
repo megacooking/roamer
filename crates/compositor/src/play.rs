@@ -32,8 +32,8 @@ use tracing::info;
 
 use crate::{
     focus::Focus,
+    link::Link,
     present::ToPresenter,
-    rdp::Link,
     shown,
     state::{self, State},
 };
@@ -157,7 +157,7 @@ impl State {
     fn center_pointer(&mut self) {
         self.play.strayed = Some(Point::default());
         let middle = self.desktop().size / 2;
-        if let Some(link) = self.link.as_ref().filter(|link| !link.is_xfreerdp) {
+        if let Some(link) = self.link.as_ref().filter(|link| !link.is_xfreerdp()) {
             let position = PointerPositionAttribute {
                 x: u16::try_from(middle.w).unwrap_or(0),
                 y: u16::try_from(middle.h).unwrap_or(0),
@@ -172,10 +172,13 @@ impl State {
 
     /// Returns when to look again.
     pub fn play(&mut self, now: Instant) -> Option<Instant> {
+        // Roamer's own viewer locks the pointer, so there a game needs nothing else.
+        let link = self.link.as_ref()?.rdp()?;
+        let is_started = link.is_started();
         let held = self.hold().filter(|(_, hold)| *hold == Hold::Locked);
         let holder = held
             .and_then(|(surface, _)| self.window_of(&surface))
-            .filter(|_| self.link.as_ref().is_some_and(Link::is_started));
+            .filter(|_| is_started);
         let is_shown = self.play.window.is_none_or(|id| {
             self.window(id)
                 .is_some_and(|window| window.is_shown() && !window.minimized)
@@ -193,7 +196,7 @@ impl State {
 
     fn give_screen(&mut self, window: Option<u32>) {
         self.play.window = window;
-        let Some(link) = self.link.clone() else {
+        let Some(Link::Rdp(link)) = self.link.clone() else {
             return;
         };
         info!(?window, "the screen of the client changes hands");
@@ -215,7 +218,7 @@ impl State {
         // Its next position has nothing to do with the last one.
         self.last_position = None;
         self.cursor.forget();
-        self.cursor.send(Some(&link));
+        self.cursor.send(self.link.as_ref());
         // Only the first motion shows that the client is ready to move it.
         self.play.strayed = None;
     }

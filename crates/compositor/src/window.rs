@@ -97,6 +97,10 @@ pub struct Window {
     /// Buffers that the app has replaced. It gets them back when it should draw,
     /// or else a game would draw frames that nobody sees and keep the GPU busy.
     pub replaced: Vec<Buffer>,
+    /// What a client of our own knows.
+    pub viewer_knows: Option<roamer_protocol::stream::Window>,
+    /// The client's desktop draws the title bar, not we.
+    pub framed_by_client: bool,
 }
 
 impl Window {
@@ -122,6 +126,8 @@ impl Window {
             busy: false,
             pace: Pace::default(),
             replaced: Vec::new(),
+            viewer_knows: None,
+            framed_by_client: false,
         }
     }
 
@@ -148,8 +154,8 @@ impl Window {
         }
     }
 
-    /// The height of the title bar that we draw, if we do.
-    pub fn bar_height(&self) -> i32 {
+    /// Whether the app wants a title bar from us.
+    pub fn is_framed(&self) -> bool {
         let is_ours = match &self.kind {
             Kind::Toplevel(toplevel) => {
                 toplevel.current_state().decoration_mode == Some(DecorationMode::ServerSide)
@@ -157,7 +163,12 @@ impl Window {
             Kind::Popup(_) => false,
             Kind::X11(surface) => !surface.is_override_redirect() && !surface.is_decorated(),
         };
-        if is_ours && self.mode != Mode::Fullscreen {
+        is_ours && self.mode != Mode::Fullscreen
+    }
+
+    /// The height of the title bar that we draw, if we do.
+    pub fn bar_height(&self) -> i32 {
+        if self.is_framed() && !self.framed_by_client {
             title::HEIGHT
         } else {
             0
@@ -212,6 +223,11 @@ impl Window {
             }
             Kind::Popup(_) | Kind::X11(_) => {}
         }
+    }
+
+    /// Whether the client knows about it.
+    pub fn is_told(&self) -> bool {
+        self.told.is_some() || self.viewer_knows.is_some()
     }
 
     pub fn is_shown(&self) -> bool {
@@ -294,6 +310,7 @@ impl Window {
     /// The client has forgotten everything.
     pub fn forget(&mut self) {
         self.told = None;
+        self.viewer_knows = None;
         self.presented.clear();
         self.presented_bar = None;
         self.changed = true;

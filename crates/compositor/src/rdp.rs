@@ -1,4 +1,5 @@
-//! The RDP side. It serves one client at a time on a thread of its own.
+//! The RDP side. It serves one client at a time on a thread of its own. A client that
+//! is Roamer's own viewer goes on to [`stream`].
 //!
 //! Everything a client sends becomes a [`FromClient`]. A [`Link`] is the way back.
 
@@ -22,7 +23,7 @@ use ironrdp_acceptor::{Acceptor, RemoteAppCapabilities};
 use ironrdp_cliprdr::{
     backend::{ClipboardMessage, CliprdrBackend, CliprdrBackendFactory},
     pdu::{
-        ClipboardFormat, ClipboardGeneralCapabilityFlags, FileContentsRequest,
+        ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest,
         FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId,
     },
 };
@@ -59,7 +60,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{clipboard::FromClipboard, sound::Speakers};
+use crate::{clipboard::FromClipboard, convert::Kind, sound::Speakers, stream};
 
 /// The largest desktop a client can ask for, the limit of the protocol.
 const MAX_DESKTOP: DesktopSize = DesktopSize {
@@ -84,13 +85,16 @@ pub enum FromClient {
     Mouse(MouseEvent),
     Rail(RailPdu),
     Clipboard(FromClipboard),
+    Stream(roamer_protocol::stream::ToHost),
 }
 
 pub struct Client {
     pub desktop: DesktopSize,
-    /// A Windows keyboard layout number.
+    /// A Windows keyboard layout number, or 0.
     pub keyboard_layout: u32,
-    pub link: Link,
+    /// Counts more than the layout.
+    pub keymap: Option<String>,
+    pub link: crate::link::Link,
 }
 
 /// Sends to one client. After that client has left, everything sent is lost.
@@ -245,7 +249,8 @@ impl Arrival {
         let _ = self.to_main.send(FromClient::Ready(Client {
             desktop: info.desktop,
             keyboard_layout: info.keyboard_layout,
-            link,
+            keymap: None,
+            link: crate::link::Link::Rdp(link),
         }));
     }
 }
@@ -254,6 +259,8 @@ impl Arrival {
 pub struct Shown {
     pub frame: u32,
     pub at: Instant,
+    /// How long it waited and how long it took, if the client says so.
+    pub times: Option<(Duration, Duration)>,
     /// It does not tell this about the next ones.
     pub is_last: bool,
 }
@@ -318,6 +325,25 @@ async fn serve(
             Some(stream) => stream,
             None => listener.accept().await?.0,
         };
+        let is_viewer = tokio::select! {
+            is_viewer = stream::is_viewer(&stream) => is_viewer,
+            next = listener.accept() => {
+                waiting = Some(next?.0);
+                continue;
+            }
+        };
+        if is_viewer {
+            let serving = stream::serve(stream, &to_main, shown.as_ref(), speakers.as_ref());
+            tokio::select! {
+                result = survive(serving) => report(result.as_ref()),
+                next = listener.accept() => {
+                    waiting = Some(next?.0);
+                    info!("another client takes over");
+                }
+            }
+            let _ = to_main.send(FromClient::Gone);
+            continue;
+        }
         let mut server = server(&tls, &to_main, &shown, speakers.as_ref())?;
         let events = server.event_sender().clone();
         info!("a client connects");
@@ -340,7 +366,7 @@ async fn serve(
     }
 }
 
-fn report(result: Option<&ServerResult<()>>) {
+fn report<E: std::fmt::Display>(result: Option<&Result<(), E>>) {
     match result {
         Some(Ok(())) => info!("the client has left"),
         Some(Err(error)) => info!(%error, "lost the client"),
@@ -523,6 +549,7 @@ impl GraphicsPipelineHandler for Graphics {
         (self.0.shown)(Shown {
             frame,
             at: Instant::now(),
+            times: None,
             // SUSPEND_FRAME_ACKNOWLEDGEMENT
             is_last: queue_depth == u32::MAX,
         });
@@ -576,11 +603,21 @@ impl CliprdrBackend for ClipboardChannel {
     fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
 
     fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
-        self.send(FromClipboard::Copied(formats.to_vec()));
+        let mut known: Vec<(Kind, ClipboardFormatId)> = Vec::new();
+        for format in formats {
+            if let Some(kind) = Kind::of(format)
+                && known.iter().all(|(other, _)| *other != kind)
+            {
+                known.push((kind, format.id()));
+            }
+        }
+        self.send(FromClipboard::Copied(known));
     }
 
     fn on_format_data_request(&mut self, request: FormatDataRequest) {
-        self.send(FromClipboard::Asked(request.format));
+        let format = request.format;
+        let kind = Kind::of(&ClipboardFormat::new(format)).or(Kind::of_id(format));
+        self.send(FromClipboard::Asked(kind));
     }
 
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {

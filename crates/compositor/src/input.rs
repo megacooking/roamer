@@ -45,7 +45,7 @@ impl State {
         }
     }
 
-    fn key(&mut self, key: Keycode, pressed: bool) {
+    pub fn key(&mut self, key: Keycode, pressed: bool) {
         let state = if pressed {
             KeyState::Pressed
         } else {
@@ -84,6 +84,10 @@ impl State {
     }
 
     pub fn window_under(&self, position: Point<f64, Logical>) -> Option<u32> {
+        // On the client the windows may lie elsewhere, and it says which one it is.
+        if self.pointed.is_some_and(|id| self.window(id).is_some()) {
+            return self.pointed;
+        }
         let under = |window: &&crate::window::Window| {
             !window.minimized && self.area(window).to_f64().contains(position)
         };
@@ -104,7 +108,7 @@ impl State {
     }
 
     /// The client tells how far the mouse has moved.
-    fn push(&mut self, x: i32, y: i32) {
+    pub fn push(&mut self, x: i32, y: i32) {
         let delta = Point::from((f64::from(x), f64::from(y)));
         let desktop = self.desktop().to_f64();
         let location = (self.pointer.current_location() + delta).constrain(desktop);
@@ -112,7 +116,7 @@ impl State {
         self.move_pointer(location, delta);
     }
 
-    fn move_pointer(&mut self, location: Point<f64, Logical>, delta: Point<f64, Logical>) {
+    pub fn move_pointer(&mut self, location: Point<f64, Logical>, delta: Point<f64, Logical>) {
         self.relative_motion(delta);
         let hold = self.hold();
         let stays = hold.is_some_and(|(surface, hold)| {
@@ -257,7 +261,7 @@ impl State {
         self.button(button, pressed);
     }
 
-    fn scroll(&mut self, axis: Axis, steps: i32) {
+    pub fn scroll(&mut self, axis: Axis, steps: i32) {
         let pointer = self.pointer.clone();
         let pixels = f64::from(steps) / f64::from(WHEEL_STEP) * WHEEL_PIXELS;
         let frame = AxisFrame::new(self.time())

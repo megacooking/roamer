@@ -14,12 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ironrdp_egfx::{
-    pdu::{Avc420Region, PixelFormat},
-    server::PlanarRegion,
-};
-use ironrdp_pdu::geometry::ExclusiveRectangle;
-use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use smithay::{
     backend::{
         allocator::{Format, dmabuf::Dmabuf},
@@ -34,10 +29,10 @@ use tracing::{debug, warn};
 use crate::{
     flow::{Flow, Work},
     gpu::{self, Gpu},
+    link::{Link, Surface},
     lossy::{self, Lossy},
     pixels::{Canvas, Image, Layer, Pixels},
-    planar,
-    rdp::{Link, Shown},
+    rdp::Shown,
     state::State,
     title::{self, Painter, TitleBar},
     video::{self, Backend, Choice, Encoder},
@@ -141,7 +136,7 @@ struct Window {
     canvas: Canvas,
     on_gpu: Option<gpu::Canvas>,
     /// The client's surface, which has the size of the canvas.
-    surface: Option<u16>,
+    surface: Option<Surface>,
     on_screen: Option<Point<i32, Logical>>,
     title_bar: Option<(TitleBar, Arc<Image>)>,
     /// Waits until the client is ready, since that time.
@@ -180,7 +175,7 @@ impl Presenter {
                     self.link = link;
                     self.flow = Flow::default();
                     if let Some(link) = &self.link {
-                        link.graphics(|server| server.set_max_frames_in_flight(MAX_IN_FLIGHT));
+                        link.begin_pictures(MAX_IN_FLIGHT);
                     }
                     let waiting: Vec<_> = self.windows.drain().collect();
                     for (id, window) in waiting {
@@ -206,11 +201,14 @@ impl Presenter {
                 ToPresenter::Remove(id) => {
                     let surface = self.windows.remove(&id).and_then(|window| window.surface);
                     if let (Some(surface), Some(link)) = (surface, &self.link) {
-                        link.graphics(|server| server.delete_surface(surface));
+                        link.delete_surface(surface);
                     }
                 }
                 ToPresenter::Shown(shown) if shown.is_last => self.flow.no_answers(),
-                ToPresenter::Shown(shown) => self.flow.shown(shown.frame, shown.at),
+                ToPresenter::Shown(shown) => match shown.times {
+                    None => self.flow.shown(shown.frame, shown.at),
+                    Some((waited, took)) => self.flow.told(shown.frame, shown.at, waited, took),
+                },
             }
         }
     }
@@ -232,7 +230,7 @@ impl Presenter {
                 }
             };
             if let Some(link) = &self.link {
-                if link.graphics(|server| server.should_backpressure()) {
+                if link.is_full(MAX_IN_FLIGHT) {
                     // `Shown` comes when there is room.
                     return None;
                 }
@@ -253,12 +251,12 @@ impl Presenter {
     fn refine(&mut self) {
         let now = Instant::now();
         let time = timestamp(self.started);
-        for window in self.windows.values_mut() {
+        for (id, window) in &mut self.windows {
             let calm = window.lossy.take_calm(now, EXACT_TILES);
             if let (Some(link), Some(surface), false) =
                 (&self.link, window.surface, calm.is_empty())
             {
-                let sent = window.send_exactly(link, self.gpu.as_mut(), surface, &calm, time);
+                let sent = window.send_exactly(*id, link, self.gpu.as_mut(), surface, &calm, time);
                 if let Some((frame, work)) = sent {
                     self.flow.sent(frame, work, now, Instant::now());
                 }
@@ -288,27 +286,8 @@ impl Presenter {
             || window.canvas.size() != frame.size
             || window.on_screen != frame.on_screen
         {
-            let (Ok(width), Ok(height)) =
-                (u16::try_from(frame.size.w), u16::try_from(frame.size.h))
-            else {
-                warn!(size = ?frame.size, "a window is too large to show");
-                return self.done(id, held);
-            };
             let old = window.surface.take();
-            window.surface = link.graphics(|server| {
-                let surface =
-                    server.create_surface_with_format(width, height, PixelFormat::ARgb)?;
-                if let Some(at) = frame.on_screen {
-                    let edge = |value: i32| u32::try_from(value).unwrap_or(0);
-                    server.map_surface_to_output(surface, edge(at.x), edge(at.y));
-                } else {
-                    server.map_surface_to_window(surface, id.into(), width.into(), height.into());
-                }
-                if let Some(old) = old {
-                    server.delete_surface(old);
-                }
-                Some(surface)
-            });
+            window.surface = link.surface(id, frame.size, frame.on_screen, old);
             window.on_screen = frame.on_screen;
             window.canvas.resize(frame.size);
             window.lossy.resize(frame.size);
@@ -360,28 +339,22 @@ impl Presenter {
         if let Some(backend) = &self.backend
             && window.lossy.is_video(&exact, now)
             && video::fits(frame.size)
-            && link.graphics(|server| server.supports_avc420())
+            && link.takes_video()
         {
             match window.encode(backend, self.gpu.as_mut(), &exact, &opaque) {
                 Ok(video) => {
-                    let regions: Vec<_> = video.areas.iter().map(|area| region(*area)).collect();
-                    let sent = link.graphics(|server| {
-                        server.try_send_avc420_frame(surface, &video.encoded, &regions, time)
-                    });
-                    match sent {
-                        Ok(sent) => {
-                            let work = Work::Video(frame.size.w * frame.size.h);
-                            self.flow.sent(sent, work, now, Instant::now());
-                            for area in video.areas {
-                                window.lossy.sent_roughly(area, now);
-                            }
-                            exact = video.rest;
+                    let to = (id, surface);
+                    let sent = link.video(to, frame.size, &video.areas, &video.encoded, time);
+                    if let Some(sent) = sent {
+                        let work = Work::Video(frame.size.w * frame.size.h);
+                        self.flow.sent(sent, work, now, Instant::now());
+                        for area in video.areas {
+                            window.lossy.sent_roughly(area, now);
                         }
-                        Err(error) => {
-                            warn!(?error, "could not send video");
-                            // The client misses a picture that others build on.
-                            window.encoder = None;
-                        }
+                        exact = video.rest;
+                    } else {
+                        // The client misses a picture that others build on.
+                        window.encoder = None;
                     }
                 }
                 Err(error) => {
@@ -392,7 +365,7 @@ impl Presenter {
             }
         }
         let started = Instant::now();
-        let sent = window.send_exactly(link, self.gpu.as_mut(), surface, &exact, time);
+        let sent = window.send_exactly(id, link, self.gpu.as_mut(), surface, &exact, time);
         if let Some((frame, work)) = sent {
             self.flow.sent(frame, work, started, Instant::now());
         }
@@ -490,9 +463,10 @@ impl Window {
     /// Without any loss. Returns the frame, if there is one.
     fn send_exactly(
         &mut self,
+        id: u32,
         link: &Link,
         gpu: Option<&mut Gpu>,
-        surface: u16,
+        surface: Surface,
         areas: &Areas,
         time: u32,
     ) -> Option<(u32, Work)> {
@@ -511,25 +485,8 @@ impl Window {
             warn!(%error, "could not read a window from the GPU");
             return None;
         }
-        let canvas = &self.canvas;
-        let tiles: Vec<_> = areas.into_iter().flat_map(planar::tiles).collect();
-        let regions: Vec<_> = tiles
-            .into_par_iter()
-            .map(|area| PlanarRegion {
-                destination: rectangle(area),
-                bitmap_data: planar::encode(canvas, area),
-                alpha: None,
-            })
-            .collect();
-        let sent =
-            link.graphics(|server| server.try_send_planar_update(surface, None, regions, time));
-        match sent {
-            Ok(frame) => Some((frame, work)),
-            Err(error) => {
-                warn!(?error, "could not send a frame");
-                None
-            }
-        }
+        let frame = link.exact((id, surface), &self.canvas, areas, time)?;
+        Some((frame, work))
     }
 
     fn title_layer(&mut self, bar: TitleBar, painter: &mut Painter) -> Layer {
@@ -554,28 +511,4 @@ impl Window {
 
 fn timestamp(started: Instant) -> u32 {
     u32::try_from(started.elapsed().as_millis() % 86_400_000).expect("a day has fewer milliseconds")
-}
-
-fn region(area: Rectangle<i32, Logical>) -> Avc420Region {
-    let area = rectangle(area);
-    let (quantizer, quality) = (video::QUALITY, 100);
-    Avc420Region::new(
-        area.left,
-        area.top,
-        area.right,
-        area.bottom,
-        quantizer,
-        quality,
-    )
-}
-
-/// Everything here lies in a window, whose size has been checked.
-fn rectangle(area: Rectangle<i32, Logical>) -> ExclusiveRectangle {
-    let edge = |value: i32| u16::try_from(value).expect("inside a window");
-    ExclusiveRectangle {
-        left: edge(area.loc.x),
-        top: edge(area.loc.y),
-        right: edge(area.loc.x + area.size.w),
-        bottom: edge(area.loc.y + area.size.h),
-    }
 }

@@ -1,6 +1,8 @@
 //! Lossless pictures in the planar format of RDP 6.
 
+use ironrdp_egfx::server::PlanarRegion;
 use ironrdp_graphics::rdp6::{BgrAChannels, BitmapStreamEncoder};
+use ironrdp_pdu::geometry::ExclusiveRectangle;
 use smithay::utils::{Logical, Rectangle};
 
 use crate::pixels::{BYTES, Canvas};
@@ -21,7 +23,25 @@ pub fn tiles(area: Rectangle<i32, Logical>) -> impl Iterator<Item = Rectangle<i3
 }
 
 /// `area` must lie in the canvas and must not be empty.
-pub fn encode(canvas: &Canvas, area: Rectangle<i32, Logical>) -> Vec<u8> {
+pub fn region(canvas: &Canvas, area: Rectangle<i32, Logical>) -> PlanarRegion {
+    PlanarRegion {
+        destination: rectangle(area),
+        bitmap_data: encode(canvas, area),
+        alpha: None,
+    }
+}
+
+pub fn rectangle(area: Rectangle<i32, Logical>) -> ExclusiveRectangle {
+    let edge = |value: i32| u16::try_from(value).expect("inside a window");
+    ExclusiveRectangle {
+        left: edge(area.loc.x),
+        top: edge(area.loc.y),
+        right: edge(area.loc.x + area.size.w),
+        bottom: edge(area.loc.y + area.size.h),
+    }
+}
+
+fn encode(canvas: &Canvas, area: Rectangle<i32, Logical>) -> Vec<u8> {
     let positive = |value| usize::try_from(value).expect("inside the canvas");
     let (x, y) = (positive(area.loc.x), positive(area.loc.y));
     let (width, height) = (positive(area.size.w), positive(area.size.h));
