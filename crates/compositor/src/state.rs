@@ -106,8 +106,12 @@ const DRAG_START: i32 = 8;
 /// While a drag that we have started goes on, xfreerdp3 does not say where the
 /// window is, not even at the end. After we have ended it, it does, and the
 /// window manager drags on. But if we end it before the window manager has moved
-/// the window for the first time, xfreerdp3 stops the drag.
-const HANDING_OVER: Duration = Duration::from_millis(100);
+/// the window for the first time, xfreerdp3 stops the drag. It nearly always says
+/// by itself that this is done. This is for when it does not.
+const HANDING_OVER: Duration = Duration::from_secs(1);
+/// How long the client's window manager may take to move a window. xfreerdp3
+/// begins a drag where the window is, not where it has asked for it to be.
+const APPLYING: Duration = Duration::from_millis(20);
 /// How long the client's window manager may take to bring a window off an edge.
 const SETTLING: Duration = Duration::from_millis(150);
 /// What the client said about the pointer before it knew of the drag is here by
@@ -195,6 +199,9 @@ pub struct Move {
 enum Hand {
     /// We do. It may still be a click.
     Ours,
+    /// xfreerdp3 has the window where the pointer is. At this time its window
+    /// manager has put it there, too.
+    Placed { at: Instant },
     /// We do, until the client has the window where the pointer is.
     Ready,
     /// The client's window manager does, so it can snap the window to an edge.
@@ -727,12 +734,14 @@ impl State {
             return false;
         };
         let id = change.window;
+        let is_xfreerdp = self.link.as_ref().is_some_and(Link::is_xfreerdp);
         let Some(window) = self.windows.iter_mut().find(|window| window.id == id) else {
             return false;
         };
         match change.hand {
+            Hand::Ready if is_xfreerdp => return true,
             Hand::Ours | Hand::Ready => {}
-            Hand::Theirs { .. } => return true,
+            Hand::Placed { .. } | Hand::Theirs { .. } => return true,
             Hand::Ended { stale } if Instant::now() < stale => return true,
             Hand::Ended { .. } => {
                 self.finish_move(pointer);
@@ -754,7 +763,13 @@ impl State {
         // The drag has to begin with an order that moves the window, so not
         // before one can.
         if is_drag && now >= change.settled && window.is_resizable() {
-            change.hand = Hand::Ready;
+            if !is_xfreerdp {
+                change.hand = Hand::Ready;
+            } else if let Some(told) = &window.told
+                && told.shown.area.size == window.size
+            {
+                change.hand = Hand::Placed { at: now + APPLYING };
+            }
         }
         let position = pointer - change.inside;
         if width.is_some() {
@@ -779,6 +794,12 @@ impl State {
         };
         let area = self.area(window);
         match hand {
+            Hand::Placed { at } if at > now => return Some(at),
+            Hand::Placed { .. } => {
+                self.moving.as_mut()?.hand = Hand::Ready;
+                self.window_mut(id)?.position.x += 1;
+                return Some(now);
+            }
             Hand::Theirs { end: Some(end) } if end > now => return Some(end),
             Hand::Theirs { end: Some(_) } => {
                 self.tell_move(id, None);
@@ -820,7 +841,13 @@ impl State {
             return;
         };
         match change.hand {
-            Hand::Ours | Hand::Ready => return,
+            Hand::Ours => return,
+            Hand::Placed { .. } | Hand::Ready => {
+                if let Some(window) = self.window_mut(change.window) {
+                    window.position = pointer - change.inside;
+                }
+                return;
+            }
             Hand::Theirs { .. } => self.tell_move(change.window, None),
             Hand::Ended { .. } => {}
         }

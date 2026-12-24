@@ -199,7 +199,8 @@ def use():
     windows = screen.wait_for(lambda w: len(w) == 2, "both windows after the move")
     screen.shot("1-two-apps")
     moved = next(w for w in windows if "Mousepad" not in w[0])
-    assert abs(moved[1] - x - 380) < 20 and abs(moved[2] - y - 200) < 20, f"moved from {x, y} to {moved}"
+    # Less than one of the steps that the pointer makes.
+    assert abs(moved[1] - x - 380) < 10 and abs(moved[2] - y - 200) < 10, f"moved from {x, y} to {moved}"
     passed("a Wayland app and an X11 app show their own windows, and typing works")
     rest = editor.end(signal.SIGINT)
     assert "keeps running" in rest
