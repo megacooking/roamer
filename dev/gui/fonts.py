@@ -47,5 +47,8 @@ for family, style, weight, roundness, size in FONTS:
     font = TTFont(io.BytesIO(archive.read(f"Allo-{VERSION}/fonts/variable/AlloVariable.ttf")), recalcTimestamp=False)
     instantiateVariableFont(font, {"wght": weight, "ROND": roundness, "opsz": size}, inplace=True)
     font["OS/2"].usWeightClass = weight
+    # It calls the roundness a style. Windows knows only weight, width and slope as styles,
+    # and adds any other to the name of the family, which would be "Allo Sharp Sharp" then.
+    del font["STAT"]
     rename(font, family, style)
     font.save(PLACE / f"{family}-{style}.ttf".replace(" ", ""))
