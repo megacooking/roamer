@@ -8,6 +8,8 @@
 # The parts with stream- show the apps with roamer-viewer in KWin, the others with
 # xfreerdp3. Pictures of KWin need a GPU.
 #
+# The parts with hand- leave drags to the client's window manager. The same checks count.
+#
 # With GPU=1 the sessions can use this computer's GPU. The part share then fails,
 # because it looks for the processes of another user. ENCODER=nvenc, for example,
 # chooses what encodes video.
@@ -22,7 +24,7 @@ if [ $# -eq 0 ]; then
 	set -- use background cut share sound play \
 		stream-use stream-background stream-cut stream-share stream-sound stream-play
 	# Wine cannot draw the window, and does not snap others.
-	[ -n "${WINDOWS:-}" ] || set -- "$@" window owner setup snap stream-snap stream-desk
+	[ -n "${WINDOWS:-}" ] || set -- "$@" window owner setup snap corners hand-use hand-edges stream-snap stream-desk
 fi
 [ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
 cargo build -q -p roamer-cli -p roamer-viewer "${gui[@]}"
@@ -36,7 +38,7 @@ if [ -n "${WINDOWS:-}" ]; then
 fi
 
 part() {
-	local share=$PWD/target/e2e/$1 host status=0 gpu=() kwin=()
+	local share=$PWD/target/e2e/$1 host status=0 gpu=() kwin=() snapping=()
 	rm -rf "$share"
 	mkdir -p "$share"
 	chmod 777 "$share"
@@ -46,7 +48,8 @@ part() {
 		--bind "$PWD/target/host/debug:/bin-host" --bind "$share:/share")
 	[ -z "${GPU:-}" ] || gpu=(--gpu --setenv GPU=1)
 	if [[ $1 = stream-* && -z "${WINDOWS:-}" && -e /dev/dri ]]; then kwin=(--user root --gpu); fi
-	timeout 110 dev/container/run.sh --user root "${gpu[@]}" "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" --setenv "ENCODER=${ENCODER:-auto}" \
+	[[ $1 != hand-* ]] || snapping=(--setenv SNAPPING=client)
+	timeout 110 dev/container/run.sh --user root "${gpu[@]}" "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" --setenv "ENCODER=${ENCODER:-auto}" "${snapping[@]}" \
 		host sh /e2e/host.sh > "$share/host.log" 2>&1 &
 	host=$!
 	for _ in $(seq 100); do [ -s "$share/code" ] && break; sleep 0.1; done

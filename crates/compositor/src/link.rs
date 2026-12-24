@@ -52,6 +52,11 @@ impl Link {
         self.rdp().is_some_and(|link| link.is_xfreerdp)
     }
 
+    /// Whether windows go where we want them. In Wayland no program can do that.
+    pub fn places_windows(&self) -> bool {
+        matches!(self, Self::Rdp(_))
+    }
+
     /// Messages that only RDP needs.
     pub fn rail(&self, message: &RailPdu) {
         if let Self::Rdp(link) = self {

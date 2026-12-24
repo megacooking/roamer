@@ -182,17 +182,27 @@ client for Windows reports only what the pointer does. The compositor puts that
 pointer into the middle of the screen, and SDL, its library for windows, then
 switches to the movement of the mouse.
 
-**Dragging with FreeRDP.** The compositor moves a window itself for the first few pixels, and
-then hands the drag to the client's window manager. That one snaps the window to
-an edge, with its own preview, layouts and settings, and reports where the window
-is. The compositor tells the app that it is tiled and remembers the size from
-before. When the user pulls the window off the edge, the compositor gives it that
-size back and hands the drag over again.
+**Dragging and snapping.** The compositor moves the windows that the user drags, and
+snaps them with its own code: to a half of the screen at the left and right edge, to a
+quarter in a corner, and to the whole screen at the top. A frame shows where the
+window will go. Panels keep their room, and limits of an app for its size count. Off
+the edge, a window gets its old size back under the pointer. The Windows key with the
+arrows does the same, if the client's desktop does not take these keys for itself. The
+client hears of a new place at most once for each picture, so nothing piles up. If the
+client's desktop moves or resizes a window on its own, the compositor follows.
 
-xfreerdp3 reports nothing while a drag goes on that the host has started. So the
-host ends its part after 100 ms, and the window manager drags on. FreeRDP's client
-for Windows needs the drag to go on until the button is up. Windows of a fixed
-size are not handed over.
+With `--snapping client` the compositor instead moves a window only for the first few
+pixels, and then hands the drag to the client's window manager. That one snaps with its
+own preview, layouts and settings, and reports where the window is. The compositor
+never snaps then, so nothing snaps twice. `drag.rs` has the one way, `hand.rs` the other.
+
+xfreerdp3 reports nothing while a drag goes on that the host has started. So the host
+ends its part as soon as the window manager drags, or after a second. FreeRDP's client
+for Windows needs the drag to go on until the button is up. Windows of a fixed size are
+not handed over.
+
+Resizing is always left to the client's window manager with FreeRDP, because xfreerdp3
+takes only one size a second from the host.
 
 **Unsafe code** is needed for FFmpeg, OpenGL and the memory that apps share. It
 is in `video.rs`, `gpu.rs`, `pixels.rs` and two lines of `main.rs`.

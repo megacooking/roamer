@@ -35,11 +35,11 @@ use ironrdp_egfx::{
 };
 use ironrdp_pdu::{
     PduResult,
-    gcc::ChannelName,
+    gcc::{ChannelName, Monitor},
     rdp::capability_sets::{
         MinorPlatformType, Rail, RailSupportLevel, WindowList, WindowSupportLevel,
     },
-    window::WindowingOrder,
+    window::{WindowOrderBody, WindowingOrder},
 };
 use ironrdp_rail::{ExecuteResult, ExecuteResultPdu, HandshakeExPdu, RailPdu};
 use ironrdp_rdpsnd::server::RdpsndServerHandler;
@@ -53,14 +53,17 @@ use ironrdp_server::{
 use ironrdp_server_session::AInputHandler;
 use ironrdp_svc::{ChannelFlags, SvcMessage, SvcProcessor, SvcServerProcessor};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
-use smithay::reexports::calloop::channel::Sender;
+use smithay::{
+    reexports::calloop::channel::Sender,
+    utils::{Logical, Point, Rectangle},
+};
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::{Semaphore, mpsc, oneshot},
 };
 use tracing::{debug, info, warn};
 
-use crate::{clipboard::FromClipboard, convert::Kind, sound::Speakers, stream};
+use crate::{clipboard::FromClipboard, convert::Kind, sound::Speakers, state::from_edges, stream};
 
 /// The largest desktop a client can ask for, the limit of the protocol.
 const MAX_DESKTOP: DesktopSize = DesktopSize {
@@ -90,6 +93,8 @@ pub enum FromClient {
 
 pub struct Client {
     pub desktop: DesktopSize,
+    /// Its monitors in the desktop, whose corner is at 0. Not every client says so.
+    pub monitors: Vec<Rectangle<i32, Logical>>,
     /// A Windows keyboard layout number, or 0.
     pub keyboard_layout: u32,
     /// Counts more than the layout.
@@ -107,6 +112,8 @@ pub struct Link {
     permits: Arc<Semaphore>,
     /// The client is xfreerdp3. Otherwise it is FreeRDP's client for Windows.
     pub is_xfreerdp: bool,
+    /// Where the desktop begins for the client, which counts from its first monitor.
+    pub origin: Point<i32, Logical>,
     started: Arc<AtomicBool>,
 }
 
@@ -119,9 +126,18 @@ impl Link {
         self.started.load(Ordering::Acquire)
     }
 
-    pub fn windows(&self, orders: Vec<WindowingOrder>) {
+    pub fn windows(&self, mut orders: Vec<WindowingOrder>) {
         if orders.is_empty() {
             return;
+        }
+        for order in &mut orders {
+            if let WindowingOrder::Window(order) = order
+                && let WindowOrderBody::State(state) = &mut order.body
+                && let Some(offset) = &mut state.window_offset
+            {
+                offset.x += self.origin.x;
+                offset.y += self.origin.y;
+            }
         }
         let (batch, written) = WindowingOrders::new(orders);
         if self
@@ -207,9 +223,11 @@ struct Arrival {
     parts: Mutex<Parts>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Info {
     desktop: DesktopSize,
+    monitors: Vec<Rectangle<i32, Logical>>,
+    origin: Point<i32, Logical>,
     keyboard_layout: u32,
     is_xfreerdp: bool,
 }
@@ -232,7 +250,7 @@ impl Arrival {
             return;
         }
         let (Some(info), Some(pointers), Some(graphics)) =
-            (parts.info, &parts.pointers, &parts.graphics)
+            (parts.info.clone(), &parts.pointers, &parts.graphics)
         else {
             return;
         };
@@ -243,11 +261,13 @@ impl Arrival {
             runtime: self.runtime.clone(),
             permits: Arc::new(Semaphore::new(1024)),
             is_xfreerdp: info.is_xfreerdp,
+            origin: info.origin,
             started: self.started.clone(),
         };
         parts.announced = true;
         let _ = self.to_main.send(FromClient::Ready(Client {
             desktop: info.desktop,
+            monitors: info.monitors,
             keyboard_layout: info.keyboard_layout,
             keymap: None,
             link: crate::link::Link::Rdp(link),
@@ -458,11 +478,27 @@ impl ServerEventSender for Part {
     fn set_sender(&mut self, _: mpsc::UnboundedSender<ServerEvent>) {}
 }
 
+/// The monitors, moved so that no place is below 0, and where 0 is for the client.
+fn monitors(from_client: &[Monitor]) -> (Vec<Rectangle<i32, Logical>>, Point<i32, Logical>) {
+    let first = |place: fn(&Monitor) -> i32| from_client.iter().map(place).min().unwrap_or(0);
+    let origin = Point::from((first(|it| it.left).min(0), first(|it| it.top).min(0)));
+    let area = |it: &Monitor| {
+        // The last pixel still belongs to it.
+        let end = |last: i32| last.saturating_add(1);
+        let area = from_edges(it.left, it.top, end(it.right), end(it.bottom))?;
+        Some(Rectangle::new(area.loc - origin, area.size))
+    };
+    (from_client.iter().filter_map(area).collect(), origin)
+}
+
 impl ConnectionHandler for Part {
     fn on_connection_info(&mut self, info: &ConnectionInfo) {
         let general = info.client_general_capabilities.as_ref();
+        let (monitors, origin) = monitors(&info.client_monitors);
         let info = Info {
             desktop: info.client_desktop_size,
+            monitors,
+            origin,
             keyboard_layout: info.keyboard_layout,
             // Only xfreerdp3 calls itself this.
             is_xfreerdp: general.is_some_and(|general| {
@@ -500,7 +536,7 @@ impl RdpServerDisplayUpdates for Pointers {
 #[async_trait::async_trait]
 impl RdpServerDisplay for Part {
     async fn size(&mut self) -> DesktopSize {
-        let info = lock(&self.arrival().parts).info;
+        let info = lock(&self.arrival().parts).info.clone();
         info.map_or(FIRST_DESKTOP, |info| info.desktop)
     }
 
@@ -735,5 +771,22 @@ mod tests {
             panic!("as if a message were broken");
         };
         assert_eq!(survive::<()>(broken).await, None);
+    }
+
+    #[test]
+    fn a_monitor_can_be_left_of_the_first_one() {
+        use ironrdp_pdu::gcc::MonitorFlags;
+        let monitor = |left, right| Monitor {
+            left,
+            top: 0,
+            right,
+            bottom: 899,
+            flags: MonitorFlags::empty(),
+        };
+        let area = |x, width| Rectangle::new((x, 0).into(), (width, 900).into());
+        let (places, origin) = monitors(&[monitor(0, 1399), monitor(-1000, -1)]);
+        assert_eq!(places, [area(1000, 1400), area(0, 1000)]);
+        assert_eq!(origin, (-1000, 0).into());
+        assert_eq!(monitors(&[]), (Vec::new(), (0, 0).into()));
     }
 }

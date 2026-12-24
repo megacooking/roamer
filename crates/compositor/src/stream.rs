@@ -302,6 +302,7 @@ fn join(hello: Hello, out: &Out, to_main: &Sender<FromClient>) {
             width: hello.desktop.0.max(1),
             height: hello.desktop.1.max(1),
         },
+        monitors: Vec::new(),
         keyboard_layout: hello.keyboard_layout,
         keymap: hello.keymap,
         link: Link::Stream(out.clone()),

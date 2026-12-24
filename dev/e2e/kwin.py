@@ -122,6 +122,12 @@ class Plasma(Waiting):
         self.dbus, self.mouse, self.scripts = dbus, mouse, 0
         self.bus = dbus.SessionBus()
 
+    def point(self, x, y):
+        self.mouse.point(x, y)
+
+    def button(self, down):
+        self.mouse.button(down)
+
     def script(self, code):
         """Runs it in KWin, and returns what it prints."""
         self.scripts += 1

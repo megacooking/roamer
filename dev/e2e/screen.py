@@ -1,7 +1,7 @@
 """Real input events and screenshots for the client container's X server."""
 import collections, subprocess, time
 
-from Xlib import X, XK, display
+from Xlib import X, XK, display, error
 from Xlib.ext import shape, xtest  # shape adds its requests to windows
 
 
@@ -31,6 +31,19 @@ class Waiting:
             time.sleep(0.4)
         history = "\n".join(f"  after {at} s: {state}" for at, state in seen[-12:])
         raise AssertionError(f"{what}, but there was\n{history}")
+
+
+def again(look):
+    """Looks once more if a window was closed in the meantime."""
+
+    def patient(self):
+        while True:
+            try:
+                return look(self)
+            except error.XError:
+                pass
+
+    return patient
 
 
 class Screen(Waiting):
@@ -67,6 +80,14 @@ class Screen(Waiting):
             if shifted:
                 self.key(shift, False)
         time.sleep(0.3)
+
+    def point(self, x, y):
+        xtest.fake_input(self.d, X.MotionNotify, x=x, y=y)
+        self.d.sync()
+
+    def button(self, down):
+        xtest.fake_input(self.d, X.ButtonPress if down else X.ButtonRelease, 1)
+        self.d.sync()
 
     def click(self, x, y):
         xtest.fake_input(self.d, X.MotionNotify, x=x, y=y)
@@ -107,6 +128,7 @@ class Screen(Waiting):
         data = root.get_image(0, 0, size.width, size.height, X.ZPixmap, 0xFFFFFF).data
         return alike(data, color)
 
+    @again
     def windows(self):
         """The visible app windows, as (title, x, y, width, height)."""
         found = []
@@ -129,6 +151,7 @@ class Screen(Waiting):
         walk(self.d.screen().root)
         return found
 
+    @again
     def shape(self):
         """How much of the one app window its client shows."""
         found = []

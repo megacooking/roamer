@@ -174,7 +174,7 @@ jobs:
       - name: Test the parts one by one
         run: |
           status=0
-          for part in use background window owner setup cut share sound play snap \
+          for part in use background window owner setup cut share sound play snap corners hand-use hand-edges \
             stream-{use,background,cut,share,sound,play,snap,desk}; do
             dev/e2e/run.sh "$part" || status=1
           done

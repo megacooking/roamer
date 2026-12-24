@@ -15,6 +15,8 @@ use ironrdp_pdu::{
 };
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
+use crate::preview;
+
 /// xfreerdp3 ignores a window size that comes within a second of the one
 /// before. The rest is for the network.
 const SIZE_HOLD: Duration = Duration::from_millis(1200);
@@ -38,6 +40,7 @@ const WS_MINIMIZEBOX: u32 = 0x0002_0000;
 const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
 const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
 const WS_EX_TOPMOST: u32 = 0x0000_0008;
+const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
 const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
 const WS_EX_LAYERED: u32 = 0x0008_0000;
 const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
@@ -109,7 +112,7 @@ impl Shown {
 #[derive(Debug)]
 pub struct Told {
     pub shown: Shown,
-    /// When we last chose a place, unless the user has dragged the window since.
+    /// When we last chose a place, unless the client has dragged the window since.
     placed: Option<Instant>,
     /// When the client was first told of the window, and how long it took until we
     /// heard that it shows it.
@@ -259,6 +262,43 @@ pub fn update(
         })
     });
     (order, retry)
+}
+
+/// A new window that shows where a dragged one would go.
+pub fn preview(id: u32, area: Rectangle<i32, Logical>) -> WindowingOrder {
+    let zero = WindowPoint { x: 0, y: 0 };
+    let mut state = WindowState {
+        owner_window_id: Some(0),
+        // A client for Windows only shows such a window if it has all of these. xfreerdp3
+        // keeps it away from the window manager.
+        style: Some(WindowStyle {
+            style: WS_POPUP | WS_VISIBLE | WS_CLIPSIBLINGS,
+            extended_style: WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+        }),
+        show_state: Some(ShowState::Show),
+        title: Some(String::new()),
+        taskbar_button: Some(1),
+        client_offset: Some(zero),
+        client_delta: Some(zero),
+        visible_offset: Some(zero),
+        window_offset: Some(point(area.loc)),
+        ..WindowState::default()
+    };
+    set_size(&mut state, area.size, false);
+    let sides = preview::sides(area.size);
+    let short = |value: i32| u16::try_from(value).unwrap_or(u16::MAX);
+    let sides = sides.map(|side| ExclusiveRectangle {
+        left: short(side.loc.x),
+        top: short(side.loc.y),
+        right: short(side.loc.x + side.size.w),
+        bottom: short(side.loc.y + side.size.h),
+    });
+    state.visibility_rects = Some(sides.into());
+    WindowingOrder::Window(WindowOrder {
+        window_id: id,
+        is_new: true,
+        body: WindowOrderBody::State(Box::new(state)),
+    })
 }
 
 /// The client clips a window to its visible part.

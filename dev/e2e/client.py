@@ -2,7 +2,8 @@
 
 Everything goes through `roamer`, as it would for a user. With WINDOWS set, that
 is roamer.exe in Wine. A part whose name begins with "stream-" does the same with
-Roamer's own viewer, in KWin or in Wine.
+Roamer's own viewer, in KWin or in Wine. One whose name begins with "hand-" leaves drags
+to the client's window manager.
 """
 import collections, faulthandler, fcntl, json, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time
 
@@ -10,8 +11,9 @@ os.environ["DISPLAY"] = ":0"
 # Says where it hangs before run.sh ends it.
 faulthandler.dump_traceback_later(95, exit=True)
 WINDOWS = "WINDOWS" in os.environ
-STREAM = sys.argv[1].startswith("stream-")
-PART = sys.argv[1].removeprefix("stream-")
+NAME = sys.argv[1].removeprefix("hand-")
+STREAM = NAME.startswith("stream-")
+PART = NAME.removeprefix("stream-")
 CLI = ["wine", "/bin-win/roamer.exe"] if WINDOWS else ["/bin-debug/roamer"]
 quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 
@@ -125,7 +127,7 @@ def titled(part):
 
 
 KWIN = STREAM and not WINDOWS
-if KWIN or PART == "snap":
+if KWIN:
     import kwin
 
     mouse = kwin.start(1400, 900)
@@ -139,6 +141,7 @@ import ear
 from ear import Heard
 from gui import Gui
 from screen import Screen
+import snap as snapping
 
 screen = kwin.Plasma(mouse) if KWIN else Screen(frames=STREAM)
 if KWIN:
@@ -271,112 +274,15 @@ def cut():
 
 
 def snap():
-    """KWin snaps windows to the edges of the screen, as it does with its own."""
-    left, whole = (0, 0, 700, 900), (0, 0, 1400, 900)
+    snapping.snap(screen, run, Shown, passed, code, ours=not STREAM)
 
-    def place():
-        return screen.windows()[0][1:]
 
-    def press(dx=100):
-        x, y, _, _ = place()
-        for near in (9, 0):
-            mouse.point(x + dx - near, y + 15)
-            time.sleep(0.1)
-        mouse.button(True)
-        time.sleep(0.05)
-        return x + dx, y + 15
+def corners():
+    snapping.corners(screen, run, Shown, passed, code)
 
-    def pull(start, end, seconds):
-        steps = max(2, round(seconds * 100))
-        for _ in range(steps):
-            mouse.push((end[0] - start[0]) / steps, (end[1] - start[1]) / steps)
-            time.sleep(0.01)
-        return end
 
-    def let_go(what, check):
-        mouse.button(False)
-        end = time.time() + 5
-        while not check(place()):
-            assert time.time() < end, f"{what}: {place()}"
-            time.sleep(0.1)
-        # It has to stay there. A late order would come within this time.
-        time.sleep(1.4)
-        assert check(place()), f"{what}, and then {place()}"
-        # The picture reaches the edges.
-        shape = screen.shape()
-        assert shape[0] >= place()[2] and shape[1] >= place()[3], f"{what}: {shape} of {place()} shows"
-
-    def click(x, y):
-        for near in (9, 0):
-            mouse.point(x - near, y)
-            time.sleep(0.1)
-        mouse.button(True)
-        time.sleep(0.05)
-        mouse.button(False)
-
-    run("pair", "127.0.0.1", "--name", "box", stdin=code)
-    for app in ("debian-xterm", "org.xfce.mousepad"):
-        shown = Shown("launch", "box", app)
-        size = screen.wait_for(lambda w: len(w) == 1, "the app shows")[0][3:]
-        time.sleep(3)
-        free = lambda at: at[2:] == size and at[0] > 300 and at[1] > 150
-        pull(press(), (-300, 450), 0.4)
-        let_go("the left half", left.__eq__)
-        pull(press(), (700, 300), 0.4)
-        let_go("off the left half", free)
-        pull(press(), (1700, 450), 0.2)
-        let_go("the right half", (700, 0, 700, 900).__eq__)
-        # As slowly as someone who takes care.
-        at = press()
-        for _ in range(12):
-            mouse.push(0, 1)
-            time.sleep(0.06)
-        pull(at, (700, 300), 0.3)
-        let_go("off the right half, slowly", free)
-        pull(press(), (700, -200), 0.4)
-        let_go("the top edge", whole.__eq__)
-        pull(press(), (700, 300), 0.4)
-        let_go("off the top edge", free)
-        at = pull(press(), (-300, 450), 0.3)
-        time.sleep(0.5)
-        pull((0, 450), (700, 300), 0.3)
-        let_go("to the edge and back in one go", free)
-        passed(f"{app} snaps to the edges and gets its size back")
-        for key, area in ((105, left), (106, (700, 0, 700, 900))):
-            mouse.key(125, True)
-            mouse.key(key, True)
-            mouse.key(key, False)
-            mouse.key(125, False)
-            let_go("Meta and an arrow", area.__eq__) if key == 105 else time.sleep(1)
-        if app == "org.xfce.mousepad":
-            break
-        run("close", "box", shown.id, "--yes")
-        shown.end()
-        screen.wait_for(lambda w: len(w) == 0, "the app is gone")
-    passed("the keys of KWin snap a window, too")
-    pull(press(), (-300, 450), 0.4)
-    let_go("the left half again", left.__eq__)
-    click(20, 50)
-    menu = screen.wait_for(lambda w: len(w) == 2, "the File menu")
-    menu = next(w for w in menu if w[1:] != left)
-    assert menu[1] < 40 and menu[2] < 90, menu
-    click(20, 50)
-    screen.wait_for(lambda w: len(w) == 1, "the menu is gone")
-    passed("a click in a snapped window arrives where it should")
-    shown.end(signal.SIGINT)
-    screen.wait_for(lambda w: len(w) == 0, "nothing is shown")
-    shown = Shown("connect", "box", shown.id)
-    if STREAM:  # In Wayland, only the desktop chooses the place of a window.
-        screen.wait_for(lambda w: [at[3:] for at in w] == [size], "it is back with its own size")
-        passed("a snapped window comes back with the size it had before")
-    else:
-        screen.wait_for(lambda w: [at[1:] for at in w] == [left], "it is back on the left half")
-        time.sleep(3)
-        pull(press(), (700, 300), 0.4)
-        let_go("off after connecting again", free)
-        passed("a snapped window comes back snapped")
-    run("close", "box", shown.id, "--yes")
-    shown.end()
+def edges():
+    snapping.edges(screen, run, Shown, passed, code)
 
 
 def share():
@@ -1073,10 +979,9 @@ def owner():
 
 
 try:
-    {"background": background, "window": window, "owner": owner, "setup": setup, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap, "desk": desk}[PART]()
+    {"background": background, "window": window, "owner": owner, "setup": setup, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap, "corners": corners, "edges": edges, "desk": desk}[PART]()
 except BaseException:
-    if STREAM or PART != "snap":  # Screen cannot see what is in KWin.
-        screen.shot("failed")
+    screen.shot("failed")
     ask("logs")
     for one in started:
         if one.process.poll() not in (None, 0) and not one.process.stdout.closed:

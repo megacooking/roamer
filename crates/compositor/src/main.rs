@@ -7,9 +7,11 @@
 mod clipboard;
 mod convert;
 mod cursor;
+mod drag;
 mod flow;
 mod focus;
 mod gpu;
+mod hand;
 mod input;
 mod keys;
 mod link;
@@ -19,8 +21,10 @@ mod pixels;
 mod planar;
 mod play;
 mod present;
+mod preview;
 mod rdp;
 mod shown;
+mod snap;
 mod sound;
 mod state;
 mod stream;
@@ -58,6 +62,7 @@ use tracing::warn;
 use tracing_subscriber::EnvFilter;
 
 use crate::{
+    drag::Snapping,
     present::{FromPresenter, ToPresenter},
     rdp::FromClient,
     sound::Speakers,
@@ -113,6 +118,10 @@ struct Arguments {
     /// Which encoder to use for video [default: the first that works]
     #[arg(long)]
     encoder: Option<Choice>,
+    /// Who moves windows that the user drags, and snaps them to the edges of the screen.
+    /// On a Wayland desktop, Roamer's own viewer always leaves that to the desktop
+    #[arg(long, default_value = "host")]
+    snapping: Snapping,
     /// A named pipe with the sound of the session: 44100 Hz, 16 bits, two channels
     #[arg(long)]
     sound: Option<PathBuf>,
@@ -177,6 +186,7 @@ fn main() -> anyhow::Result<()> {
         display.handle(),
         presenter.clone(),
         arguments.max_fps,
+        arguments.snapping,
     )?;
     if let Some(gpu) = gpu.filter(|_| !formats.is_empty()) {
         state.share_gpu(&gpu, formats)?;

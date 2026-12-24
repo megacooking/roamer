@@ -7,14 +7,14 @@ use ironrdp_server::{KeyboardEvent, MouseButton, MouseEvent};
 use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, KeyState},
     input::{
-        keyboard::{FilterResult, Keycode, ModifiersState},
+        keyboard::{FilterResult, Keycode, Keysym, ModifiersState},
         pointer::{AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, MotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 
-use crate::{keys, play::Hold, shown::Mode, state::State, title::Part};
+use crate::{keys, play::Hold, shown::Mode, snap::Arrow, state::State, title::Part};
 
 /// The buttons have numbers from `linux/input-event-codes.h`.
 pub const BUTTON_LEFT: u32 = 0x110;
@@ -54,9 +54,17 @@ impl State {
         let keyboard = self.keyboard.clone();
         let serial = SERIAL_COUNTER.next_serial();
         let time = self.time();
-        keyboard.input::<(), _>(self, key, state, serial, time, |_, _, _| {
-            FilterResult::Forward
+        let arrow = keyboard.input(self, key, state, serial, time, |state, modifiers, key| {
+            let is_ours = pressed && is_snapping(modifiers);
+            let arrow = arrow(key.modified_sym()).filter(|_| is_ours);
+            match arrow.filter(|_| state.can_snap()) {
+                Some(arrow) => FilterResult::Intercept(arrow),
+                None => FilterResult::Forward,
+            }
         });
+        if let Some(arrow) = arrow {
+            self.snap_with(arrow);
+        }
     }
 
     /// Nobody is there to let go of anything.
@@ -305,6 +313,21 @@ impl State {
             _ => {}
         }
     }
+}
+
+/// Only the Windows key is held.
+fn is_snapping(modifiers: &ModifiersState) -> bool {
+    modifiers.logo && !modifiers.ctrl && !modifiers.alt && !modifiers.shift
+}
+
+fn arrow(key: Keysym) -> Option<Arrow> {
+    Some(match key {
+        Keysym::Left => Arrow::Left,
+        Keysym::Right => Arrow::Right,
+        Keysym::Up => Arrow::Up,
+        Keysym::Down => Arrow::Down,
+        _ => return None,
+    })
 }
 
 fn edge_icon(edge: MoveSizeType) -> CursorIcon {
