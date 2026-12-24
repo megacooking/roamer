@@ -29,7 +29,7 @@ use tracing_subscriber::EnvFilter;
 
 /// Runs apps on another computer and shows their windows here.
 #[derive(Parser)]
-#[command(version)]
+#[command(name = "roamer", version)]
 struct Arguments {
     /// Where the client keeps its key and its paired hosts
     #[arg(long, global = true, value_name = "DIRECTORY")]
@@ -562,6 +562,16 @@ mod tests {
 
     fn read(line: &str) -> Result<Arguments, clap::Error> {
         parse(line.split(' ').map(OsString::from))
+    }
+
+    #[test]
+    fn each_side_says_its_name() {
+        for (line, name) in [
+            ("roamer --version", "roamer 0"),
+            ("roamer agent --version", "roamer agent 0"),
+        ] {
+            assert!(read(line).err().unwrap().to_string().starts_with(name));
+        }
     }
 
     #[test]
