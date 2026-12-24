@@ -151,6 +151,18 @@ client for Windows reports only what the pointer does. The compositor puts that
 pointer into the middle of the screen, and SDL, its library for windows, then
 switches to the movement of the mouse.
 
+**Dragging.** The compositor moves a window itself for the first few pixels, and
+then hands the drag to the client's window manager. That one snaps the window to
+an edge, with its own preview, layouts and settings, and reports where the window
+is. The compositor tells the app that it is tiled and remembers the size from
+before. When the user pulls the window off the edge, the compositor gives it that
+size back and hands the drag over again.
+
+xfreerdp3 reports nothing while a drag goes on that the host has started. So the
+host ends its part after 100 ms, and the window manager drags on. FreeRDP's client
+for Windows needs the drag to go on until the button is up. Windows of a fixed
+size are not handed over.
+
 **Unsafe code** is needed for FFmpeg, OpenGL and the memory that apps share. It
 is in `video.rs`, `gpu.rs`, `pixels.rs` and two lines of `main.rs`.
 
@@ -169,6 +181,9 @@ it is.
 - An app cannot bring one of its windows to the front by itself. xfreerdp3 3.34
   ignores the order of windows that the host sends.
 - All windows have the same icon in the taskbar.
+- A drag starts on the client one round trip through the network late. If it is
+  over by then, the window moves but does not snap. In a fast drag, the pointer
+  is a little away from where it took hold of the window.
 - Files cannot be copied to the other side.
 - Gamepads do not work, because xfreerdp3 does not pass them on.
 - `--scale` uses the scaling of GTK and Qt. Other apps ignore it.

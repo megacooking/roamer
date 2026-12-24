@@ -103,7 +103,8 @@ Do these in order with a Linux host, and note everything that differs.
    appears**, without a console window or a desktop.
 2. Move and resize the window, minimise it, bring it back from the taskbar, and
    maximise it. **It does not cover the taskbar**, and clicks arrive where you
-   click.
+   click. Then drag it by its title to the left edge of the screen. **It takes the
+   left half**, and gets its old size back when you drag it away.
 3. If your screen is scaled to more than 100 %, look at the size of the text. Is
    it too small, or blurred? On a Linux host, `--scale` in
    [docs/linux-host.md](linux-host.md) makes it larger.
