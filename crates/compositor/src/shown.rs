@@ -27,7 +27,10 @@ const PLACING: Duration = Duration::from_millis(500);
 /// The same for a client that has not shown the window yet.
 const UNHEARD: Duration = Duration::from_secs(10);
 /// The client says more often than this where a window is that the user drags.
-pub const MOVING: Duration = Duration::from_millis(200);
+const MOVING: Duration = Duration::from_millis(200);
+/// The same for a window that we have handed over, where a wrong guess would take it out
+/// of the user's hand. A busy window manager can stop for a while.
+pub const HANDED: Duration = Duration::from_secs(1);
 
 const WS_POPUP: u32 = 0x8000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
@@ -114,6 +117,8 @@ pub struct Told {
     pub shown: Shown,
     /// When we last chose a place, unless the client has dragged the window since.
     placed: Option<Instant>,
+    /// The client's window manager drags it, or has done so since then.
+    is_handed: bool,
     /// When the client was first told of the window, and how long it took until we
     /// heard that it shows it.
     begun: Instant,
@@ -155,13 +160,15 @@ impl Told {
         // never ordered a size that the client chose, and xfreerdp3 takes only one
         // size a second. Not while the user still drags the window.
         let is_sure = counts && self.ordered.is_none() && self.is_xfreerdp;
-        self.unsure = (!is_sure).then(|| time + MOVING);
+        let quiet = if self.is_handed { HANDED } else { MOVING };
+        self.unsure = (!is_sure).then(|| time + quiet);
         counts
     }
 
     /// From now on the client's window manager drags the window.
     pub fn handed_over(&mut self) {
         self.placed = None;
+        self.is_handed = true;
     }
 
     /// The client has the window at about this place, or has snapped it to an
@@ -186,6 +193,7 @@ pub fn update(
     let old = told.get_or_insert_with(|| Told {
         shown: now.clone(),
         placed: Some(time),
+        is_handed: false,
         begun: time,
         answer: None,
         ordered: None,
@@ -245,6 +253,7 @@ pub fn update(
     // does not accept it would never get its way.
     if is_placed && old.shown.area.loc != area.loc {
         old.placed = Some(time);
+        old.is_handed = false;
     }
     if is_placed {
         state.window_offset = Some(point(area.loc));
@@ -534,6 +543,11 @@ mod tests {
         assert_eq!(offset, Some(WindowPoint { x: 90, y: 20 }));
         told.as_mut().expect("told").handed_over();
         assert!(told.as_mut().expect("told").moved_by_client(echo, time));
+        // The window manager may only have stopped for a moment.
+        moved.area = echo;
+        let (order, _) = update(1, &mut told, &moved, time + MOVING);
+        assert_eq!(order, None);
+        assert!(update(1, &mut told, &moved, time + HANDED).0.is_some());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::{
     drag::{DRAG_START, Drag},
     input::BUTTON_LEFT,
     link::Link,
-    shown::{MOVING, Mode},
+    shown::{HANDED, Mode},
     state::{State, clamp},
     window::RESIZE_TIME,
 };
@@ -227,9 +227,10 @@ impl State {
                 }
                 return;
             }
-            // It ignores places until it knows that the drag is over.
+            // It says that the button is up when the drag has only begun, and ignores places
+            // until it knows that our part is over.
             if let Some(told) = &mut window.told {
-                told.resized_by_client(area, Instant::now() + MOVING);
+                told.resized_by_client(area, Instant::now() + HANDED);
             }
             window.take_area(area, room);
         }
