@@ -110,7 +110,11 @@ impl State {
 
     /// The client tells where its pointer is.
     fn point(&mut self, x: u16, y: u16) {
-        let location = Point::from((f64::from(x), f64::from(y)));
+        // While a window moves under the pointer, the client for Windows can be wrong by the
+        // way that the window went, so that this is negative or beyond the desktop.
+        let signed = |value: u16| f64::from(value.cast_signed());
+        let desktop = self.desktop().to_f64();
+        let location = Point::from((signed(x), signed(y))).constrain(desktop);
         let before = self.last_position.replace(location);
         self.play.lose_pointer();
         self.move_pointer(location, location - before.unwrap_or(location));

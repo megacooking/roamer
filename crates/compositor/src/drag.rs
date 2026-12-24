@@ -277,7 +277,17 @@ impl State {
     /// Shows a frame at the place where the dragged window would go.
     pub fn show_preview(&mut self, orders: &mut Vec<WindowingOrder>) {
         let area = self.preview_area();
-        if self.preview.as_ref().map(|preview| preview.area) == area {
+        if let Some(preview) = &self.preview
+            && Some(preview.area) == area
+        {
+            // In Windows it is bound to the dragged window, and moves with it. The client
+            // takes a place only if it is not the one before.
+            if !orders.is_empty() && !self.link.as_ref().is_some_and(Link::is_xfreerdp) {
+                let mut beside = preview.area;
+                beside.loc.x += 1;
+                orders.push(shown::placed(preview.id, beside));
+                orders.push(shown::placed(preview.id, preview.area));
+            }
             return;
         }
         if let Some(old) = self.preview.take() {

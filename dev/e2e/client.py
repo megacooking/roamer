@@ -143,7 +143,8 @@ from gui import Gui
 from screen import Screen
 import snap as snapping
 
-screen = kwin.Plasma(mouse) if KWIN else Screen(frames=STREAM)
+screen = kwin.Plasma(mouse) if KWIN else Screen(frames=STREAM, wine=WINDOWS)
+dragged = snapping.Snap(screen, border=3 if WINDOWS and not STREAM else 0)
 if KWIN:
     # Only now there is a desktop for the viewer.
     os.environ["WAYLAND_DISPLAY"] = "wayland-7"
@@ -274,15 +275,15 @@ def cut():
 
 
 def snap():
-    snapping.snap(screen, run, Shown, passed, code, ours=not STREAM)
+    snapping.snap(dragged, run, Shown, passed, code, ours=not STREAM)
 
 
 def corners():
-    snapping.corners(screen, run, Shown, passed, code)
+    snapping.corners(dragged, run, Shown, passed, code)
 
 
 def edges():
-    snapping.edges(screen, run, Shown, passed, code)
+    snapping.edges(dragged, run, Shown, passed, code)
 
 
 def share():

@@ -114,6 +114,8 @@ print("WINDOWS " + JSON.stringify(found));
 
 
 class Plasma(Waiting):
+    wine = False
+
     """Looks at Wayland windows, and uses them. Like Screen in screen.py."""
 
     def __init__(self, mouse):
@@ -124,6 +126,9 @@ class Plasma(Waiting):
 
     def point(self, x, y):
         self.mouse.point(x, y)
+
+    def arrive(self, x, y):
+        pass
 
     def button(self, down):
         self.mouse.button(down)

@@ -47,8 +47,8 @@ def again(look):
 
 
 class Screen(Waiting):
-    def __init__(self, frames=False):
-        self.d = display.Display()
+    def __init__(self, frames=False, wine=False):
+        self.d, self.wine = display.Display(), wine
         # Whether the window manager draws the title bars, and they count.
         self.frames = frames
 
@@ -85,6 +85,17 @@ class Screen(Waiting):
         xtest.fake_input(self.d, X.MotionNotify, x=x, y=y)
         self.d.sync()
 
+    def arrive(self, x, y):
+        """Ends a drag as slowly as a hand does. SDL ignores a mouse that is where it was
+        in the window, and Wine does not say that the window has moved, as Windows does.
+        So a step can get lost there."""
+        width = self.d.screen().width_in_pixels
+        x = min(max(x, 0), width - 1)
+        inwards = 1 if x < width // 2 else -1
+        for rest in (3, 2, 1, 0) if self.wine else ():
+            self.point(x + rest * inwards, y)
+            time.sleep(0.03)
+
     def button(self, down):
         xtest.fake_input(self.d, X.ButtonPress if down else X.ButtonRelease, 1)
         self.d.sync()
@@ -109,6 +120,7 @@ class Screen(Waiting):
             xtest.fake_input(self.d, X.MotionNotify, x=x, y=y)
             self.d.sync()
             time.sleep(0.02)
+        self.arrive(x2, y2)
         time.sleep(0.2)
         xtest.fake_input(self.d, X.ButtonRelease, 1)
         self.d.sync()
@@ -153,7 +165,7 @@ class Screen(Waiting):
 
     @again
     def shape(self):
-        """How much of the one app window its client shows."""
+        """How much of the one app window xfreerdp3 shows."""
         found = []
 
         def walk(window):
@@ -165,7 +177,7 @@ class Screen(Waiting):
                 walk(child)
 
         walk(self.d.screen().root)
-        return max(found)
+        return max(found, default=None)
 
     def shot(self, name):
         subprocess.run(["import", "-window", "root", f"/share/{name}.png"], check=True)

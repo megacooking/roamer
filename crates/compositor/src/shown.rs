@@ -266,7 +266,8 @@ pub fn update(
 
 /// A new window that shows where a dragged one would go.
 pub fn preview(id: u32, area: Rectangle<i32, Logical>) -> WindowingOrder {
-    let zero = WindowPoint { x: 0, y: 0 };
+    // The visible parts count from the last two of these.
+    let place = Some(point(area.loc));
     let mut state = WindowState {
         owner_window_id: Some(0),
         // A client for Windows only shows such a window if it has all of these. xfreerdp3
@@ -278,10 +279,10 @@ pub fn preview(id: u32, area: Rectangle<i32, Logical>) -> WindowingOrder {
         show_state: Some(ShowState::Show),
         title: Some(String::new()),
         taskbar_button: Some(1),
-        client_offset: Some(zero),
-        client_delta: Some(zero),
-        visible_offset: Some(zero),
-        window_offset: Some(point(area.loc)),
+        window_offset: place,
+        client_delta: Some(WindowPoint { x: 0, y: 0 }),
+        client_offset: place,
+        visible_offset: place,
         ..WindowState::default()
     };
     set_size(&mut state, area.size, false);
@@ -298,6 +299,18 @@ pub fn preview(id: u32, area: Rectangle<i32, Logical>) -> WindowingOrder {
         window_id: id,
         is_new: true,
         body: WindowOrderBody::State(Box::new(state)),
+    })
+}
+
+/// Tells the place of a window again.
+pub fn placed(id: u32, area: Rectangle<i32, Logical>) -> WindowingOrder {
+    WindowingOrder::Window(WindowOrder {
+        window_id: id,
+        is_new: false,
+        body: WindowOrderBody::State(Box::new(WindowState {
+            window_offset: Some(point(area.loc)),
+            ..WindowState::default()
+        })),
     })
 }
 

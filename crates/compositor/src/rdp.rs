@@ -133,10 +133,16 @@ impl Link {
         for order in &mut orders {
             if let WindowingOrder::Window(order) = order
                 && let WindowOrderBody::State(state) = &mut order.body
-                && let Some(offset) = &mut state.window_offset
             {
-                offset.x += self.origin.x;
-                offset.y += self.origin.y;
+                let places = [
+                    &mut state.window_offset,
+                    &mut state.client_offset,
+                    &mut state.visible_offset,
+                ];
+                for place in places.into_iter().flatten() {
+                    place.x += self.origin.x;
+                    place.y += self.origin.y;
+                }
             }
         }
         let (batch, written) = WindowingOrders::new(orders);

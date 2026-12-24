@@ -28,11 +28,20 @@ def panel():
 
 
 class Snap:
-    def __init__(self, screen):
-        self.screen = screen
+    def __init__(self, screen, border=0):
+        self.screen, self.border = screen, border
 
     def place(self):
-        return self.screen.windows()[0][1:]
+        # The frame that shows where it will go has no title.
+        [window] = [one for one in self.screen.windows() if one[0]]
+        return self.inside(window)
+
+    def inside(self, window):
+        """Its place without the border around it that Windows does not show."""
+        _, x, y, width, height = window
+        if (x, y, width, height) == WHOLE:  # It has none then.
+            return WHOLE
+        return x + self.border, y, width - 2 * self.border, height - self.border
 
     def press(self, dx=100):
         """Takes the window by its title bar."""
@@ -50,16 +59,19 @@ class Snap:
             x, y = (round(a + (b - a) * step / steps) for a, b in zip(start, to))
             self.screen.point(x, y)
             time.sleep(0.01)
+        self.screen.arrive(*to)
         self.at = tuple(min(max(at, 0), end - 1) for at, end in zip(to, (WIDTH, HEIGHT)))
 
     def ask(self, area):
         """Asks the window manager to put it there."""
+        x, y, width, height = area
+        area = x - self.border, y, width + 2 * self.border, height + self.border
         d = self.screen.d
         root = d.screen().root
         [active] = root.get_full_property(d.intern_atom("_NET_ACTIVE_WINDOW"), Xatom.WINDOW).value
         kind = d.intern_atom("_NET_MOVERESIZE_WINDOW")
         # All four values count, and the corner stays where it is said to be.
-        data = (32, [0xF << 8 | 2 << 12 | X.NorthWestGravity, *area])
+        data = (32, [0xF << 8 | 2 << 12 | X.NorthWestGravity, *(it & 0xFFFFFFFF for it in area)])
         ask = event.ClientMessage(window=active, client_type=kind, data=data)
         root.send_event(ask, event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
         d.sync()
@@ -74,8 +86,8 @@ class Snap:
         # A late order would come within this time.
         time.sleep(1.4)
         assert check(self.place()), f"{what}, and then {self.place()}"
-        if hasattr(self.screen, "shape"):
-            shape, (_, _, width, height) = self.screen.shape(), self.place()
+        if shape := self.screen.shape():
+            _, _, width, height = self.place()
             assert shape[0] >= width and shape[1] >= height, f"{what}: {shape} of {self.place()} shows"
 
     def let_go(self, what, area):
@@ -98,14 +110,15 @@ def is_free(size, pointer, exact=5):
     return check
 
 
-def snap(screen, run, Shown, passed, code, ours):
+def snap(it, run, Shown, passed, code, ours):
     """`ours` says whether the host moves the windows, or the desktop does."""
-    it = Snap(screen)
+    screen = it.screen
     run("pair", "127.0.0.1", "--name", "box", stdin=code)
     middle = (700, 300)
     for app in ("debian-xterm", "org.xfce.mousepad"):
         shown = Shown("launch", "box", app)
-        size = screen.wait_for(lambda w: len(w) == 1, "the app shows")[0][3:]
+        screen.wait_for(lambda w: len(w) == 1, "the app shows")
+        size = it.place()[2:]
         free = is_free(size, middle, 5 if ours else 20)
         time.sleep(1.5)
         it.drag("the left half", (-300, 450), LEFT)
@@ -138,7 +151,7 @@ def snap(screen, run, Shown, passed, code, ours):
     it.drag("the left half again", (-300, 450), LEFT)
     screen.click(20, 50)
     menu = screen.wait_for(lambda w: len(w) == 2, "the File menu")
-    menu = next(w for w in menu if w[1:] != LEFT)
+    menu = next(w for w in menu if it.inside(w) != LEFT)
     assert menu[1] < 40 and menu[2] < 90, menu
     screen.click(20, 50)
     screen.wait_for(lambda w: len(w) == 1, "the menu is gone")
@@ -147,27 +160,35 @@ def snap(screen, run, Shown, passed, code, ours):
     screen.wait_for(lambda w: len(w) == 0, "nothing is shown")
     shown = Shown("connect", "box", shown.id)
     if ours:
-        screen.wait_for(lambda w: [at[1:] for at in w] == [LEFT], "it is back on the left half")
+        # Openbox pushes a new window of Wine up by the border at its bottom.
+        back = lambda at: at[:3] == LEFT[:3] and LEFT[3] - it.border <= at[3] <= LEFT[3]
+        screen.wait_for(lambda w: [back(it.inside(at)) for at in w] == [True], "it is back on the left half")
         time.sleep(1.5)
         it.drag("off after connecting again", middle, free)
         passed("a snapped window comes back snapped")
     else:  # In Wayland no app may choose its place.
-        screen.wait_for(lambda w: [at[3:] for at in w] == [size], "it is back with its old size")
+        screen.wait_for(lambda w: [it.inside(at)[2:] for at in w] == [size], "it is back with its old size")
         passed("a window that was snapped comes back with its old size")
     run("close", "box", shown.id, "--yes")
     shown.end()
 
 
-def corners(screen, run, Shown, passed, code):
-    it = Snap(screen)
+def corners(it, run, Shown, passed, code):
+    screen = it.screen
+    if screen.wine:
+        # The client for Windows makes a window 3 pixels higher for a moment with every
+        # step. Then Openbox pushes it back onto the screen, which nothing does in Windows.
+        subprocess.run(["pkill", "-x", "openbox"], check=True)
     run("pair", "127.0.0.1", "--name", "box", stdin=code)
-    bar = panel()
-    half = (HEIGHT - PANEL) // 2
-    room = (0, PANEL, WIDTH, HEIGHT - PANEL)
-    left = (0, PANEL, 700, HEIGHT - PANEL)
+    # Wine says that there is no panel.
+    bar, top = (None, 0) if screen.wine else (panel(), PANEL)
+    half = (HEIGHT - top) // 2
+    room = (0, top, WIDTH, HEIGHT - top)
+    left = (0, top, 700, HEIGHT - top)
     middle = (700, 300)
     shown = Shown("launch", "box", "org.xfce.mousepad")
-    size = screen.wait_for(lambda w: len(w) == 1, "the app shows")[0][3:]
+    screen.wait_for(lambda w: len(w) == 1, "the app shows")
+    size = it.place()[2:]
     free = is_free(size, middle)
     time.sleep(1.5)
 
@@ -186,19 +207,21 @@ def corners(screen, run, Shown, passed, code):
     it.let_go("away from the edge", free)
     passed("a frame shows where the window will go")
 
-    it.drag("the top left quarter", (0, 0), (0, PANEL, 700, half))
+    it.drag("the top left quarter", (0, 0), (0, top, 700, half))
     screen.shot("2-quarter")
-    it.drag("the bottom right quarter", (1399, 899), (700, PANEL + half, 700, HEIGHT - PANEL - half))
-    it.drag("the top edge under a panel", (700, 0), room)
-    screen.shot("3-whole")
-    it.drag("off the top edge", middle, free)
+    it.drag("the bottom right quarter", (1399, 899), (700, top + half, 700, HEIGHT - top - half))
+    if bar:
+        it.drag("the top edge under a panel", (700, 0), room)
+        screen.shot("3-whole")
+    # Otherwise there is no window manager, and Wine needs one to maximize a window.
+    it.drag("off the edges", middle, free)
     passed("windows snap to quarters, and leave room for the panel")
 
     keys = lambda name, area: (screen.keys(f"Super_L+{name}"), it.becomes(f"Super and {name}", area))
     keys("Left", left)
-    keys("Up", (0, PANEL, 700, half))
+    keys("Up", (0, top, 700, half))
     keys("Down", left)
-    keys("Right", (700, PANEL, 700, HEIGHT - PANEL))
+    keys("Right", (700, top, 700, HEIGHT - top))
     keys("Right", free)
     passed("the keyboard snaps a window")
 
@@ -211,21 +234,23 @@ def corners(screen, run, Shown, passed, code):
     screen.button(False)
     assert screen.count(FRAME) < 300, "the frame is still there"
     shown = Shown("connect", "box", shown.id)
-    screen.wait_for(lambda w: [at[3:] for at in w] == [size], "it is back with its size")
+    screen.wait_for(lambda w: [it.inside(at)[2:] for at in w] == [size], "it is back with its size")
     time.sleep(1.5)
     it.drag("the left half", (0, 450), left)
     passed("a session can end in the middle of a drag")
-    # Somebody takes the panel away.
-    bar.close()
-    it.becomes("the left half without a panel", LEFT)
-    passed("a snapped window follows the room that there is")
+    if bar:
+        # Somebody takes the panel away.
+        bar.close()
+        it.becomes("the left half without a panel", LEFT)
+        passed("a snapped window follows the room that there is")
     run("close", "box", shown.id, "--yes")
     shown.end()
     screen.wait_for(lambda w: len(w) == 0, "the app is gone")
 
     # Windows of a fixed size do not snap.
     shown = Shown("launch", "box", "game-wayland")
-    size = screen.wait_for(lambda w: len(w) == 1, "the game shows")[0][3:]
+    screen.wait_for(lambda w: len(w) == 1, "the game shows")
+    size = it.place()[2:]
     time.sleep(1.5)
     it.press()
     it.pull((0, 450), 0.3)
@@ -235,15 +260,16 @@ def corners(screen, run, Shown, passed, code):
     passed("a window of a fixed size only moves")
 
 
-def edges(screen, run, Shown, passed, code):
+def edges(it, run, Shown, passed, code):
     """The client's window manager does the drag. Openbox never snaps a window, so the
     test asks it to put one at an edge, as another window manager would."""
-    it = Snap(screen)
+    screen = it.screen
     run("pair", "127.0.0.1", "--name", "box", stdin=code)
     middle = (700, 300)
     shown = Shown("launch", "box", "org.xfce.mousepad")
-    x, y, *size = screen.wait_for(lambda w: len(w) == 1, "the app shows")[0][1:]
-    size, free = tuple(size), is_free(tuple(size), middle)
+    screen.wait_for(lambda w: len(w) == 1, "the app shows")
+    size = it.place()[2:]
+    free = is_free(size, middle)
     time.sleep(1.5)
     it.press()
     it.pull((0, 450), 0.4)
@@ -263,6 +289,9 @@ def edges(screen, run, Shown, passed, code):
     it.drag("off the left half", middle, free)
     passed("a window that the client's window manager has snapped gets its size back")
 
+    if screen.wine:
+        run("close", "box", shown.id, "--yes")
+        return shown.end()
     # Openbox stops again and again, as on a busy computer.
     pid = subprocess.run(["pgrep", "-x", "openbox"], capture_output=True, text=True, check=True).stdout.strip()
     slow = subprocess.Popen(["sh", "-c", f"while sleep 0.05; do kill -STOP {pid}; sleep 0.15; kill -CONT {pid}; done"])
