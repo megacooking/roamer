@@ -171,6 +171,20 @@ install -D -t ~/.local/bin target/release/roamer target/release/roamer-composito
 systemctl --user start roamer-agent
 ```
 
+**From a version with the command `roamer-agent`:** that is `roamer agent` now. The setup
+changes it in the service, also in options that you have added, and removes the old
+program. The paired computers and the published apps stay. By hand, stop the service
+and install both programs as above. Then replace `roamer-agent serve` with `roamer agent
+serve` in the service and in its options, and start it again:
+
+```sh
+install -m 644 dist/roamer-agent.service ~/.config/systemd/user/roamer-agent.service
+systemctl --user edit roamer-agent     # only if you have added options
+systemctl --user daemon-reload
+rm ~/.local/bin/roamer-agent
+systemctl --user start roamer-agent
+```
+
 ## Remove everything
 
 This ends all sessions. Save your work first. The setup undoes itself, with **Undo** in the

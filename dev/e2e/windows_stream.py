@@ -102,6 +102,33 @@ for _ in range(2):
     assert "The agent runs" in agent(*set_up)
 wine_host.wait_for_service()
 passed("one command sets the agent up, and doing it again changes nothing")
+
+
+def old_version():
+    """As the version before has left it. There the agent was a program of its own."""
+    wine("sc", "stop", "RoamerAgent")
+    until("the service to stop", lambda: "STOPPED" in wine("sc", "query", "RoamerAgent"))
+    wine("sc", "delete", "RoamerAgent")
+    os.rename(wine_host.HOME + "/roamer.exe", wine_host.HOME + "/roamer-agent.exe")
+    wine("sc", "create", "RoamerAgent", "binPath=", '"C:\\Program Files\\Roamer\\roamer-agent.exe" service')
+    assert "roamer-agent.exe" in started()
+
+
+def started():
+    return wine("reg", "query", r"HKLM\SYSTEM\CurrentControlSet\Services\RoamerAgent", "/v", "ImagePath")
+
+
+def key():
+    return open(wine_host.HOME + "/state/identity.json").read()
+
+
+before = key()
+old_version()
+assert "This replaces the program roamer-agent" in agent("setup", "--yes")
+wine_host.wait_for_service()
+assert r'Roamer\roamer.exe" agent service' in started(), started()
+assert not os.path.exists(wine_host.HOME + "/roamer-agent.exe") and key() == before
+passed("an old version is replaced, and keeps its key")
 assert "without the Windows password" in agent("stream")
 agent("stream", "off")
 again = agent("setup", "--yes")
@@ -200,6 +227,7 @@ assert "Remote Desktop is off" in roamer("launch", "pc", "notepad", ok=False)
 print(open(wine_host.LOG).read())
 passed("turning it off counts at once, also for an app that is shown")
 
+old_version()
 assert "Done" in agent("setup", "--undo", "--yes")
 assert not os.path.exists(wine_host.HOME), os.listdir(wine_host.HOME)
 assert "RoamerAgent" not in wine("sc", "query", "RoamerAgent")

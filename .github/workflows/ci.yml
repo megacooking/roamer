@@ -410,6 +410,18 @@ jobs:
             Expect "the setup works" ($LASTEXITCODE -eq 0)
             Expect "the service runs" ((Get-Service RoamerAgent).Status -eq 'Running')
           }
+          # As the version before has left it. There the agent was a program of its own.
+          $service = { Get-CimInstance Win32_Service -Filter "Name='RoamerAgent'" }
+          Stop-Service RoamerAgent
+          Move-Item $installed "$env:ProgramFiles\Roamer\roamer-agent.exe"
+          & $service | Invoke-CimMethod -MethodName Change `
+            -Arguments @{ PathName = "`"$env:ProgramFiles\Roamer\roamer-agent.exe`" service" }
+          Expect "it is the old one" ((& $service).PathName -match 'roamer-agent.exe" service')
+          Roamer\roamer.exe agent setup --yes
+          Expect "the update works" ($LASTEXITCODE -eq 0)
+          Expect "the new service runs" ((Get-Service RoamerAgent).Status -eq 'Running')
+          Expect "with the new command" ((& $service).PathName -match 'roamer.exe"? agent service')
+          Expect "without the old program" (-not (Test-Path "$env:ProgramFiles\Roamer\roamer-agent.exe"))
           Get-Content "$env:ProgramFiles\Roamer\state\agent.log"
           Expect "it listens" (Get-NetUDPEndpoint -LocalPort 47600)
           $rule = Get-NetFirewallRule -DisplayName 'Roamer agent'

@@ -208,6 +208,9 @@ that differs.
 6. Restart the PC and do not sign in. `roamer apps pc` works on the client.
 7. Run the setup of the same download again. **Nothing changes, and the client is still
    paired.**
+8. If the PC had a version with `roamer-agent.exe` before: **the client is still paired,
+   your apps are still published**, and `roamer-agent.exe` is gone from
+   `C:\Program Files\Roamer`.
 
 ### Without a password
 
@@ -278,6 +281,16 @@ By hand:
 Stop-Service RoamerAgent
 Copy-Item "$HOME\Downloads\roamer.exe" 'C:\Program Files\Roamer\'
 Start-Service RoamerAgent
+```
+
+**From a version with the command `roamer-agent`:** that is `roamer agent` now. The setup
+changes it in the service and removes the old program. By hand, do steps 3 and 6 of
+[By hand](#by-hand) again, with this between them:
+
+```powershell
+Stop-Service RoamerAgent
+sc.exe delete RoamerAgent
+Remove-Item 'C:\Program Files\Roamer\roamer-agent.exe'
 ```
 
 ## Remove everything

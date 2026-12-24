@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use roamer_setup::{Programs, State, Step};
+use roamer_setup::{Programs, State, Step, take_away};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::AsyncReadExt,
@@ -143,7 +143,9 @@ pub fn steps(choices: &Choices) -> io::Result<Vec<Step>> {
             service::NAME,
             account.unwrap_or_else(|| "the account that you choose".to_owned()),
         );
-        let is_done = programs.are_ready(&NEEDED) && service_runs();
+        let is_new = programs.are_ready(&NEEDED) && !programs.old_agent().exists();
+        let is_done = is_new && service_runs();
+        let about = about + programs.about_old_agent();
         (about, if is_done { State::Done } else { State::Open })
     } else {
         let about = "This download lacks roamer. Unpack all of it into one folder.";
@@ -360,7 +362,9 @@ pub fn set_up(choices: &Choices) -> io::Result<()> {
     }
     open_firewall()?;
     let program = programs.path("roamer");
-    start_service(&manager, &program).map_err(doing("start the service"))
+    start_service(&manager, &program).map_err(doing("start the service"))?;
+    // Last, so that an interrupted setup leaves a service that starts.
+    take_away(&programs.old_agent()).map_err(doing("remove the old roamer-agent"))
 }
 
 /// Forgets the paired computers. The apps that are shown go on.
@@ -392,7 +396,7 @@ pub fn undo() -> io::Result<()> {
         fs::remove_dir_all(state).map_err(doing("remove the key of the agent"))?;
     }
     programs.remove()?;
-    roamer_setup::take_away(&programs.directory().join(CHOICES))?;
+    take_away(&programs.directory().join(CHOICES))?;
     // Not if there is something else in it.
     let _ = fs::remove_dir(programs.directory());
     Ok(())

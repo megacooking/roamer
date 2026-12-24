@@ -59,6 +59,8 @@ impl fmt::Display for Step {
 }
 
 const ALL: [&str; 4] = ["roamer", "roamer-gui", "roamer-viewer", "roamer-compositor"];
+/// What was the agent before `roamer` got its commands.
+const OLD_AGENT: &str = "roamer-agent";
 /// The folder with the licences of the programs in the download.
 const LICENCES: &str = "licenses";
 
@@ -141,8 +143,23 @@ impl Programs {
         Ok(())
     }
 
+    /// The program that ran the agent before, where the setup has put it.
+    pub fn old_agent(&self) -> PathBuf {
+        self.path(OLD_AGENT)
+    }
+
+    /// What the setup of the agent does about it.
+    pub fn about_old_agent(&self) -> &'static str {
+        if self.old_agent().exists() {
+            " This replaces the program roamer-agent of an older version."
+        } else {
+            ""
+        }
+    }
+
     /// Leaves everything else in the folder alone.
     pub fn remove(&self) -> io::Result<()> {
+        take_away(&self.old_agent())?;
         for name in ALL {
             take_away(&self.path(name))?;
         }
@@ -195,7 +212,14 @@ pub fn set_up() -> io::Result<()> {
         let text = format!("this download lacks {missing}. Unpack all of it into one folder");
         return Err(io::Error::other(text));
     }
+    // Without a setup before, somebody has put the old agent there by hand, and may start it
+    // in another way than the service.
+    let was_set_up = programs.licences.is_dir();
     programs.copy()?;
+    // On a host, the setup of the agent does this, once the service does not need it.
+    if was_set_up && !system::is_host() {
+        take_away(&programs.old_agent())?;
+    }
     system::add_to_menu(&programs)
 }
 
@@ -260,6 +284,7 @@ mod tests {
         assert_eq!(fs::read_to_string(to.join(&gui)).unwrap(), "new");
         assert!(programs.are_ready(&NEEDED));
         write(&to, "other.txt", "stays");
+        write(&to, &file_name("roamer-agent"), "from an old version");
         for _ in 0..2 {
             programs.remove().unwrap();
         }

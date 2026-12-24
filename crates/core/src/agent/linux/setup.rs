@@ -9,7 +9,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use roamer_setup::{Programs, State, Step, has, install_command};
+use roamer_setup::{Programs, State, Step, has, install_command, take_away};
 
 use crate::agent::directory;
 
@@ -93,10 +93,13 @@ fn about_service(programs: &Programs) -> Step {
         let properties = ["show", "--property=ActiveState,UnitFileState", UNIT];
         let found = systemctl(&properties).unwrap_or_default();
         let runs = found.contains("ActiveState=active") && !found.contains("=disabled");
-        match (runs, programs.are_ready(&PROGRAMS)) {
-            (true, true) => (about, State::Done),
-            _ => (about, State::Open),
-        }
+        let is_new = programs.are_ready(&PROGRAMS) && !programs.old_agent().exists();
+        let state = if runs && is_new {
+            State::Done
+        } else {
+            State::Open
+        };
+        (about + programs.about_old_agent(), state)
     } else {
         let missing = missing.join(" and ");
         let about = format!("This download lacks {missing}. Unpack all of it into one folder.");
@@ -254,17 +257,59 @@ pub fn set_up(_: &Choices) -> io::Result<()> {
         programs.copy()?;
     }
     let unit = unit()?;
-    // Its owner may have changed it.
     if !unit.exists() {
         if let Some(directory) = unit.parent() {
             fs::create_dir_all(directory)?;
         }
-        let new = unit.with_extension("new");
-        fs::write(&new, UNIT_FILE)?;
-        fs::rename(new, &unit)?;
+        replace(&unit, UNIT_FILE)?;
     }
+    use_new_command(&unit, &programs)?;
     systemctl(&["daemon-reload"])?;
-    systemctl(&["enable", "--now", UNIT]).map(drop)
+    systemctl(&["enable", "--now", UNIT])?;
+    // Last, so that an interrupted setup leaves a service that starts.
+    take_away(&programs.old_agent())
+}
+
+fn replace(file: &Path, content: &str) -> io::Result<()> {
+    let new = file.with_extension("new");
+    fs::write(&new, content)?;
+    fs::rename(new, file)
+}
+
+/// The agent was a program of its own before. Changes only that in the unit and in what
+/// `systemctl --user edit` has made, because the rest may come from the owner.
+fn use_new_command(unit: &Path, programs: &Programs) -> io::Result<()> {
+    let home = base()?.home_dir().to_owned();
+    let edits = fs::read_dir(unit.with_extension("service.d"));
+    let edits = edits.into_iter().flatten().flatten().map(|it| it.path());
+    let edits = edits.filter(|it| it.extension().is_some_and(|it| it == "conf"));
+    for file in edits.chain([unit.to_owned()]) {
+        // What this cannot read, systemd cannot read either.
+        let Ok(old) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let new = with_new_command(&old, programs.directory(), &home);
+        if new != old {
+            replace(&file, &new)?;
+        }
+    }
+    Ok(())
+}
+
+fn with_new_command(unit: &str, programs: &Path, home: &Path) -> String {
+    let long = programs.display().to_string();
+    let short = long.replacen(&home.display().to_string(), "%h", 1);
+    let mut unit = unit.to_owned();
+    for place in [long, short] {
+        // Quotes end before the arguments.
+        for quote in ["", "\"", "'"] {
+            unit = unit.replace(
+                &format!("{place}/roamer-agent{quote} "),
+                &format!("{place}/roamer{quote} agent "),
+            );
+        }
+    }
+    unit
 }
 
 /// Ends all sessions, and forgets the paired computers. The programs stay as long as the
@@ -280,8 +325,10 @@ pub fn undo() -> io::Result<()> {
     if let Some(state) = directory::default().filter(|state| state.is_dir()) {
         fs::remove_dir_all(state)?;
     }
+    let programs = Programs::for_user()?;
+    take_away(&programs.old_agent())?;
     if !roamer_setup::is_in_menu() {
-        Programs::for_user()?.remove()?;
+        programs.remove()?;
     }
     Ok(())
 }
@@ -312,6 +359,35 @@ mod tests {
         let home = base().unwrap().home_dir().display().to_string();
         let place = place.display().to_string().replace(&home, "%h");
         assert_eq!(started.unwrap(), format!("ExecStart={place} agent serve"));
+    }
+
+    #[test]
+    fn an_old_service_gets_the_new_command_and_keeps_the_rest() {
+        let home = base().unwrap().home_dir().to_owned();
+        let programs = Programs::for_user().unwrap();
+        let new = |unit: &str| with_new_command(unit, programs.directory(), &home);
+        let old = UNIT_FILE.replace("bin/roamer agent serve", "bin/roamer-agent serve");
+        assert_ne!(old, UNIT_FILE);
+        assert_eq!(new(&old), UNIT_FILE);
+        assert_eq!(new(UNIT_FILE), UNIT_FILE);
+        let home = home.display();
+        for (old, wanted) in [
+            (
+                "ExecStart=\nExecStart=%h/.local/bin/roamer-agent serve --scale 150\n".to_owned(),
+                "ExecStart=\nExecStart=%h/.local/bin/roamer agent serve --scale 150\n".to_owned(),
+            ),
+            (
+                format!("ExecStart=\"{home}/.local/bin/roamer-agent\" --gpu none serve"),
+                format!("ExecStart=\"{home}/.local/bin/roamer\" agent --gpu none serve"),
+            ),
+            // Not from the setup.
+            (
+                "ExecStart=/opt/bin/roamer-agent serve".to_owned(),
+                "ExecStart=/opt/bin/roamer-agent serve".to_owned(),
+            ),
+        ] {
+            assert_eq!(new(&old), wanted);
+        }
     }
 
     #[test]

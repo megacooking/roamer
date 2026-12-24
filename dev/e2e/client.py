@@ -796,7 +796,7 @@ SYSTEMCTL_WITH_UNITS = """#!/bin/sh
 unit=$HOME/.config/systemd/user/roamer-agent.service
 state=/tmp/systemd
 mkdir -p $state
-start() { $(sed -n "s|^ExecStart=%h|$HOME|p" $unit) --listen 127.0.0.1:47601 >/tmp/own.log 2>&1 & sleep 1; }
+start() { $(cat $unit $unit.d/*.conf 2>/dev/null | sed -n "s|^ExecStart=%h|$HOME|p" | tail -n 1) --listen 127.0.0.1:47601 >/tmp/own.log 2>&1 & sleep 1; }
 case $2 in
 daemon-reload) if [ -e $unit ]; then touch $state/loaded; else rm -f $state/*; fi ;;
 show)
@@ -901,11 +901,64 @@ def setup():
         done = setup(["agent"], "--yes")
         print(done.stdout, done.stderr, flush=True)
         assert done.returncode == 0 and os.path.exists(unit)
+    with open(unit) as file:
+        new_unit = file.read()
     done = setup(["agent"], "--undo", "--yes")
     assert done.returncode == 0 and not os.path.exists(unit), done
     done = setup([], "--undo", "--yes")
     assert done.returncode == 0 and not os.path.exists(entry), done
     passed("the commands do the same")
+
+    old_agent, edited, state = f"{bin}/roamer-agent", f"{unit}.d/override.conf", "/tmp/state/roamer/agent"
+    systemctl = lambda *what: subprocess.run(["systemctl", "--user", *what], check=True)
+
+    def old_version():
+        """As the version before has left it. There the agent was a program of its own."""
+        for path, text in (
+            (old_agent, '#!/bin/sh\nexec /tmp/download/roamer agent "$@"\n'),
+            (unit, new_unit.replace("roamer agent serve", "roamer-agent serve")),
+            (edited, "[Service]\nExecStart=\nExecStart=%h/.local/bin/roamer-agent serve --scale 150\n"),
+        ):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as file:
+                file.write(text)
+        os.chmod(old_agent, 0o755)
+        systemctl("daemon-reload")
+        systemctl("enable", "--now", "roamer-agent.service")
+        subprocess.run([old_agent, "publish", "roamer"], check=True)
+
+    def kept():
+        return [open(f"{state}/{name}").read() for name in ("identity.json", "published.json")]
+
+    shutil.copy("/tmp/download/roamer", "/tmp/download/roamer-agent")
+    # With its licences, as a setup leaves it.
+    assert setup([], "--yes").returncode == 0
+    old_version()
+    before = kept()
+    assert setup([], "--yes").returncode == 0
+    assert os.path.exists(old_agent), "the service still needs it"
+    done = setup(["agent"], "--yes")
+    assert done.returncode == 0 and "This replaces the program roamer-agent" in done.stdout, done
+    assert open(unit).read() == new_unit
+    assert "ExecStart=%h/.local/bin/roamer agent serve --scale 150\n" in open(edited).read()
+    assert not os.path.exists(old_agent) and os.path.exists("/tmp/download/roamer-agent")
+    assert kept() == before
+    systemctl("disable", "--now", "roamer-agent.service")
+    systemctl("enable", "--now", "roamer-agent.service")
+    running = subprocess.run(["pgrep", "-af", "agent serve"], capture_output=True, text=True).stdout
+    assert f"{bin}/roamer agent serve --scale 150" in running, running
+    assert "This replaces" not in setup(["agent"], "--yes").stdout
+    passed("an old version is replaced, and keeps its key, its apps and its options")
+
+    old_version()
+    done = setup(["agent"], "--undo", "--yes")
+    assert done.returncode == 0 and not os.path.exists(state), done
+    assert not os.path.exists(unit) and not os.path.exists(old_agent)
+    assert subprocess.run(["pgrep", "-f", "agent serve"], **quiet).returncode == 1
+    shutil.copy("/tmp/download/roamer", old_agent)
+    assert setup([], "--yes").returncode == 0
+    assert not os.path.exists(old_agent), "nothing needs it on a client"
+    passed("an old version can be undone, and a client loses it at the next setup")
 
 
 def owner():
