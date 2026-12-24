@@ -3,6 +3,10 @@
 # xfreerdp3. Needs both images from dev/container/build-rootfs.sh. The parts run at the same time, each with its own containers.
 #
 #   dev/e2e/run.sh [use] [background] [window] [owner] [cut] [share] [sound] [play] [snap]
+#                  [stream-use] [stream-background] ...
+#
+# The parts with stream- show the apps with roamer-viewer in KWin, the others with
+# xfreerdp3. Pictures of KWin need a GPU.
 #
 # With GPU=1 the sessions can use this computer's GPU. The part share then fails,
 # because it looks for the processes of another user. ENCODER=nvenc, for example,
@@ -16,10 +20,11 @@ cd "$(dirname "$0")/../.."
 if [ $# -eq 0 ]; then
 	set -- use background cut share sound play
 	# Wine cannot draw the window, and does not snap others.
-	[ -n "${WINDOWS:-}" ] || set -- "$@" window owner snap
+	[ -n "${WINDOWS:-}" ] || set -- "$@" window owner snap \
+		stream-use stream-background stream-cut stream-share stream-sound stream-play stream-snap
 fi
 [ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
-cargo build -q -p roamer-agent -p roamer-cli "${gui[@]}"
+cargo build -q -p roamer-agent -p roamer-cli -p roamer-viewer "${gui[@]}"
 dev/compositor/build.sh build -q -p roamer-compositor
 client=()
 if [ -n "${WINDOWS:-}" ]; then
@@ -30,7 +35,7 @@ if [ -n "${WINDOWS:-}" ]; then
 fi
 
 part() {
-	local share=$PWD/target/e2e/$1 host status=0 gpu=()
+	local share=$PWD/target/e2e/$1 host status=0 gpu=() kwin=()
 	rm -rf "$share"
 	mkdir -p "$share"
 	chmod 777 "$share"
@@ -39,12 +44,13 @@ part() {
 	local common=(--bind "$PWD/dev/e2e:/e2e" --bind "$PWD/target/debug:/bin-debug"
 		--bind "$PWD/target/host/debug:/bin-host" --bind "$share:/share")
 	[ -z "${GPU:-}" ] || gpu=(--gpu --setenv GPU=1)
+	if [[ $1 = stream-* && -e /dev/dri ]]; then kwin=(--user root --gpu); fi
 	timeout 110 dev/container/run.sh --user root "${gpu[@]}" "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" --setenv "ENCODER=${ENCODER:-auto}" \
 		host sh /e2e/host.sh > "$share/host.log" 2>&1 &
 	host=$!
 	for _ in $(seq 100); do [ -s "$share/code" ] && break; sleep 0.1; done
-	timeout 100 dev/container/run.sh "${client[@]}" "${common[@]}" --setenv XDG_STATE_HOME=/tmp/state \
-		--setenv "RUST_LOG=${RUST_LOG:-warn}" --setenv PYTHONDONTWRITEBYTECODE=1 \
+	timeout 100 dev/container/run.sh "${client[@]}" "${kwin[@]}" "${common[@]}" --setenv XDG_STATE_HOME=/tmp/state \
+		--setenv "RUST_LOG=${RUST_LOG:-warn}" --setenv "ROAMER_LOG=${ROAMER_LOG:-warn}" --setenv PYTHONDONTWRITEBYTECODE=1 \
 		client python3 /e2e/client.py "$1" > "$share/client.log" 2>&1 || status=$?
 	kill $host 2>/dev/null || true
 	wait $host 2>/dev/null || true
@@ -58,7 +64,7 @@ part() {
 
 status=0
 # Each Wine takes about 1 GB of memory.
-[ -n "${WINDOWS:-}" ] && most=2 || most=$#
+[ -n "${WINDOWS:-}" ] && most=2 || most=8
 while [ $# -gt 0 ]; do
 	pids=()
 	for name in "${@:1:most}"; do part "$name" & pids+=($!); done

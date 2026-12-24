@@ -457,6 +457,18 @@ impl Window {
         }
     }
 
+    /// A viewer does not say to which edges.
+    pub fn snapped_by_client(&mut self, snapped: bool) {
+        let normal = self
+            .snapped
+            .take()
+            .map_or(self.size, |before| before.normal);
+        self.snapped = snapped.then_some(Snapped {
+            edges: Vec::new(),
+            normal,
+        });
+    }
+
     /// Lets go of the edges of the screen that the window is snapped to.
     pub fn unsnap(&mut self) {
         if let Some(snapped) = self.snapped.take() {

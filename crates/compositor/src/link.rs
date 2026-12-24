@@ -214,7 +214,8 @@ impl Link {
                 link.clipboard(ClipboardMessage::SendFormatData(response));
             }
             Self::Stream(out) => {
-                out.clipboard(copied.as_ref().map(|(_, data)| data.as_slice()));
+                let data = copied.and_then(|(kind, data)| convert::for_viewer(kind, data));
+                out.clipboard(data.as_deref());
             }
         }
     }

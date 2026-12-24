@@ -23,7 +23,8 @@ pub const CONTROL: u32 = crate::lanes::FIRST_LANE;
 pub const SOUND: u32 = u32::MAX;
 pub const SOUND_RATE: u32 = 44_100;
 /// Only from the host: the width, the height, and the x and y of the tip as u16, and
-/// the pixels as BGRA from the bottom up. A size of 0 hides the pointer.
+/// the pixels as BGRA from the bottom up. A size of 0 hides the pointer, and an empty
+/// message asks for the client's own arrow.
 pub const CURSOR: u32 = u32::MAX - 1;
 /// The answer to `Paste`: one byte that is 1 if there is something, and the data.
 pub const CLIPBOARD: u32 = u32::MAX - 2;
@@ -71,7 +72,7 @@ pub enum Content {
     Text,
     /// UTF-8.
     Html,
-    /// PNG or BMP.
+    /// PNG. From the client also BMP.
     Image,
 }
 
@@ -102,8 +103,8 @@ pub enum ToClient {
     /// The app wants the desktop to drag the window.
     Move(u32),
     Resize(u32, Edge),
-    /// A game has taken the pointer, or has let go of it.
-    Lock(bool),
+    /// A game in this window has taken the pointer. Without a window, none has it.
+    Lock(Option<u32>),
     /// An app has copied something.
     Copied(Vec<Content>),
     /// An app pastes what the client has.
@@ -120,6 +121,8 @@ pub enum ToHost {
     Locks {
         caps: bool,
         num: bool,
+        /// Which of the layouts in the keymap is in use.
+        layout: u32,
     },
     /// Where the pointer is in a window.
     Point(u32, f64, f64),
@@ -133,7 +136,7 @@ pub enum ToHost {
         right: i32,
     },
     Focus(Option<u32>),
-    Size(u32, (i32, i32), Mode),
+    Size(Size),
     Minimized(u32, bool),
     Close(u32),
     Shown(Shown),
@@ -154,6 +157,16 @@ pub struct Hello {
     pub frames: bool,
     /// The client can show H.264.
     pub video: bool,
+}
+
+/// The client's desktop wants a window like this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    pub window: u32,
+    pub size: (i32, i32),
+    pub mode: Mode,
+    /// It is snapped to an edge of the screen, and gets its own size back later.
+    pub snapped: bool,
 }
 
 /// The client has shown a picture. With the times the host knows how long the way is.

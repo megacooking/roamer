@@ -116,6 +116,11 @@ pub fn from_viewer(kind: Kind, name: &str, data: Vec<u8>) -> Option<Vec<u8>> {
     write_image(&read_image(&data)?, format)
 }
 
+/// What an app has written, for Roamer's own viewer.
+pub fn for_viewer(kind: Kind, data: Vec<u8>) -> Option<Vec<u8>> {
+    from_viewer(kind, "image/png", data)
+}
+
 /// For RDP.
 pub fn to_client(kind: Kind, data: &[u8]) -> Option<Vec<u8>> {
     match kind {

@@ -5,7 +5,30 @@ from Xlib import X, XK, display
 from Xlib.ext import shape, xtest  # shape adds its requests to windows
 
 
-class Screen:
+def alike(data, color):
+    """How many of these pixels have about this color. Video changes colors a little."""
+    pixels = zip(data[2::4], data[1::4], data[0::4])
+    near = lambda pixel: all(abs(a - b) < 12 for a, b in zip(pixel, color))
+    return sum(number for pixel, number in collections.Counter(pixels).items() if near(pixel))
+
+
+class Waiting:
+    def wait_for(self, check, what, seconds=12):
+        """Waits until `check` holds and no window moves any more."""
+        end = time.time() + seconds
+        windows = before = error = None
+        while time.time() < end:
+            try:
+                before, windows, error = windows, self.windows(), None
+            except Exception as problem:  # A window can vanish while it is being looked at.
+                windows, error = None, problem
+            if windows is not None and windows == before and check(windows):
+                return windows
+            time.sleep(0.4)
+        raise AssertionError(f"{what}: {windows} {error!r}")
+
+
+class Screen(Waiting):
     def __init__(self):
         self.d = display.Display()
 
@@ -72,13 +95,10 @@ class Screen:
         time.sleep(0.3)
 
     def count(self, color):
-        """How many pixels have about this color. Video changes colors a little."""
         root = self.d.screen().root
         size = root.get_geometry()
         data = root.get_image(0, 0, size.width, size.height, X.ZPixmap, 0xFFFFFF).data
-        pixels = zip(data[2::4], data[1::4], data[0::4])
-        near = lambda pixel: all(abs(a - b) < 12 for a, b in zip(pixel, color))
-        return sum(number for pixel, number in collections.Counter(pixels).items() if near(pixel))
+        return alike(data, color)
 
     def windows(self):
         """The visible app windows, as (title, x, y, width, height)."""
@@ -114,20 +134,6 @@ class Screen:
 
         walk(self.d.screen().root)
         return max(found)
-
-    def wait_for(self, check, what, seconds=12):
-        """Waits until `check` holds and no window moves any more."""
-        end = time.time() + seconds
-        windows = before = error = None
-        while time.time() < end:
-            try:
-                before, windows, error = windows, self.windows(), None
-            except Exception as problem:  # A window can vanish while it is being looked at.
-                windows, error = None, problem
-            if windows is not None and windows == before and check(windows):
-                return windows
-            time.sleep(0.4)
-        raise AssertionError(f"{what}: {windows} {error!r}")
 
     def shot(self, name):
         subprocess.run(["import", "-window", "root", f"/share/{name}.png"], check=True)

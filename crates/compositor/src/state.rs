@@ -161,8 +161,8 @@ pub struct State {
     pub link: Option<Link>,
     /// The window with the pointer, if the client says so.
     pub pointed: Option<u32>,
-    /// The client knows that a game has the pointer.
-    pub locked: bool,
+    /// The window whose game has the pointer, as far as a viewer knows.
+    pub locked: Option<u32>,
     pub xwm: Option<X11Wm>,
     dmabuf: DmabufState,
     /// Nothing if the GPU or its driver cannot do that.
@@ -373,7 +373,7 @@ impl State {
             cursor: Cursor::new(),
             link: None,
             pointed: None,
-            locked: false,
+            locked: None,
             xwm: None,
             dmabuf: DmabufState::new(),
             syncobj: None,
@@ -926,7 +926,7 @@ impl State {
                 self.set_desktop((desktop.width.into(), desktop.height.into()).into());
                 let keyboard = self.keyboard.clone();
                 self.pointed = None;
-                self.locked = false;
+                self.locked = None;
                 let layout = keys::layout(client.keyboard_layout);
                 if let Err(error) = keyboard.set_xkb_config(self, layout) {
                     warn!(%error, "could not set the keyboard layout");
@@ -961,7 +961,10 @@ impl State {
                 }
             }
             FromClient::Gone => {
-                self.link = None;
+                if self.link.take().is_some_and(|link| link.stream().is_some()) {
+                    // The next client cannot have it at the same edge.
+                    self.windows.iter_mut().for_each(Window::unsnap);
+                }
                 self.frame_windows();
                 self.pointed = None;
                 self.clipboard_left();

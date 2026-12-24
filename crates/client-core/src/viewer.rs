@@ -108,12 +108,19 @@ pub fn viewers(host: Fingerprint, only: Option<Backend>) -> Vec<Box<dyn Viewer>>
     viewers
 }
 
+struct Choice<'a> {
+    viewer: &'a dyn Viewer,
+    connection: &'a Connection,
+    /// What a better one was missing.
+    missing: Option<ViewError>,
+}
+
 /// Finds the first viewer that the host has a connection for and that is ready.
 /// Otherwise it returns what the last one is missing.
 async fn choose<'a>(
     session: &'a Session,
     viewers: &'a [Box<dyn Viewer>],
-) -> Result<(&'a dyn Viewer, &'a Connection), ViewError> {
+) -> Result<Choice<'a>, ViewError> {
     let mut missing = None;
     for viewer in viewers {
         let mut offered = std::iter::once(&session.connection).chain(&session.also);
@@ -121,7 +128,13 @@ async fn choose<'a>(
             continue;
         };
         match viewer.ready(connection).await {
-            Ok(()) => return Ok((viewer.as_ref(), connection)),
+            Ok(()) => {
+                return Ok(Choice {
+                    viewer: viewer.as_ref(),
+                    connection,
+                    missing,
+                });
+            }
             Err(error) => {
                 debug!(%error, backend = viewer.backend(), "cannot use this");
                 missing = Some(error);
@@ -159,10 +172,21 @@ pub async fn show(
     viewers: &[Box<dyn Viewer>],
     shown: impl FnOnce() + Send + 'static,
 ) -> Result<(), ViewError> {
-    let (viewer, connection) = choose(session, viewers).await?;
+    let Choice {
+        viewer,
+        connection,
+        missing,
+    } = choose(session, viewers).await?;
     debug!(backend = viewer.backend(), "showing");
-    let shown = Box::new(shown);
-    viewer.view(client, session, connection, shown).await
+    let viewed = viewer.view(client, session, connection, Box::new(shown));
+    match (viewed.await, missing) {
+        // Perhaps the user would rather repair the better one.
+        (Err(ViewError::Viewer(failure)), Some(missing)) => {
+            let text = format!("{failure}\nA better way to show it did not work: {missing}");
+            Err(ViewError::Viewer(text))
+        }
+        (viewed, _) => viewed,
+    }
 }
 
 /// For a viewer that can only connect to an address. `view` gets one and shows the
@@ -264,9 +288,10 @@ mod tests {
         let viewer = |it: &(&'static str, bool)| Box::new(Fake(it.0, it.1)) as Box<dyn Viewer>;
         let viewers: Vec<_> = viewers.iter().map(viewer).collect();
         match choose(&session, &viewers).await {
-            Ok((viewer, connection)) => {
-                assert_eq!(viewer.backend(), connection.backend);
-                viewer.backend().to_owned()
+            Ok(choice) => {
+                assert_eq!(choice.viewer.backend(), choice.connection.backend);
+                let missing = choice.missing.map(|missing| format!(" without {missing}"));
+                choice.viewer.backend().to_owned() + &missing.unwrap_or_default()
             }
             Err(error) => error.to_string(),
         }
@@ -280,7 +305,8 @@ mod tests {
         assert_eq!(chosen(&["rdp"], &both).await, "rdp");
         // For example no Wayland.
         let broken = [("stream", false), ("rdp", true)];
-        assert_eq!(chosen(&["rdp", "stream"], &broken).await, "rdp");
+        let choice = chosen(&["rdp", "stream"], &broken).await;
+        assert_eq!(choice, "rdp without stream");
     }
 
     #[tokio::test]

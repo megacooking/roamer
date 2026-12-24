@@ -18,7 +18,7 @@ use roamer_protocol::{
 };
 use smithay::{
     backend::input::Axis,
-    input::keyboard::Keycode,
+    input::keyboard::{Keycode, Layout},
     reexports::calloop::channel::Sender,
     utils::{Logical, Point, Rectangle, Size},
 };
@@ -128,6 +128,8 @@ impl Out {
                 message.extend_from_slice(&it.data);
             }
             DisplayUpdate::HidePointer => message.extend([0; 8]),
+            // The client uses its own.
+            DisplayUpdate::DefaultPointer => {}
             _ => return,
         }
         self.send(stream::CURSOR, message);
@@ -341,17 +343,22 @@ impl State {
             }
             ToHost::Button(code, pressed) if code < CODES => self.button(code, pressed),
             ToHost::Key(..) | ToHost::Button(..) => {}
-            ToHost::Locks { caps, num } => {
+            ToHost::Locks { caps, num, layout } => {
                 let keyboard = self.keyboard.clone();
                 let mut state = keyboard.modifier_state();
                 (state.caps_lock, state.num_lock) = (caps, num);
                 keyboard.set_modifier_state(state);
+                keyboard.with_xkb_state(self, |mut keymap| keymap.set_layout(Layout(layout)));
             }
             ToHost::Point(id, x, y) => {
                 let Some(window) = self.window(id) else {
                     return;
                 };
                 let place = self.area(window).loc.to_f64() + Point::from((x, y));
+                if self.locked.is_some_and(|locked| locked != id) {
+                    // The user is already elsewhere.
+                    self.end_hold();
+                }
                 self.pointed = Some(id);
                 let before = self.last_position.replace(place).unwrap_or(place);
                 self.move_pointer(place, place - before);
@@ -372,10 +379,7 @@ impl State {
                 self.close_popups_outside(None);
                 self.focus(None);
             }
-            ToHost::Size(id, (width, height), mode) => {
-                let size = (width.clamp(1, LARGEST), height.clamp(1, LARGEST));
-                self.sized_by_viewer(id, size.into(), mode.into());
-            }
+            ToHost::Size(wanted) => self.sized_by_viewer(&wanted),
             ToHost::Minimized(id, minimized) => self.set_minimized(id, minimized),
             ToHost::Close(id) => self.close(id),
             ToHost::Copied(contents) => {
@@ -389,7 +393,10 @@ impl State {
         }
     }
 
-    fn sized_by_viewer(&mut self, id: u32, size: Size<i32, Logical>, mode: Mode) {
+    fn sized_by_viewer(&mut self, wanted: &stream::Size) {
+        let (id, (width, height)) = (wanted.window, wanted.size);
+        let size = Size::from((width.clamp(1, LARGEST), height.clamp(1, LARGEST)));
+        let mode = Mode::from(wanted.mode);
         if self.window(id).is_none_or(|window| window.is_popup()) {
             return;
         }
@@ -399,6 +406,7 @@ impl State {
         }
         self.set_mode(id, mode);
         if let Some(window) = self.window_mut(id) {
+            window.snapped_by_client(wanted.snapped);
             window.configure(Some(size));
         }
     }
@@ -430,7 +438,8 @@ impl State {
                 window.viewer_knows = Some(new);
             }
         }
-        let locked = self.hold().is_some_and(|(_, hold)| hold == Hold::Locked);
+        let holds = self.hold().filter(|(_, hold)| *hold == Hold::Locked);
+        let locked = holds.and_then(|(surface, _)| self.window_of(&surface));
         if locked != self.locked {
             out.tell(&ToClient::Lock(locked));
             self.locked = locked;

@@ -130,6 +130,16 @@ impl State {
         }
     }
 
+    pub fn end_hold(&self) {
+        if let Some(surface) = self.pointer.current_focus() {
+            with_pointer_constraint(&surface, &self.pointer, |constraint| {
+                if let Some(constraint) = constraint.filter(|constraint| constraint.is_active()) {
+                    constraint.deactivate();
+                }
+            });
+        }
+    }
+
     pub fn relative_motion(&mut self, delta: Point<f64, Logical>) {
         if delta == Point::default() {
             return;

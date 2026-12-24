@@ -1,7 +1,8 @@
 """Runs one part of the test in the client container, and looks at the result.
 
 Everything goes through `roamer`, as it would for a user. With WINDOWS set, that
-is roamer.exe in Wine.
+is roamer.exe in Wine. A part whose name begins with "stream-" does the same with
+Roamer's own viewer, in KWin.
 """
 import faulthandler, fcntl, json, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time
 
@@ -9,6 +10,8 @@ os.environ["DISPLAY"] = ":0"
 # Says where it hangs before run.sh ends it.
 faulthandler.dump_traceback_later(95, exit=True)
 WINDOWS = "WINDOWS" in os.environ
+STREAM = sys.argv[1].startswith("stream-")
+PART = sys.argv[1].removeprefix("stream-")
 CLI = ["wine", "/bin-win/roamer.exe"] if WINDOWS else ["/bin-debug/roamer"]
 quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 
@@ -24,12 +27,16 @@ def run(*arguments, stdin="", ok=True):
     return text
 
 
+started = []
+
+
 class Shown:
     """A `roamer launch` or `connect` that is still running."""
 
     def __init__(self, *arguments):
         print(f"$ roamer {' '.join(arguments)} &", flush=True)
         self.start([*CLI, *arguments])
+        started.append(self)
         line = self.process.stdout.readline()
         print(line, end="", flush=True)
         self.id = re.search(r"session (\S+)", line).group(1)
@@ -113,7 +120,7 @@ def titled(part):
     return lambda windows: any(part in window[0] for window in windows)
 
 
-if sys.argv[1] == "snap":
+if STREAM or PART == "snap":
     import kwin
 
     mouse = kwin.start(1400, 900)
@@ -128,7 +135,11 @@ from ear import Heard
 from gui import Gui
 from screen import Screen
 
-screen = Screen()
+screen = kwin.Plasma(mouse) if STREAM else Screen()
+if STREAM:
+    # Only now there is a desktop for the viewer.
+    os.environ["WAYLAND_DISPLAY"] = "wayland-7"
+    del os.environ["DISPLAY"]
 time.sleep(1)
 if WINDOWS:
     os.environ.update(WINEPREFIX="/tmp/wine", WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
@@ -169,7 +180,7 @@ def use():
     screen.wait_for(lambda w: len(w) == 1, "the dialog is gone")
     screen.keys("Control_L+a")
     screen.keys("Control_L+c")
-    paste = ["xclip", "-o", "-selection", "clipboard"]
+    paste = ["wl-paste", "-n"] if STREAM else ["xclip", "-o", "-selection", "clipboard"]
     end = time.time() + 3
     while (copied := subprocess.run(paste, capture_output=True, text=True, timeout=10)).stdout != "kept text":
         assert time.time() < end, copied
@@ -214,7 +225,8 @@ def use():
     screen.wait_for(lambda w: len(w) == 0, "the terminal is minimized")
     terminal = Shown("connect", "box", terminal.id)
     windows = screen.wait_for(lambda w: len(w) == 1, "the terminal is back")
-    assert screen.count((255, 255, 255)) > 100_000
+    white = screen.count((255, 255, 255))
+    assert white is None or white > 100_000, white
     passed("connecting again shows a minimized window")
     _, x, y, w, h = windows[0]
     screen.click(x + w // 2, y + h // 2)
@@ -347,11 +359,15 @@ def snap():
     shown.end(signal.SIGINT)
     screen.wait_for(lambda w: len(w) == 0, "nothing is shown")
     shown = Shown("connect", "box", shown.id)
-    screen.wait_for(lambda w: [at[1:] for at in w] == [left], "it is back on the left half")
-    time.sleep(3)
-    pull(press(), (700, 300), 0.4)
-    let_go("off after connecting again", free)
-    passed("a snapped window comes back snapped")
+    if STREAM:  # In Wayland, only the desktop chooses the place of a window.
+        screen.wait_for(lambda w: [at[3:] for at in w] == [size], "it is back with its own size")
+        passed("a snapped window comes back with the size it had before")
+    else:
+        screen.wait_for(lambda w: [at[1:] for at in w] == [left], "it is back on the left half")
+        time.sleep(3)
+        pull(press(), (700, 300), 0.4)
+        let_go("off after connecting again", free)
+        passed("a snapped window comes back snapped")
     run("close", "box", shown.id, "--yes")
     shown.end()
 
@@ -458,7 +474,7 @@ def play():
         ask("gpu")
         ask("encoder")
         ground, columns = screen.count((30, 60, 30)), screen.count((250, 220, 60))
-        assert ground > 380_000 and columns > 45_000, (ground, columns)
+        assert ground is None or ground > 380_000 and columns > 45_000, (ground, columns)
         passed(f"{name}: a game turns with the mouse, past the edge of the screen")
         game.end(signal.SIGINT)
         game = Shown("connect", "box", game.id)
@@ -466,7 +482,8 @@ def play():
         screen.push(20, 0, 10)
         again = turned(name, "a")
         screen.push(20, 0, 100)
-        assert 2000 - lost <= turned(name, "a") - again <= 2000
+        way = turned(name, "a") - again
+        assert 2000 - lost <= way <= 2000, way
         passed(f"{name}: the game still has the pointer after connecting again")
         turned(name, "Escape")
         screen.wait_for(titled(f"Game {name}"), "the window is back")
@@ -527,9 +544,10 @@ def background():
         assert behind(f"show-detached.*{ids[1]}")
         passed("a script that reads the output does not wait for the app")
     else:
-        display = os.environ.pop("DISPLAY")
+        desktop = "WAYLAND_DISPLAY" if STREAM else "DISPLAY"
+        display = os.environ.pop(desktop)
         assert "could not show" in run("connect", "-b", "box", ids[1], ok=False)
-        os.environ["DISPLAY"] = display
+        os.environ[desktop] = display
         passed("what goes wrong at the start is said in the terminal")
     for id in ids:
         run("close", "box", id, "--yes")
@@ -736,10 +754,13 @@ def owner():
 
 
 try:
-    {"background": background, "window": window, "owner": owner, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap}[sys.argv[1]]()
+    {"background": background, "window": window, "owner": owner, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap}[PART]()
 except BaseException:
-    if sys.argv[1] != "snap":  # It cannot see what is in KWin.
+    if STREAM or PART != "snap":  # Screen cannot see what is in KWin.
         screen.shot("failed")
     ask("logs")
+    for one in started:
+        if one.process.poll() not in (None, 0) and not one.process.stdout.closed:
+            print(f"{one.id} ended with {one.process.returncode}: {one.end()}", flush=True)
     raise
 print("ALL PASSED")
