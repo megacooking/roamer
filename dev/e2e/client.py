@@ -645,7 +645,11 @@ def owner():
         listed = subprocess.run(["/bin-debug/roamer-agent", "--state", "/tmp/own", "apps"], capture_output=True, text=True)
         return re.findall(r"^\* (\S+)  ", listed.stdout, re.M)
 
-    gui = Gui("--agent-state", "/tmp/own", PATH=f"/tmp/bin:{os.environ['PATH']}")
+    # A computer without a single font. The window brings its own.
+    with open("/tmp/fonts.conf", "w") as file:
+        file.write("<fontconfig><dir>/tmp/no-fonts</dir></fontconfig>")
+
+    gui = Gui("--agent-state", "/tmp/own", PATH=f"/tmp/bin:{os.environ['PATH']}", FONTCONFIG_FILE="/tmp/fonts.conf")
     gui.click("label:Start")
     gui.wait("label:Stop…")
     first = gui.wait("role:switch")[0]

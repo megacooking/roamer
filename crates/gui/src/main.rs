@@ -48,8 +48,7 @@ fn main() {
         .with_assets(Assets)
         .with_quit_mode(QuitMode::Explicit);
     application.run(|cx| {
-        gpui_kit::init(cx);
-        look::load_fonts(cx).expect("the fonts in this program are valid");
+        look::init(cx);
         Showing::init(cx);
         let bounds = Bounds::centered(None, size(px(960.), px(680.)), cx);
         let mut options = WindowOptions {

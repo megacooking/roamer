@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use gpui_kit::{
     component::{
-        ActiveTheme, Sizable, StyledExt, Theme,
+        ActiveTheme, Sizable, StyledExt, Theme, ThemeRegistry,
         button::{Button, ButtonVariants},
         h_flex,
         input::{Input, InputState},
@@ -27,7 +27,25 @@ pub const HEADING: FontWeight = FontWeight::SEMIBOLD;
 /// The width that keeps a name and its buttons together in a wide window.
 const PAGE_WIDTH: Pixels = px(760.);
 
-pub fn load_fonts(cx: &App) -> Result<()> {
+/// Starts GPUI Kit with the fonts of this program. Without them in its theme it
+/// looks for some of the system, and GPUI panics where it finds none that it knows.
+pub fn init(cx: &mut App) {
+    load_fonts(cx).expect("the fonts in this program are valid");
+    let mut theme = Theme::default();
+    theme.font_family = TEXT.into();
+    theme.mono_font_family = TEXT.into();
+    cx.set_global(theme);
+    gpui_kit::init(cx);
+    // It only does this for a theme that it made itself.
+    let registry = ThemeRegistry::global(cx);
+    let light = registry.default_light_theme().clone();
+    let dark = registry.default_dark_theme().clone();
+    let theme = Theme::global_mut(cx);
+    theme.light_theme = light;
+    theme.dark_theme = dark;
+}
+
+fn load_fonts(cx: &App) -> Result<()> {
     let fonts: [&'static [u8]; 4] = [
         include_bytes!("../fonts/AlloSharp-Regular.ttf"),
         include_bytes!("../fonts/AlloSharp-Medium.ttf"),
@@ -43,7 +61,6 @@ pub fn load_fonts(cx: &App) -> Result<()> {
 pub fn follow_system(window: &mut Window, cx: &mut App) {
     Theme::sync_system_appearance(Some(window), cx);
     Theme::update(cx, |theme| {
-        theme.font_family = TEXT.into();
         theme.radius = px(0.);
         theme.radius_lg = px(0.);
         theme.selection = theme.foreground.opacity(0.2);
