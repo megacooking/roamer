@@ -64,7 +64,7 @@ part() {
 
 status=0
 # Each Wine takes about 1 GB of memory.
-[ -n "${WINDOWS:-}" ] && most=2 || most=8
+[ -n "${WINDOWS:-}" ] && most=2 || most=5
 while [ $# -gt 0 ]; do
 	pids=()
 	for name in "${@:1:most}"; do part "$name" & pids+=($!); done

@@ -29,8 +29,8 @@ use crate::{
 };
 
 const PROGRAM: &str = "roamer-viewer";
-/// How long it may take to look at the desktop.
-const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long it may take to look at the desktop. A busy one is slow to answer.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long it may take to stop after the host has ended the connection.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
