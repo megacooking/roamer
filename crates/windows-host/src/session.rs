@@ -468,6 +468,12 @@ impl Session {
                 self.out
                     .clipboard(clipboard.and_then(|it| it.read(content)));
             }
+            // This host never says that it places the windows of the client.
+            ToHost::Grab(..)
+            | ToHost::Pointer(..)
+            | ToHost::Placed { .. }
+            | ToHost::Frame(..)
+            | ToHost::Screens(_) => {}
         }
         if is_input {
             self.camera.hurry();

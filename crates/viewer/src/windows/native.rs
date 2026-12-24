@@ -17,20 +17,23 @@ use std::{
 
 use roamer_protocol::{
     keys,
-    stream::{Area, Edge, Mode},
+    stream::{Area, Edge, Mode, Screen},
 };
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
+        Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
         Graphics::Gdi::{
             AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
             COLOR_WINDOW, ClientToScreen, CreateBitmap, CreateCompatibleDC, CreateDIBSection,
-            DIB_RGB_COLORS, DeleteDC, DeleteObject, FillRect, GetDC, GetMonitorInfoW,
-            GetSysColorBrush, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
-            MonitorFromWindow, ReleaseDC, SelectObject, SetDIBitsToDevice, ValidateRect,
+            DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, FillRect, GetDC,
+            GetMonitorInfoW, GetSysColorBrush, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
+            MONITORINFO, MonitorFromRect, MonitorFromWindow, ReleaseDC, ScreenToClient,
+            SelectObject, SetDIBitsToDevice, ValidateRect,
         },
         System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
         UI::{
+            HiDpi::LogicalToPhysicalPointForPerMonitorDPI,
             Input::{
                 GetRawInputData, HRAWINPUT,
                 KeyboardAndMouse::{
@@ -89,6 +92,8 @@ thread_local! {
     static ABOUT: RefCell<HashMap<isize, About>> = RefCell::default();
     static POINTER: RefCell<Pointer> = const { RefCell::new(Pointer(None)) };
     /// The last place of a mouse that says only where it is, as in virtual machines.
+    /// The host moves the windows, also by their title bars.
+    pub static PLACED_BY_HOST: Cell<bool> = const { Cell::new(false) };
     static ABSOLUTE: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
 }
 
@@ -194,6 +199,57 @@ pub fn name_program(app: &str) {
 pub fn screen() -> (i32, i32) {
     // SAFETY: takes no pointers.
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
+/// Where the first of all monitors begins. For the host this is 0.
+pub fn origin() -> (i32, i32) {
+    // SAFETY: takes no pointers.
+    unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+        )
+    }
+}
+
+/// All monitors, the main one first.
+pub fn screens() -> Vec<Screen> {
+    unsafe extern "system" fn add(which: HMONITOR, _: HDC, _: *mut RECT, all: LPARAM) -> BOOL {
+        // SAFETY: it is the list below, which nobody else uses meanwhile.
+        unsafe { &mut *(all.0 as *mut Vec<HMONITOR>) }.push(which);
+        true.into()
+    }
+    let mut all: Vec<HMONITOR> = Vec::new();
+    let list = LPARAM(&raw mut all as isize);
+    // SAFETY: `add` gets the list only during this call.
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(add), list) };
+    let (left, top) = origin();
+    let area = |it: RECT| {
+        let (width, height) = size_of_rect(&it);
+        [it.left - left, it.top - top, width, height]
+    };
+    let mut all: Vec<_> = all.into_iter().map(monitor).collect();
+    all.sort_by_key(|it| it.dwFlags & MONITORINFOF_PRIMARY == 0);
+    let screen = |it: MONITORINFO| Screen {
+        area: area(it.rcMonitor),
+        room: area(it.rcWork),
+    };
+    all.into_iter().map(screen).collect()
+}
+
+/// Where the pointer is.
+pub fn pointer() -> (i32, i32) {
+    let mut at = POINT::default();
+    // SAFETY: the point is written here.
+    let _ = unsafe { GetCursorPos(&mut at) };
+    (at.x, at.y)
+}
+
+/// Where the pointer was at the last message.
+pub fn pointer_then() -> (i32, i32) {
+    // SAFETY: takes no pointers.
+    let at = unsafe { GetMessagePos() } as isize;
+    (low(at), high(at))
 }
 
 // ---- Windows ----
@@ -414,6 +470,79 @@ impl Window {
         let _ = unsafe { SetWindowPos(self.handle, None, x, y, 0, 0, flags) };
     }
 
+    /// Moves it so that its contents begin here.
+    pub fn move_contents_to(&self, (x, y): (i32, i32)) {
+        let ((left, top), _) = self.whole();
+        let now = self.place();
+        self.move_to((left + x - now.0, top + y - now.1));
+    }
+
+    /// The place and the size with the frame.
+    pub fn whole(&self) -> ((i32, i32), (i32, i32)) {
+        let mut area = RECT::default();
+        // SAFETY: the rectangle is written here.
+        let _ = unsafe { GetWindowRect(self.handle, &mut area) };
+        ((area.left, area.top), size_of_rect(&area))
+    }
+
+    /// How far the frame that the user sees reaches beyond the contents: left, top, right
+    /// and bottom. Windows counts more, because some of it cannot be seen.
+    pub fn frame(&self) -> [i32; 4] {
+        let ((left, top), (width, height)) = self.whole();
+        let (mut start, mut end) = (
+            POINT { x: left, y: top },
+            POINT {
+                x: left + width,
+                y: top + height,
+            },
+        );
+        let mut seen = RECT::default();
+        // SAFETY: the points and the rectangle are written here, and it is as large as it
+        // says.
+        let is_known = unsafe {
+            LogicalToPhysicalPointForPerMonitorDPI(Some(self.handle), &mut start).as_bool()
+                && LogicalToPhysicalPointForPerMonitorDPI(Some(self.handle), &mut end).as_bool()
+                && DwmGetWindowAttribute(
+                    self.handle,
+                    DWMWA_EXTENDED_FRAME_BOUNDS,
+                    (&raw mut seen).cast(),
+                    size_of::<RECT>() as u32,
+                )
+                .is_ok()
+        };
+        // That is in real pixels, but Windows may draw this window larger than it is.
+        let real = (end.x - start.x).max(1);
+        let hidden = |length: i32| {
+            let length = (length * width + real / 2) / real;
+            if is_known { length.max(0) } else { 0 }
+        };
+        let (x, y) = self.place();
+        let size = self.size();
+        [
+            x - left - hidden(seen.left - start.x),
+            y - top - hidden(seen.top - start.y),
+            left + width - x - size.0 - hidden(end.x - seen.right),
+            top + height - y - size.1 - hidden(end.y - seen.bottom),
+        ]
+    }
+
+    /// Takes it from the edges of the screen.
+    pub fn unsnap(&self) {
+        // SAFETY: the window is ours.
+        let _ = unsafe { ShowWindow(self.handle, SW_SHOWNORMAL) };
+    }
+
+    /// Lies above all others, and lets every click through.
+    pub fn float(&self) {
+        let more = style(true).1 | WS_EX_TRANSPARENT | WS_EX_TOPMOST;
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // SAFETY: the window is ours.
+        unsafe {
+            SetWindowLongPtrW(self.handle, GWL_EXSTYLE, more.0 as isize);
+            let _ = SetWindowPos(self.handle, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
+    }
+
     /// Where its contents begin on the screen.
     pub fn place(&self) -> (i32, i32) {
         let mut at = POINT::default();
@@ -621,7 +750,7 @@ fn info(width: i32, height: i32) -> BITMAPINFO {
     }
 }
 
-fn monitor(which: windows::Win32::Graphics::Gdi::HMONITOR) -> MONITORINFO {
+fn monitor(which: HMONITOR) -> MONITORINFO {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..MONITORINFO::default()
@@ -907,6 +1036,19 @@ unsafe fn answer(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
         WM_MBUTTONUP => button(MIDDLE, false),
         WM_XBUTTONDOWN => button(side(), true),
         WM_XBUTTONUP => button(side(), false),
+        WM_NCLBUTTONDOWN if wparam.0 == HTCAPTION as usize && PLACED_BY_HOST.get() => {
+            let mut at = POINT {
+                x: low(lparam.0),
+                y: high(lparam.0),
+            };
+            // SAFETY: the window is ours, and the point is written here.
+            unsafe {
+                let _ = SetForegroundWindow(window);
+                SetCapture(window);
+                let _ = ScreenToClient(window, &mut at);
+            }
+            happened(Event::Grab(id, at.x.into(), at.y.into()));
+        }
         WM_MOUSEMOVE => {
             let (x, y) = place();
             happened(Event::Point(id, x, y));
@@ -951,6 +1093,11 @@ unsafe fn answer(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
         // The window that a menu belongs to keeps the keyboard.
         WM_MOUSEACTIVATE if about.popup => return Some(LRESULT(MA_NOACTIVATE as isize)),
         WM_SIZE => happened(Event::Sized(id)),
+        WM_MOVE => happened(Event::Again),
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            happened(Event::Screens);
+            return None;
+        }
         WM_ENTERSIZEMOVE => happened(Event::Dragged(id, true)),
         WM_EXITSIZEMOVE => happened(Event::Dragged(id, false)),
         // The app decides whether it closes.

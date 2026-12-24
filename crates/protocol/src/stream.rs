@@ -32,6 +32,10 @@ pub const CURSOR: u32 = u32::MAX - 1;
 /// The answer to `Paste`: one byte that is 1 if there is something, and the data.
 pub const CLIPBOARD: u32 = u32::MAX - 2;
 
+/// How the frame looks that shows where a dragged window would go. Blue comes first.
+pub const FRAME_COLOR: [u8; 4] = [0xE9, 0xAE, 0x3D, 0xFF];
+pub const FRAME_WIDTH: i32 = 5;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Details {
     pub version: u32,
@@ -90,7 +94,8 @@ pub struct Window {
     pub popup: bool,
     /// The app wants a title bar.
     pub framed: bool,
-    /// Where it is for the host. Only the way from a popup to its owner matters.
+    /// Where its contents are for the host. Only the way from a popup to its owner
+    /// matters, unless the host has said [`ToClient::Places`].
     pub place: (i32, i32),
     pub title: String,
     pub mode: Mode,
@@ -115,6 +120,17 @@ pub enum ToClient {
     Copied(Vec<Content>),
     /// An app pastes what the client has.
     Paste(Content),
+    /// From here on the host decides where all windows are, and moves and snaps them. It
+    /// says so before the first window, and only to a viewer with [`Hello::screens`].
+    /// All places count from the top left of these screens. Without this, a viewer never
+    /// sends `Grab`, `Pointer`, `Placed`, `Frame` or `Screens`.
+    Places,
+    /// The user drags this window, and here in it is the pointer. The viewer lets it
+    /// follow the pointer while the left button is down, because that is faster than to
+    /// wait for the host. The host says where it is once this is over.
+    Held(Option<(u32, i32, i32)>),
+    /// The dragged window would go to this area: x, y, width and height.
+    Preview(Option<[i32; 4]>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,6 +170,22 @@ pub enum ToHost {
     Copied(Vec<Content>),
     /// The client pastes what an app has.
     Paste(Content),
+    /// The left button went down on the title bar that the client's desktop draws, here in
+    /// the window.
+    Grab(u32, f64, f64),
+    /// Where the pointer is on the screens. Instead of `Point`, for a window that is held.
+    Pointer(i32, i32),
+    /// The client's desktop has moved a window. The host had it at `from`.
+    Placed {
+        window: u32,
+        from: (i32, i32),
+        at: (i32, i32),
+    },
+    /// How far the frame that the client's desktop draws reaches beyond the contents of a
+    /// window: left, top, right and bottom.
+    Frame(u32, [i32; 4]),
+    /// They have changed. See [`Hello::screens`].
+    Screens(Vec<Screen>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +201,18 @@ pub struct Hello {
     pub frames: bool,
     /// The client can show H.264.
     pub video: bool,
+    /// The monitors, the main one first. Empty if the viewer cannot put its windows where
+    /// it wants.
+    #[serde(default)]
+    pub screens: Vec<Screen>,
+}
+
+/// A monitor of the client. The areas are x, y, width and height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Screen {
+    pub area: [i32; 4],
+    /// What the panels leave free.
+    pub room: [i32; 4],
 }
 
 /// The client's desktop wants a window like this.
@@ -286,6 +330,15 @@ pub fn unpack(pixels: &mut [u8], width: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_viewer_has_no_screens() {
+        let old = r#"{"hello":{"desktop":[1,2],"keymap":null,"frames":true,"video":false}}"#;
+        let ToHost::Hello(hello) = serde_json::from_str(old).unwrap() else {
+            panic!("another message");
+        };
+        assert_eq!(hello.screens, []);
+    }
 
     #[test]
     fn a_picture_comes_back_as_it_was() {

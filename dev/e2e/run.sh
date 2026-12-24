@@ -22,9 +22,12 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 if [ $# -eq 0 ]; then
 	set -- use background cut share sound play snap corners hand-use hand-edges \
-		stream-use stream-background stream-cut stream-share stream-sound stream-play
-	# Wine cannot draw the window.
-	[ -n "${WINDOWS:-}" ] || set -- "$@" window owner setup stream-snap stream-desk
+		stream-use stream-background stream-cut stream-share stream-sound stream-play stream-snap
+	if [ -n "${WINDOWS:-}" ]; then
+		set -- "$@" stream-corners hand-stream-use hand-stream-edges
+	else  # Wine cannot draw the window.
+		set -- "$@" window owner setup stream-desk
+	fi
 fi
 [ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
 cargo build -q -p roamer-cli -p roamer-viewer "${gui[@]}"

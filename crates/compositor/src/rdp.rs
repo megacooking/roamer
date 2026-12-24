@@ -63,7 +63,10 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{clipboard::FromClipboard, convert::Kind, sound::Speakers, state::from_edges, stream};
+use crate::{
+    clipboard::FromClipboard, convert::Kind, snap::Screen, sound::Speakers, state::from_edges,
+    stream,
+};
 
 /// The largest desktop a client can ask for, the limit of the protocol.
 const MAX_DESKTOP: DesktopSize = DesktopSize {
@@ -94,7 +97,7 @@ pub enum FromClient {
 pub struct Client {
     pub desktop: DesktopSize,
     /// Its monitors in the desktop, whose corner is at 0. Not every client says so.
-    pub monitors: Vec<Rectangle<i32, Logical>>,
+    pub screens: Vec<Screen>,
     /// A Windows keyboard layout number, or 0.
     pub keyboard_layout: u32,
     /// Counts more than the layout.
@@ -232,7 +235,7 @@ struct Arrival {
 #[derive(Clone)]
 struct Info {
     desktop: DesktopSize,
-    monitors: Vec<Rectangle<i32, Logical>>,
+    screens: Vec<Screen>,
     origin: Point<i32, Logical>,
     keyboard_layout: u32,
     is_xfreerdp: bool,
@@ -273,7 +276,7 @@ impl Arrival {
         parts.announced = true;
         let _ = self.to_main.send(FromClient::Ready(Client {
             desktop: info.desktop,
-            monitors: info.monitors,
+            screens: info.screens,
             keyboard_layout: info.keyboard_layout,
             keymap: None,
             link: crate::link::Link::Rdp(link),
@@ -485,14 +488,15 @@ impl ServerEventSender for Part {
 }
 
 /// The monitors, moved so that no place is below 0, and where 0 is for the client.
-fn monitors(from_client: &[Monitor]) -> (Vec<Rectangle<i32, Logical>>, Point<i32, Logical>) {
+fn screens(from_client: &[Monitor]) -> (Vec<Screen>, Point<i32, Logical>) {
     let first = |place: fn(&Monitor) -> i32| from_client.iter().map(place).min().unwrap_or(0);
     let origin = Point::from((first(|it| it.left).min(0), first(|it| it.top).min(0)));
     let area = |it: &Monitor| {
         // The last pixel still belongs to it.
         let end = |last: i32| last.saturating_add(1);
         let area = from_edges(it.left, it.top, end(it.right), end(it.bottom))?;
-        Some(Rectangle::new(area.loc - origin, area.size))
+        // The panels come later, with the work area.
+        Some(Screen::new(Rectangle::new(area.loc - origin, area.size)))
     };
     (from_client.iter().filter_map(area).collect(), origin)
 }
@@ -500,10 +504,10 @@ fn monitors(from_client: &[Monitor]) -> (Vec<Rectangle<i32, Logical>>, Point<i32
 impl ConnectionHandler for Part {
     fn on_connection_info(&mut self, info: &ConnectionInfo) {
         let general = info.client_general_capabilities.as_ref();
-        let (monitors, origin) = monitors(&info.client_monitors);
+        let (screens, origin) = screens(&info.client_monitors);
         let info = Info {
             desktop: info.client_desktop_size,
-            monitors,
+            screens,
             origin,
             keyboard_layout: info.keyboard_layout,
             // Only xfreerdp3 calls itself this.
@@ -789,10 +793,10 @@ mod tests {
             bottom: 899,
             flags: MonitorFlags::empty(),
         };
-        let area = |x, width| Rectangle::new((x, 0).into(), (width, 900).into());
-        let (places, origin) = monitors(&[monitor(0, 1399), monitor(-1000, -1)]);
+        let area = |x, width| Screen::new(Rectangle::new((x, 0).into(), (width, 900).into()));
+        let (places, origin) = screens(&[monitor(0, 1399), monitor(-1000, -1)]);
         assert_eq!(places, [area(1000, 1400), area(0, 1000)]);
         assert_eq!(origin, (-1000, 0).into());
-        assert_eq!(monitors(&[]), (Vec::new(), (0, 0).into()));
+        assert_eq!(screens(&[]), (Vec::new(), (0, 0).into()));
     }
 }

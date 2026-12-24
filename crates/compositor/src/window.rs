@@ -98,6 +98,8 @@ pub struct Window {
     pub viewer_knows: Option<roamer_protocol::stream::Window>,
     /// The client's desktop draws the title bar, not we.
     pub framed_by_client: bool,
+    /// What it draws around this window, if we have to know it.
+    pub frame: snap::Frame,
 }
 
 impl Window {
@@ -125,6 +127,7 @@ impl Window {
             replaced: Vec::new(),
             viewer_knows: None,
             framed_by_client: false,
+            frame: snap::Frame::default(),
         }
     }
 
@@ -505,10 +508,21 @@ impl Window {
     /// What the window gets of a screen, as far as its app allows that.
     pub fn area_in(&self, place: Place, room: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
         let Place::Part(edges) = place else {
-            return room;
+            return self.frame.inside(room);
         };
-        let size = snap::within(edges.part(room).size, self.size_limits());
-        Rectangle::new(edges.place(room, size), size)
+        let size = self.frame.inside(edges.part(room)).size;
+        self.at_edges(edges, room, snap::within(size, self.size_limits()))
+    }
+
+    fn at_edges(
+        &self,
+        edges: Edges,
+        room: Rectangle<i32, Logical>,
+        size: Size<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        let whole = self.frame.around(Rectangle::from_size(size)).size;
+        let place = edges.place(room, whole);
+        self.frame.inside(Rectangle::new(place, whole))
     }
 
     /// An app may draw another size than it was asked for.
@@ -520,7 +534,20 @@ impl Window {
         }) = self.snapped
             && self.mode == Mode::Normal
         {
-            self.position = edges.place(room, self.size);
+            self.position = self.at_edges(edges, room, self.size).loc;
+        }
+    }
+
+    /// Takes the place at its edges again, after something about it has changed.
+    pub fn fill_edges(&mut self) {
+        if let Some(Snapped {
+            edges: Some(edges),
+            room: Some(room),
+            ..
+        }) = self.snapped
+            && self.mode == Mode::Normal
+        {
+            self.take(self.area_in(Place::Part(edges), room));
         }
     }
 

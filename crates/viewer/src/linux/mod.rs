@@ -203,6 +203,8 @@ impl App {
             keyboard_layout: 0,
             frames: self.decorations.is_some(),
             video: false,
+            // In Wayland a program cannot place its windows.
+            screens: Vec::new(),
         }
     }
 }

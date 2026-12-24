@@ -35,6 +35,11 @@ pub trait Desktop {
     /// Lets the desktop drag the window, whose app has the click.
     fn start_move(&mut self, id: u32);
     fn start_resize(&mut self, id: u32, edge: Edge);
+    /// These three come only if [`Hello::screens`] says something.
+    fn obey_places(&mut self) {}
+    /// Lets a window follow the pointer, which is here in it.
+    fn hold(&mut self, _window: Option<(u32, i32, i32)>) {}
+    fn preview(&mut self, _area: Option<[i32; 4]>) {}
     /// Gives the pointer to the game in this window, or takes it back.
     fn lock(&mut self, window: Option<u32>);
     /// See [`stream::CURSOR`].
@@ -87,6 +92,9 @@ pub trait Desktop {
             ToClient::Lock(window) => self.lock(window),
             ToClient::Copied(contents) => self.copied_there(contents),
             ToClient::Paste(content) => self.paste_there(content),
+            ToClient::Places => self.obey_places(),
+            ToClient::Held(window) => self.hold(window),
+            ToClient::Preview(area) => self.preview(area),
         }
     }
 
@@ -181,6 +189,12 @@ impl Asked {
     #[cfg(windows)]
     pub fn is(&self, size: (i32, i32)) -> bool {
         self.0.is_some_and(|(asked, _)| asked.size == size)
+    }
+
+    /// The host wants the size that the desktop has now, so there is nothing to ask.
+    #[cfg(windows)]
+    pub fn agree(&mut self, wanted: Wanted) {
+        self.0 = Some((wanted, Instant::now()));
     }
 
     /// Asks the host for the size that the desktop wants, one after the other. `now` is

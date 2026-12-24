@@ -32,11 +32,14 @@ use tracing::{debug, info, warn};
 use crate::{
     clipboard::FromClipboard,
     convert,
+    drag::{Drag, Preview},
+    input::BUTTON_LEFT,
     link::Link,
     pixels::Canvas,
     play::Hold,
     rdp::{Client, FromClient, Shown},
     shown::{Mode, Role},
+    snap::{Frame, Screen},
     sound::Speakers,
     state::State,
 };
@@ -51,6 +54,10 @@ const STUCK: Duration = Duration::from_mins(1);
 const CODES: u32 = 0x300;
 /// The largest window that a client can ask for.
 const LARGEST: i32 = 8192;
+/// No place on the client's desktop is farther away.
+const FARTHEST: i32 = 32_767;
+/// No desktop draws a wider frame around its windows.
+const WIDEST_FRAME: i32 = 200;
 
 /// The way to the client.
 #[derive(Clone)]
@@ -59,6 +66,7 @@ pub struct Out {
     counts: Arc<Counts>,
     frames: bool,
     video: bool,
+    places: bool,
 }
 
 #[derive(Default)]
@@ -87,6 +95,11 @@ impl Out {
     /// The client's desktop draws the title bars.
     pub fn draws_frames(&self) -> bool {
         self.frames
+    }
+
+    /// It can put its windows where we want them.
+    pub fn places_windows(&self) -> bool {
+        self.places
     }
 
     pub fn sound(&self, sound: &[u8]) {
@@ -232,14 +245,16 @@ pub async fn serve(
     };
     info!(desktop = ?hello.desktop, hello.frames, hello.video, "a viewer connects");
     let (messages, mut outgoing) = mpsc::unbounded_channel();
+    let screens = screens(&hello.screens);
     let out = Out {
         messages,
         counts: Arc::default(),
         frames: hello.frames,
         video: hello.video,
+        places: !screens.is_empty(),
     };
     let _playing = speakers.map(|speakers| speakers.play_on(out.clone()));
-    join(hello, &out, to_main);
+    join(hello, screens, &out, to_main);
     let write = async {
         while let Some((lane, message)) = outgoing.recv().await {
             let written = write_message(&mut to_client, lane, &message);
@@ -296,13 +311,31 @@ async fn message(
     Ok(None)
 }
 
-fn join(hello: Hello, out: &Out, to_main: &Sender<FromClient>) {
+/// Leaves out what is no monitor.
+fn screens(from_client: &[stream::Screen]) -> Vec<Screen> {
+    let area = |[x, y, width, height]: [i32; 4]| {
+        let is_real = (1..=LARGEST).contains(&width) && (1..=LARGEST).contains(&height);
+        let is_near = (0..=FARTHEST).contains(&x) && (0..=FARTHEST).contains(&y);
+        (is_real && is_near).then(|| Rectangle::new((x, y).into(), (width, height).into()))
+    };
+    let screen = |it: &stream::Screen| {
+        let whole = area(it.area)?;
+        let room = area(it.room).and_then(|room| room.intersection(whole));
+        Some(Screen {
+            area: whole,
+            room: room.unwrap_or(whole),
+        })
+    };
+    from_client.iter().filter_map(screen).collect()
+}
+
+fn join(hello: Hello, screens: Vec<Screen>, out: &Out, to_main: &Sender<FromClient>) {
     let _ = to_main.send(FromClient::Ready(Client {
         desktop: DesktopSize {
             width: hello.desktop.0.max(1),
             height: hello.desktop.1.max(1),
         },
-        monitors: Vec::new(),
+        screens,
         keyboard_layout: hello.keyboard_layout,
         keymap: hello.keymap,
         link: Link::Stream(out.clone()),
@@ -356,7 +389,12 @@ impl State {
                 let Some(window) = self.window(id) else {
                     return;
                 };
-                let place = self.area(window).loc.to_f64() + Point::from((x, y));
+                let start = match &self.moving {
+                    // It is still there for the viewer.
+                    Some(Drag::Host(change)) if change.window == id => change.from,
+                    _ => self.area(window).loc,
+                };
+                let place = start.to_f64() + Point::from((x, y));
                 if self.locked.is_some_and(|locked| locked != id) {
                     // The user is already elsewhere.
                     self.end_hold();
@@ -392,7 +430,68 @@ impl State {
             ToHost::Paste(content) => {
                 self.clipboard_message(FromClipboard::Asked(Some(content.into())));
             }
+            ToHost::Grab(..)
+            | ToHost::Pointer(..)
+            | ToHost::Placed { .. }
+            | ToHost::Frame(..)
+            | ToHost::Screens(_)
+                if !self.places_windows() => {}
+            ToHost::Grab(id, x, y) => {
+                self.viewer_message(ToHost::Point(id, x, y));
+                if !self.buttons.contains(&BUTTON_LEFT) {
+                    self.button(BUTTON_LEFT, true);
+                }
+                self.start_move(id);
+            }
+            ToHost::Pointer(x, y) => {
+                let place = Point::from((x, y)).constrain(self.desktop()).to_f64();
+                let before = self.last_position.replace(place).unwrap_or(place);
+                self.move_pointer(place, place - before);
+            }
+            ToHost::Placed { window, from, at } => {
+                let [x, y] = [at.0, at.1].map(|it| it.clamp(-FARTHEST, FARTHEST));
+                self.placed_by_viewer(window, from.into(), (x, y).into());
+            }
+            ToHost::Frame(id, frame) => {
+                let [left, top, right, bottom] = frame.map(|it| it.clamp(0, WIDEST_FRAME));
+                if let Some(window) = self.window_mut(id) {
+                    window.frame = Frame {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    };
+                    window.fill_edges();
+                }
+            }
+            ToHost::Screens(all) => {
+                let screens = screens(&all);
+                if !screens.is_empty() {
+                    self.set_screens(screens);
+                    self.fit_into_desktop();
+                }
+            }
         }
+    }
+
+    /// The user has moved a window by the means of the client's desktop.
+    fn placed_by_viewer(&mut self, id: u32, from: Point<i32, Logical>, at: Point<i32, Logical>) {
+        if matches!(&self.moving, Some(Drag::Host(change)) if change.window == id) {
+            return;
+        }
+        let Some(window) = self.window_mut(id) else {
+            return;
+        };
+        // Otherwise the viewer does not know yet that we have moved it.
+        if window.position != from || window.mode != Mode::Normal || window.is_popup() {
+            return;
+        }
+        window.position = at;
+        if let Some(snapped) = &mut window.snapped {
+            (snapped.edges, snapped.room) = (None, None);
+        }
+        // Both sides may have moved it at once, so the viewer hears what counts.
+        window.viewer_knows = None;
     }
 
     fn sized_by_viewer(&mut self, wanted: &stream::Size) {
@@ -402,7 +501,7 @@ impl State {
         if self.window(id).is_none_or(|window| window.is_popup()) {
             return;
         }
-        if mode == Mode::Maximized {
+        if mode == Mode::Maximized && !self.places_windows() {
             // Only now it is known how much room a maximized window has.
             self.work_area = Rectangle::from_size(size);
         }
@@ -415,9 +514,23 @@ impl State {
 
     /// Tells the viewer what it does not know yet.
     pub fn tell_viewer(&mut self, out: &Out) {
+        let held = self.held().filter(|_| self.places_windows());
+        if held.is_none()
+            && let Some((id, ..)) = self.told_held.take()
+        {
+            out.tell(&ToClient::Held(None));
+            if let Some(window) = self.window_mut(id) {
+                window.viewer_knows = None;
+            }
+        }
         for at in 0..self.windows.len() {
             let window = &self.windows[at];
             if !window.is_shown() || self.waits_for_owner(window) {
+                continue;
+            }
+            let is_held = held.is_some_and(|(id, ..)| id == window.id);
+            if held.is_some() && window.is_popup() && window.is_told() {
+                // It may belong to the window that the viewer is moving now.
                 continue;
             }
             let shown = window.shown(self.area(window));
@@ -427,7 +540,10 @@ impl State {
                 owner: shown.owner,
                 popup: shown.role == Role::Popup,
                 framed: window.is_framed(),
-                place: shown.area.loc.into(),
+                place: match &window.viewer_knows {
+                    Some(known) if is_held => known.place,
+                    _ => shown.area.loc.into(),
+                },
                 title: shown.title,
                 mode: shown.mode.into(),
                 minimized: shown.minimized,
@@ -439,6 +555,16 @@ impl State {
                 out.tell(&ToClient::Window(new.clone()));
                 window.viewer_knows = Some(new);
             }
+        }
+        if held != self.told_held {
+            out.tell(&ToClient::Held(held));
+            self.told_held = held;
+        }
+        let preview = self.preview_area();
+        if preview != self.preview.as_ref().map(|preview| preview.area) {
+            let area = preview.map(|it| [it.loc.x, it.loc.y, it.size.w, it.size.h]);
+            out.tell(&ToClient::Preview(area));
+            self.preview = preview.map(|area| Preview { id: 0, area });
         }
         let holds = self.hold().filter(|(_, hold)| *hold == Hold::Locked);
         let locked = holds.and_then(|(surface, _)| self.window_of(&surface));
@@ -486,6 +612,7 @@ mod tests {
             keyboard_layout: 0,
             frames: true,
             video: false,
+            screens: Vec::new(),
         })
     }
 
@@ -512,6 +639,22 @@ mod tests {
             }
         };
         timeout(SOON, wait).await.unwrap()
+    }
+
+    #[test]
+    fn only_real_monitors_are_taken() {
+        let screen = |area, room| stream::Screen { area, room };
+        let whole = [1920, 0, 1280, 1024];
+        let taken = screens(&[
+            screen(whole, [1920, 40, 1280, 984]),
+            screen(whole, [0, 0, 10, 10]),
+            screen([0, 0, 0, 1024], whole),
+            screen([0, 0, i32::MAX, 1024], whole),
+            screen([-5, 0, 10, 10], whole),
+        ]);
+        let area = Rectangle::new((1920, 0).into(), (1280, 1024).into());
+        let room = Rectangle::new((1920, 40).into(), (1280, 984).into());
+        assert_eq!(taken, [Screen { area, room }, Screen::new(area)]);
     }
 
     #[tokio::test]

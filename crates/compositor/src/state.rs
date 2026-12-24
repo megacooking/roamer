@@ -12,6 +12,7 @@ use ironrdp_pdu::window::{DesktopOrder, MonitoredDesktop, WindowingOrder};
 use ironrdp_rail::{
     RailPdu, ServerSystemParameter, ServerSystemParametersPdu, SystemCommand, ZOrderSyncPdu,
 };
+use roamer_protocol::stream::ToClient;
 use smithay::{
     backend::{
         allocator::{Format, dmabuf::Dmabuf},
@@ -154,6 +155,8 @@ pub struct State {
     pub pointed: Option<u32>,
     /// The window whose game has the pointer, as far as a viewer knows.
     pub locked: Option<u32>,
+    /// The window that a viewer lets follow the pointer, and where that is in it.
+    pub told_held: Option<(u32, i32, i32)>,
     pub xwm: Option<X11Wm>,
     dmabuf: DmabufState,
     /// Nothing if the GPU or its driver cannot do that.
@@ -301,6 +304,7 @@ impl State {
             link: None,
             pointed: None,
             locked: None,
+            told_held: None,
             xwm: None,
             dmabuf: DmabufState::new(),
             syncobj: None,
@@ -312,7 +316,7 @@ impl State {
             last_position: None,
         };
         let first = rdp::FIRST_DESKTOP;
-        state.set_desktop((first.width.into(), first.height.into()).into(), &[]);
+        state.set_desktop((first.width.into(), first.height.into()).into(), Vec::new());
         Ok(state)
     }
 
@@ -321,7 +325,7 @@ impl State {
         self.started.elapsed().as_millis() as u32
     }
 
-    fn set_desktop(&mut self, size: Size<i32, Logical>, monitors: &[Rectangle<i32, Logical>]) {
+    fn set_desktop(&mut self, size: Size<i32, Logical>, screens: Vec<Screen>) {
         let refresh = 1_000_000_000 / i32::try_from(self.interval.as_micros()).unwrap_or(i32::MAX);
         let mode = OutputMode {
             size: size.to_physical(1),
@@ -336,17 +340,24 @@ impl State {
             .change_current_state(Some(mode), transform, scale, origin);
         self.output.set_preferred(mode);
         let whole = Rectangle::from_size(size);
-        let monitors = if monitors.is_empty() {
-            &[whole]
+        self.work_area = screens.first().map_or(whole, |screen| screen.room);
+        self.screens = if screens.is_empty() {
+            vec![Screen::new(whole)]
         } else {
-            monitors
+            screens
         };
-        let screen = |area: &Rectangle<i32, Logical>| Screen {
-            area: *area,
-            room: *area,
-        };
-        self.screens = monitors.iter().map(screen).collect();
-        self.work_area = whole;
+    }
+
+    /// Takes a desktop that is as large as all of these together.
+    pub fn set_screens(&mut self, screens: Vec<Screen>) {
+        let areas = screens.iter().map(|screen| screen.area);
+        let whole = areas.reduce(Rectangle::merge).unwrap_or_default();
+        self.set_desktop((whole.loc + whole.size).to_size(), screens);
+    }
+
+    /// Whether we decide where the windows are, and not the client's window manager.
+    pub fn places_windows(&self) -> bool {
+        self.snapping == Snapping::Host && self.link.as_ref().is_none_or(Link::places_windows)
     }
 
     /// The part of a screen that is free of panels, for a window that is here.
@@ -593,7 +604,7 @@ impl State {
         window.mode = mode;
         window.changed = true;
         let area = match mode {
-            Mode::Maximized => Some(screen.room),
+            Mode::Maximized => Some(window.area_in(Place::Whole, screen.room)),
             Mode::Fullscreen => Some(screen.area),
             Mode::Normal => window.normal,
         };
@@ -671,10 +682,18 @@ impl State {
                 info!(desktop = ?client.desktop, "a client is ready");
                 let desktop = client.desktop;
                 let size = (desktop.width.into(), desktop.height.into()).into();
-                self.set_desktop(size, &client.monitors);
+                let viewer = client.link.stream();
+                if viewer.is_none() {
+                    self.set_desktop(size, client.screens);
+                } else if self.snapping == Snapping::Host && !client.screens.is_empty() {
+                    self.set_screens(client.screens);
+                } else {
+                    self.set_desktop(size, Vec::new());
+                }
                 let keyboard = self.keyboard.clone();
                 self.pointed = None;
                 self.locked = None;
+                self.told_held = None;
                 self.set_layout(client.keyboard_layout);
                 if let Some(keymap) = client.keymap
                     && let Err(error) = keyboard.set_keymap_from_string(self, keymap)
@@ -690,6 +709,12 @@ impl State {
                     .presenter
                     .send(ToPresenter::Client(Some(client.link.clone())));
                 self.link = Some(client.link);
+                match self.link.as_ref().and_then(Link::stream) {
+                    Some(viewer) if self.places_windows() => viewer.tell(&ToClient::Places),
+                    // It cannot have them at the same edge.
+                    Some(_) => self.windows.iter_mut().for_each(Window::unsnap),
+                    None => {}
+                }
                 self.frame_windows();
                 self.play = Play::default();
                 self.last_position = None;
@@ -706,9 +731,12 @@ impl State {
                 }
             }
             FromClient::Gone => {
-                if self.link.take().is_some_and(|link| link.stream().is_some()) {
-                    // The next client cannot have it at the same edge.
-                    self.windows.iter_mut().for_each(Window::unsnap);
+                self.link = None;
+                for window in &mut self.windows {
+                    if (window.snapped.as_ref()).is_some_and(|snapped| snapped.edges.is_none()) {
+                        // The next client cannot know where that was.
+                        window.unsnap();
+                    }
                 }
                 self.frame_windows();
                 self.pointed = None;
@@ -738,6 +766,7 @@ impl State {
         for window in &mut self.windows {
             let before = window.bar_height();
             window.framed_by_client = framed_by_client;
+            window.frame = snap::Frame::default();
             if window.is_shown() {
                 window.size.h += window.bar_height() - before;
                 window.changed = true;
@@ -757,7 +786,7 @@ impl State {
     }
 
     /// Brings every window back into sight.
-    fn fit_into_desktop(&mut self) {
+    pub fn fit_into_desktop(&mut self) {
         for at in 0..self.windows.len() {
             let window = &self.windows[at];
             if window.is_popup() {
@@ -766,7 +795,7 @@ impl State {
             let Screen { area, room } = self.screen(self.area(window));
             let window = &mut self.windows[at];
             match window.mode {
-                Mode::Maximized => window.take(room),
+                Mode::Maximized => window.take(window.area_in(Place::Whole, room)),
                 Mode::Fullscreen => window.take(area),
                 Mode::Normal => {
                     if let Some(snapped) = &mut window.snapped

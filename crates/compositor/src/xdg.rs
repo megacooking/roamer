@@ -150,8 +150,13 @@ impl State {
     ) -> Option<Point<i32, Logical>> {
         let owner = self.window_of(&popup.get_parent_surface()?)?;
         let owner = self.window(owner)?;
-        let mut target = self.work_area;
-        target.loc -= self.area(owner).loc + Point::from((0, owner.bar_height()));
+        let area = self.area(owner);
+        let mut target = if self.places_windows() {
+            self.room(area)
+        } else {
+            self.work_area
+        };
+        target.loc -= area.loc + Point::from((0, owner.bar_height()));
         let geometry = positioner.get_unconstrained_geometry(target);
         popup.with_pending_state(|pending| {
             pending.geometry = geometry;

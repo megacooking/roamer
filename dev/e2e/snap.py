@@ -173,9 +173,10 @@ def snap(it, run, Shown, passed, code, ours):
     shown.end()
 
 
-def corners(it, run, Shown, passed, code):
+def corners(it, run, Shown, passed, code, rdp):
     screen = it.screen
-    if screen.wine:
+    has_manager = not (rdp and screen.wine)
+    if not has_manager:
         # The client for Windows makes a window 3 pixels higher for a moment with every
         # step. Then Openbox pushes it back onto the screen, which nothing does in Windows.
         subprocess.run(["pkill", "-x", "openbox"], check=True)
@@ -210,10 +211,9 @@ def corners(it, run, Shown, passed, code):
     it.drag("the top left quarter", (0, 0), (0, top, 700, half))
     screen.shot("2-quarter")
     it.drag("the bottom right quarter", (1399, 899), (700, top + half, 700, HEIGHT - top - half))
-    if bar:
+    if has_manager:  # Wine needs one to maximize a window.
         it.drag("the top edge under a panel", (700, 0), room)
         screen.shot("3-whole")
-    # Otherwise there is no window manager, and Wine needs one to maximize a window.
     it.drag("off the edges", middle, free)
     passed("windows snap to quarters, and leave room for the panel")
 
@@ -260,7 +260,7 @@ def corners(it, run, Shown, passed, code):
     passed("a window of a fixed size only moves")
 
 
-def edges(it, run, Shown, passed, code):
+def edges(it, run, Shown, passed, code, rdp):
     """The client's window manager does the drag. Openbox never snaps a window, so the
     test asks it to put one at an edge, as another window manager would."""
     screen = it.screen
@@ -282,6 +282,10 @@ def edges(it, run, Shown, passed, code):
     screen.keys("Super_L+Left")
     it.becomes("Super and Left", free)
     passed("the host does not snap when the client is to do it")
+    if screen.wine and not rdp:
+        # Windows itself gives a window its size back, and does not see what Openbox does.
+        run("close", "box", shown.id, "--yes")
+        return shown.end()
 
     it.ask(LEFT)
     it.becomes("the left half", LEFT)
@@ -297,9 +301,10 @@ def edges(it, run, Shown, passed, code):
     slow = subprocess.Popen(["sh", "-c", f"while sleep 0.05; do kill -STOP {pid}; sleep 0.15; kill -CONT {pid}; done"])
     try:
         for at, to in enumerate([(400, 200), (900, 500), (300, 400), (700, 300)]):
-            # xfreerdp3 begins the drag where the window manager has the window by then,
-            # which can be some steps behind the pointer.
-            it.drag(f"drag {at} with a slow window manager", to, is_free(size, to, 40), 0.3)
+            # xfreerdp3 begins the drag where the window manager has the window by then. That
+            # is as far behind the pointer as this goes in 0.16 s. Every drag is twice as long.
+            near = lambda at, to=to: at[2:] == size and max(abs(at[0] + 100 - to[0]), abs(at[1] + 15 - to[1])) < 160
+            it.drag(f"drag {at} with a slow window manager", to, near, 0.3)
     finally:
         slow.kill()
         subprocess.run(["kill", "-CONT", pid], check=True)

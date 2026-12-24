@@ -256,6 +256,13 @@ Without FFmpeg it tells the host, which then sends everything without loss.
 WASAPI for sound, and raw input for games. Each window of an app is a window of
 Windows with its own title bar.
 
+A program can place its windows there. So the viewer tells the host which monitors there
+are, and the compositor moves and snaps the windows, as with FreeRDP. A dragged window
+does not wait for the network: the viewer lets it follow the pointer, and the compositor
+hears where that is and decides where the window ends. The compositor also hears how
+wide the title bar and the borders of Windows are, and when Windows itself has moved a
+window, with its keys for example. Resizing is left to Windows.
+
 **Unsafe code** of the viewer is in `linux/h264.rs`, `linux/sound.rs`,
 `linux/window.rs`, `windows/native.rs` and `windows/sound.rs`, for the libraries of the
 system and the memory that it shares with the desktop.
@@ -271,8 +278,8 @@ system and the memory that it shares with the desktop.
 - Windows are drawn for a screen without scaling, and a Wayland desktop enlarges
   them. So they have the right size there, but are a little blurred. `--scale`
   makes everything larger, in the apps that use GTK or Qt.
-- A drag that starts in the app begins one round trip through the network late. If
-  it is over by then, the window does not snap. In a fast drag, the pointer is a
+- A drag that starts in the app begins one round trip through the network late. If the
+  client's desktop does the drag and it is over by then, the window does not snap. In a fast drag, the pointer is a
   little away from where it took hold of the window.
 - Gamepads do not work.
 

@@ -52,9 +52,12 @@ impl Link {
         self.rdp().is_some_and(|link| link.is_xfreerdp)
     }
 
-    /// Whether windows go where we want them. In Wayland no program can do that.
+    /// Whether its windows can go where we want them. In Wayland no program can do that.
     pub fn places_windows(&self) -> bool {
-        matches!(self, Self::Rdp(_))
+        match self {
+            Self::Rdp(_) => true,
+            Self::Stream(out) => out.places_windows(),
+        }
     }
 
     /// Messages that only RDP needs.

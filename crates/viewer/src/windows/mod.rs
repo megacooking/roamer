@@ -19,7 +19,9 @@ use std::{
 use anyhow::Context;
 use roamer_protocol::{
     pipe::{Gone, Out, Pipe},
-    stream::{self, Area, Content, Edge, Hello, Mode, Picture, ToHost},
+    stream::{
+        self, Area, Content, Edge, FRAME_COLOR, FRAME_WIDTH, Hello, Mode, Picture, Screen, ToHost,
+    },
 };
 use roamer_windows_desktop::{clipboard::Clipboard, h264};
 use tracing::{debug, warn};
@@ -38,6 +40,10 @@ const PASTING: Duration = Duration::from_secs(5);
 /// How long the host may take to draw another size, before a window gets the size of
 /// what is in it.
 const SETTLING: Duration = Duration::from_secs(2);
+/// The left button, for Linux.
+const LEFT: u32 = 0x110;
+/// No screen is larger.
+const LARGEST: i32 = 16384;
 
 pub struct Decoder(h264::Decoder);
 
@@ -80,6 +86,10 @@ pub enum Event {
     Button(u32, bool),
     /// Something else hears of the pointer now.
     LostPointer,
+    /// The left button went down on the title bar, here in the window.
+    Grab(u32, f64, f64),
+    /// The monitors may have changed.
+    Screens,
     /// Down and right.
     Wheel(i32, i32),
     Key(u32, bool),
@@ -105,6 +115,10 @@ pub struct Window {
     minimized: bool,
     /// When the size of the window counts no more, but that of its contents.
     settles: Option<Instant>,
+    /// What the host knows of the frame. See [`ToHost::Frame`].
+    frame: [i32; 4],
+    /// It goes to the place that the host says next, even if that is no other than before.
+    obeys: bool,
 }
 
 impl Showing for Window {
@@ -120,6 +134,8 @@ impl Showing for Window {
             dragged: false,
             minimized: false,
             settles: None,
+            frame: [0; 4],
+            obeys: false,
         }
     }
 
@@ -181,6 +197,16 @@ struct App {
     /// The window whose game wants the pointer, and whether it has it.
     locked: Option<u32>,
     is_locked: bool,
+    /// The host decides where the windows are. See [`stream::ToClient::Places`].
+    is_placed_by_host: bool,
+    screens: Vec<Screen>,
+    /// The window that the user drags, where the pointer is in it, and whether it still
+    /// follows that. Until the host says that the drag is over, it does not count where the
+    /// host has the window.
+    held: Option<(u32, i32, i32)>,
+    follows: bool,
+    /// Shows where that window would go.
+    preview: Option<native::Window>,
 }
 
 thread_local! {
@@ -217,6 +243,11 @@ pub fn show(app: String) -> anyhow::Result<()> {
         at: None,
         locked: None,
         is_locked: false,
+        is_placed_by_host: false,
+        screens: native::screens(),
+        held: None,
+        follows: false,
+        preview: None,
     };
     let (width, height) = native::screen();
     let short = |length: i32| u16::try_from(length).unwrap_or(u16::MAX);
@@ -226,6 +257,7 @@ pub fn show(app: String) -> anyhow::Result<()> {
         keyboard_layout: native::keyboard_layout(),
         frames: true,
         video: false,
+        screens: app.screens.clone(),
     };
     let has_clipboard = app.clipboard.is_some();
     app.hello(hello, has_clipboard);
@@ -281,6 +313,7 @@ impl App {
                 self.sized(id);
             }
             Event::Close(id) => self.tell(&ToHost::Close(id)),
+            Event::Point(..) if self.follows => self.follow_pointer(native::pointer_then()),
             Event::Point(id, x, y) => {
                 if !self.is_locked && self.at.replace((id, x, y)) != Some((id, x, y)) {
                     self.tell(&ToHost::Point(id, x, y));
@@ -298,11 +331,24 @@ impl App {
                     self.buttons.push(code);
                 }
                 self.tell(&ToHost::Button(code, pressed));
+                self.follows &= self.buttons.contains(&LEFT);
                 if self.buttons.is_empty() {
                     native::release_pointer();
                 }
             }
             Event::LostPointer => self.release_buttons(),
+            Event::Grab(id, x, y) => {
+                self.tell_focus();
+                self.buttons.push(LEFT);
+                self.tell(&ToHost::Grab(id, x, y));
+            }
+            Event::Screens => {
+                let screens = native::screens();
+                if self.is_placed_by_host && self.screens != screens {
+                    self.tell(&ToHost::Screens(screens.clone()));
+                    self.screens = screens;
+                }
+            }
             Event::Wheel(down, right) => self.tell(&ToHost::Wheel { down, right }),
             Event::Key(code, pressed) => {
                 self.tell_focus();
@@ -352,9 +398,25 @@ impl App {
     }
 
     fn release_buttons(&mut self) {
+        self.follows = false;
         for button in std::mem::take(&mut self.buttons) {
             self.tell(&ToHost::Button(button, false));
         }
+    }
+
+    /// Moves the window that the user drags, and tells the host where the pointer is.
+    fn follow_pointer(&mut self, (x, y): (i32, i32)) {
+        let Some((id, left, top)) = self.held else {
+            return;
+        };
+        let at = (x - left, y - top);
+        let window = self.windows.get(&id).and_then(|it| it.local.as_ref());
+        let Some(window) = window.filter(|window| window.place() != at) else {
+            return;
+        };
+        window.move_contents_to(at);
+        let start = native::origin();
+        self.tell(&ToHost::Pointer(x - start.0, y - start.1));
     }
 
     fn tell_locks(&mut self) {
@@ -478,16 +540,33 @@ impl App {
     /// Does what waits for the end of the events.
     fn settle(&mut self) {
         self.tell_focus();
+        let held = self.held.map(|(id, ..)| id);
         let mut next: Option<Duration> = None;
         for (id, window) in &mut self.windows {
-            let Some(known) = window.known.as_ref().filter(|known| !known.popup) else {
+            let Some(known) = window.known.as_mut().filter(|known| !known.popup) else {
                 continue;
             };
-            let now = (window.size(), known.mode);
-            if window.local.is_none() || window.minimized {
+            let (width, height) = window.contents.size;
+            let now = ((width as i32, height as i32), known.mode);
+            let Some(local) = window.local.as_ref().filter(|_| !window.minimized) else {
                 continue;
-            }
+            };
             let again = window.asked.ask(*id, window.wanted, now, &self.host.out);
+            let is_free = (known.mode, window.wanted.mode) == (Mode::Normal, Mode::Normal)
+                && !(window.dragged || window.obeys || held == Some(*id));
+            if self.is_placed_by_host && is_free && again.is_none() {
+                let frame = local.frame();
+                if std::mem::replace(&mut window.frame, frame) != frame {
+                    self.host.out.tell(&ToHost::Frame(*id, frame));
+                }
+                let (start, place) = (native::origin(), local.place());
+                let at = (place.0 - start.0, place.1 - start.1);
+                let from = std::mem::replace(&mut known.place, at);
+                if from != at {
+                    let window = *id;
+                    self.host.out.tell(&ToHost::Placed { window, from, at });
+                }
+            }
             let settles = window
                 .settles
                 .map(|at| at.saturating_duration_since(Instant::now()));
@@ -502,6 +581,24 @@ impl App {
             self.helper.wake_after(next);
         }
     }
+}
+
+/// From a place of the host to one of Windows.
+fn from_origin((x, y): (i32, i32)) -> (i32, i32) {
+    let (left, top) = native::origin();
+    (x + left, y + top)
+}
+
+/// The picture of a frame with nothing in it.
+fn hollow((width, height): (i32, i32)) -> Vec<u8> {
+    let is_edge = |at: i32, length: i32| at < FRAME_WIDTH || at >= length - FRAME_WIDTH;
+    let row = |y: i32| {
+        (0..width).flat_map(move |x| match is_edge(x, width) || is_edge(y, height) {
+            true => FRAME_COLOR,
+            false => [0; 4],
+        })
+    };
+    (0..height).flat_map(row).collect()
 }
 
 /// Moves something, so that all of it is on one screen.
@@ -560,6 +657,23 @@ impl Desktop for App {
         // Otherwise the host only follows the desktop.
         if old.mode != new.mode && window.wanted.mode != new.mode {
             local.set_mode(new.mode);
+            if self.is_placed_by_host && new.mode == Mode::Normal {
+                // Also the size is up to the host.
+                window.wanted = Wanted {
+                    size: local.size(),
+                    ..Wanted::default()
+                };
+                window.asked.agree(window.wanted);
+                window.settles = Some(Instant::now() + SETTLING);
+            }
+        }
+        let is_elsewhere = window.obeys || (old.place, old.mode) != (new.place, new.mode);
+        let is_held = window.dragged || self.held.is_some_and(|(held, ..)| held == id);
+        if self.is_placed_by_host && new.mode == Mode::Normal && is_elsewhere && !is_held {
+            window.obeys = false;
+            if !window.minimized {
+                local.move_contents_to(from_origin(new.place));
+            }
         }
     }
 
@@ -582,7 +696,12 @@ impl Desktop for App {
         } else {
             let owner = known.owner.filter(|owner| *owner != id);
             let of = owner.and_then(|owner| self.windows.get(&owner));
-            (of.and_then(|of| Self::place_of_dialog(of, size)), owner)
+            let place = if self.is_placed_by_host {
+                Some(from_origin(known.place))
+            } else {
+                of.and_then(|of| Self::place_of_dialog(of, size))
+            };
+            (place, owner)
         };
         let owner = owner.and_then(|owner| self.windows.get(&owner)?.local.as_ref());
         let made = native::Window::new(&Spec {
@@ -602,6 +721,11 @@ impl Desktop for App {
         };
         debug!(id, popup = known.popup, "a new window");
         let mode = known.mode;
+        if self.is_placed_by_host && !known.popup {
+            // The host did not know how large its frame is.
+            let (at, size) = local.whole();
+            local.move_to(inside(at, size));
+        }
         if mode != Mode::Normal {
             local.set_mode(mode);
         }
@@ -667,6 +791,57 @@ impl Desktop for App {
         self.start_drag(id, Some(edge));
     }
 
+    fn obey_places(&mut self) {
+        self.is_placed_by_host = true;
+        native::PLACED_BY_HOST.set(true);
+    }
+
+    fn hold(&mut self, held: Option<(u32, i32, i32)>) {
+        let before = std::mem::replace(&mut self.held, held);
+        if let Some(window) = before.and_then(|(id, ..)| self.windows.get_mut(&id)) {
+            window.obeys = held.is_none();
+        }
+        // The user may have let go already.
+        self.follows = held.is_some() && self.buttons.contains(&LEFT);
+        if self.follows {
+            let window = held.and_then(|(id, ..)| self.windows.get(&id));
+            if let Some(local) = window.and_then(|window| window.local.as_ref())
+                && local.is_snapped()
+            {
+                local.unsnap();
+            }
+            self.follow_pointer(native::pointer());
+        }
+    }
+
+    fn preview(&mut self, area: Option<[i32; 4]>) {
+        self.preview = None;
+        let Some([x, y, width, height]) = area else {
+            return;
+        };
+        let size = (width, height);
+        if !(1..=LARGEST).contains(&width) || !(1..=LARGEST).contains(&height) {
+            return;
+        }
+        let made = native::Window::new(&Spec {
+            // The host never uses it.
+            id: 0,
+            title: "",
+            popup: true,
+            framed: false,
+            min: (0, 0),
+            max: (0, 0),
+            owner: None,
+            place: Some(from_origin((x, y))),
+            size,
+        });
+        let Ok(window) = made else { return };
+        window.float();
+        window.draw(&hollow(size), size, &[]);
+        window.show();
+        self.preview = Some(window);
+    }
+
     fn lock(&mut self, window: Option<u32>) {
         self.locked = window;
         self.hold_pointer();
@@ -706,7 +881,6 @@ impl Desktop for App {
 
 impl App {
     fn start_drag(&mut self, id: u32, edge: Option<Edge>) {
-        const LEFT: u32 = 0x110;
         // The user may have let go already.
         if self.buttons.contains(&LEFT)
             && let Some(window) = self.windows.get(&id)

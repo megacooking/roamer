@@ -2,8 +2,8 @@
 
 Everything goes through `roamer`, as it would for a user. With WINDOWS set, that
 is roamer.exe in Wine. A part whose name begins with "stream-" does the same with
-Roamer's own viewer, in KWin or in Wine. One whose name begins with "hand-" leaves drags
-to the client's window manager.
+Roamer's own viewer, in KWin or in Wine. One whose name begins with "hand-", also before
+"stream-", leaves drags to the client's window manager.
 """
 import collections, faulthandler, fcntl, json, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time
 
@@ -274,16 +274,25 @@ def cut():
     passed("the windows go away with roamer, and the session survives it")
 
 
+def draw_frames():
+    """Wine itself draws the title bars of its windows from here on, as Windows does."""
+    if WINDOWS and STREAM:
+        key, value = r"HKCU\Software\Wine\X11 Driver", ["/v", "Decorated", "/d", "N", "/f"]
+        subprocess.run(["wine", "reg", "add", key, *value], check=True, **quiet)
+
+
 def snap():
-    snapping.snap(dragged, run, Shown, passed, code, ours=not STREAM)
+    draw_frames()
+    snapping.snap(dragged, run, Shown, passed, code, ours=WINDOWS or not STREAM)
 
 
 def corners():
-    snapping.corners(dragged, run, Shown, passed, code)
+    draw_frames()
+    snapping.corners(dragged, run, Shown, passed, code, rdp=not STREAM)
 
 
 def edges():
-    snapping.edges(dragged, run, Shown, passed, code)
+    snapping.edges(dragged, run, Shown, passed, code, rdp=not STREAM)
 
 
 def share():

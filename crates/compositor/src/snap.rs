@@ -20,6 +20,45 @@ pub struct Screen {
     pub room: Rectangle<i32, Logical>,
 }
 
+impl Screen {
+    /// Without panels.
+    pub fn new(area: Rectangle<i32, Logical>) -> Self {
+        Self { area, room: area }
+    }
+}
+
+/// How far the frame that the client's desktop draws reaches beyond a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Frame {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Frame {
+    /// A window with its frame.
+    pub fn around(self, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        let more = Size::from((self.left + self.right, self.top + self.bottom));
+        Rectangle::new(
+            area.loc - Point::from((self.left, self.top)),
+            area.size + more,
+        )
+    }
+
+    /// The window in a frame.
+    pub fn inside(self, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        let (width, height) = (
+            area.size.w - self.left - self.right,
+            area.size.h - self.top - self.bottom,
+        );
+        Rectangle::new(
+            area.loc + Point::from((self.left, self.top)),
+            (width.max(1), height.max(1)).into(),
+        )
+    }
+}
+
 /// The edges of a screen that a window reaches. With two that meet it has a quarter,
 /// and with three a half.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -206,6 +245,20 @@ pub fn target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_goes_around_a_window() {
+        let frame = Frame {
+            left: 1,
+            top: 30,
+            right: 1,
+            bottom: 2,
+        };
+        let window = Rectangle::new((10, 50).into(), (100, 200).into());
+        let whole = Rectangle::new((9, 20).into(), (102, 232).into());
+        assert_eq!(frame.around(window), whole);
+        assert_eq!(frame.inside(whole), window);
+    }
 
     fn rectangle(x: i32, y: i32, width: i32, height: i32) -> Rectangle<i32, Logical> {
         Rectangle::new((x, y).into(), (width, height).into())

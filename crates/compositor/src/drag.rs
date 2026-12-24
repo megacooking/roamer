@@ -46,6 +46,8 @@ pub enum Drag {
 /// We move the window, and snap it.
 pub struct Move {
     pub window: u32,
+    /// Where the window was at the start.
+    pub from: Point<i32, Logical>,
     /// Where the pointer is in the window.
     inside: Point<i32, Logical>,
     /// Where the pointer was at the start.
@@ -62,9 +64,9 @@ pub struct Move {
 
 /// The frame that shows where the dragged window would go.
 pub struct Preview {
-    /// The client knows it as a window.
-    id: u32,
-    area: Rectangle<i32, Logical>,
+    /// An RDP client knows it as a window.
+    pub id: u32,
+    pub area: Rectangle<i32, Logical>,
 }
 
 /// The client resizes this window by itself, because it takes only one size a
@@ -115,7 +117,10 @@ impl State {
         if self.buttons.is_empty() || window.mode == Mode::Fullscreen {
             return;
         }
-        if let Some(viewer) = self.link.as_ref().and_then(Link::stream) {
+        let decides = self.places_windows();
+        if let Some(viewer) = self.link.as_ref().and_then(Link::stream)
+            && !decides
+        {
             return viewer.tell(&ToClient::Move(id));
         }
         let pointer = self.pointer.clone();
@@ -126,17 +131,19 @@ impl State {
             .to_i32_round();
         let area = self.area(window);
         let inside = start - area.loc;
-        self.moving = Some(match self.snapping {
-            Snapping::Host => Drag::Host(Move {
+        self.moving = Some(if decides {
+            Drag::Host(Move {
                 window: id,
+                from: area.loc,
                 inside,
                 start,
                 normal: window.off_edges().unwrap_or(area),
                 is_drag: false,
                 target: None,
                 next: None,
-            }),
-            Snapping::Client => Drag::Client(hand::Move::new(id, inside, start)),
+            })
+        } else {
+            Drag::Client(hand::Move::new(id, inside, start))
         });
         // The app gets nothing more of this drag.
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.time());
@@ -205,9 +212,19 @@ impl State {
                 window.normal = Some(normal);
                 window.mode = Mode::Maximized;
                 window.changed = true;
-                window.take(room);
+                window.take(window.area_in(place, room));
             }
         }
+    }
+
+    /// Where the pointer has a window that we move, once that has begun.
+    pub fn held(&self) -> Option<(u32, i32, i32)> {
+        let Some(Drag::Host(change)) = &self.moving else {
+            return None;
+        };
+        let window = self.window(change.window)?;
+        let is_free = window.off_edges().is_none();
+        is_free.then_some((window.id, change.inside.x, change.inside.y))
     }
 
     /// Nobody could take hold of a title bar that is under a panel.
@@ -220,7 +237,7 @@ impl State {
             && window.off_edges().is_none()
         {
             let last = room.loc.y + room.size.h - CASCADE;
-            window.position.y = area.loc.y.min(last).max(room.loc.y);
+            window.position.y = area.loc.y.min(last).max(room.loc.y + window.frame.top);
         }
     }
 
@@ -229,9 +246,8 @@ impl State {
         let focus = self.keyboard.current_focus()?;
         let has_focus = |window: &&Window| window.focus().as_ref() == Some(&focus);
         let window = self.windows.iter().find(has_focus)?;
-        let is_ours =
-            self.snapping == Snapping::Host && self.link.as_ref().is_none_or(Link::places_windows);
-        (is_ours && window.is_flexible() && window.mode != Mode::Fullscreen).then_some(window)
+        (self.places_windows() && window.is_flexible() && window.mode != Mode::Fullscreen)
+            .then_some(window)
     }
 
     /// Whether an arrow key would do something with [`State::snap_with`].
@@ -264,14 +280,14 @@ impl State {
         }
     }
 
-    /// Where the dragged window would go.
-    fn preview_area(&self) -> Option<Rectangle<i32, Logical>> {
+    /// Where the dragged window would go, with its frame.
+    pub fn preview_area(&self) -> Option<Rectangle<i32, Logical>> {
         let Some(Drag::Host(change)) = &self.moving else {
             return None;
         };
         let window = self.window(change.window)?;
         let (place, room) = change.target?;
-        Some(window.area_in(place, room))
+        Some(window.frame.around(window.area_in(place, room)))
     }
 
     /// Shows a frame at the place where the dragged window would go.
