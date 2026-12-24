@@ -2,8 +2,8 @@
 
 Everything goes through `roamer`, as it would for a user. With WINDOWS set, that
 is roamer.exe in Wine. A part whose name begins with "stream-" does the same with
-Roamer's own viewer, in the desktop of desk.py or in Wine. One whose name begins with "hand-", also before
-"stream-", leaves drags to the client's window manager.
+Roamer's own viewer, in the desktop of desk.py or in Wine. In one whose
+name begins with "host-", also before "stream-", the host moves and snaps the windows.
 """
 import collections, faulthandler, fcntl, json, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time
 
@@ -11,7 +11,7 @@ os.environ["DISPLAY"] = ":0"
 # Says where it hangs before run.sh ends it.
 faulthandler.dump_traceback_later(95, exit=True)
 WINDOWS = "WINDOWS" in os.environ
-NAME = sys.argv[1].removeprefix("hand-")
+NAME = sys.argv[1].removeprefix("host-")
 STREAM = NAME.startswith("stream-")
 PART = NAME.removeprefix("stream-")
 CLI = ["wine", "/bin-win/roamer.exe"] if WINDOWS else ["/bin-debug/roamer"]
@@ -1014,14 +1014,14 @@ def owner():
     gui.wait("id:encoder label:VAAPI")
     passed("another encoder is chosen, and one that does not work is reported")
 
-    gui.wait("id:snapping label:Roamer")
+    gui.wait('id:snapping label:"The other computer\'s desktop"')
     gui.click("id:snapping")
     gui.shot("8-snapping")
-    gui.click('label:"The other computer\'s desktop"')
-    gui.wait('id:snapping label:"The other computer\'s desktop"')
-    assert json.load(open("/tmp/own/snapping.json")) == "client"
-    run("agent", "--state", "/tmp/own", "snapping", "host")
+    gui.click("label:Roamer")
     gui.wait("id:snapping label:Roamer")
+    assert json.load(open("/tmp/own/snapping.json")) == "host"
+    run("agent", "--state", "/tmp/own", "snapping", "client")
+    gui.wait('id:snapping label:"The other computer\'s desktop"')
     passed("the window and the command choose who snaps windows")
     gui.click('label:"Get a pairing code"')
     shown = gui.wait("id:pairing-code")[0]["label"]

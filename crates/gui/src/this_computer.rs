@@ -404,7 +404,7 @@ impl ThisComputer {
             .small()
             .dropdown_caret(true)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                [Snapping::Host, Snapping::Client]
+                [Snapping::Client, Snapping::Host]
                     .into_iter()
                     .fold(menu, |menu, snapping| {
                         let this = this.clone();
@@ -414,10 +414,10 @@ impl ThisComputer {
                         }))
                     })
             });
-        let about = "When you drag a window of an app, or to an edge of the screen. The other \
-                     computer's desktop is faster on a slow network. Roamer's own viewer always \
-                     leaves it to the desktop if that uses Wayland. It counts for apps that start \
-                     from now on.";
+        let about = "When you drag a window of an app, or to an edge of the screen. Choose Roamer \
+                     if the other computer's desktop does not snap windows. Roamer's own viewer \
+                     always leaves it to the desktop if that uses Wayland. It counts for apps that \
+                     start from now on.";
         section(SNAPPING, picker, note(about, cx), cx)
     }
 

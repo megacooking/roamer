@@ -153,7 +153,7 @@ enum Command {
     /// the desktop
     #[cfg(target_os = "linux")]
     Snapping {
-        /// It is the host until you change it
+        /// It is the client until you change it
         who: Option<Who>,
     },
     /// List the apps on this computer, and which ones are published
@@ -480,12 +480,12 @@ fn choose_snapping(store: &Store, who: Option<Who>) -> Result<()> {
     let chosen = store.snapping()?;
     for (who, about) in [
         (
-            Snapping::Host,
-            "This computer, the same way for every client",
-        ),
-        (
             Snapping::Client,
             "The desktop of the client, with its own settings",
+        ),
+        (
+            Snapping::Host,
+            "This computer, the same way for every client",
         ),
     ] {
         let mark = if who == chosen { "*" } else { " " };
@@ -493,7 +493,7 @@ fn choose_snapping(store: &Store, who: Option<Who>) -> Result<()> {
     }
     println!(
         "\n* moves the windows that you drag, and snaps them to the edges of the screen. This\n\
-         counts for apps that start from now on. Choose with: roamer agent snapping host|client\n\n\
+         counts for apps that start from now on. Choose with: roamer agent snapping client|host\n\n\
          On a Wayland desktop, Roamer's own viewer always leaves it to the desktop."
     );
     Ok(())

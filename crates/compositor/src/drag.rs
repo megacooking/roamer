@@ -1,9 +1,9 @@
 //! Windows that the user drags, snaps or resizes.
 //!
-//! We move them ourselves, also for a client that is far away. So all apps snap alike,
-//! whatever the client's desktop does. If the host's owner wants the client's window
-//! manager to do it instead, `hand.rs` does the rest. Only a window that is resized is
-//! always left to an RDP client, because xfreerdp3 takes only one size a second from us.
+//! Usually the client's window manager moves and snaps them, see `hand.rs`. If the host's
+//! owner wants it, we do that here ourselves, the same way for every client. Only a window
+//! that is resized is always left to an RDP client, because xfreerdp3 takes only one size
+//! a second from us.
 
 use std::time::Instant;
 

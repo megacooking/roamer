@@ -121,7 +121,7 @@ struct Arguments {
     encoder: Option<Choice>,
     /// Who moves windows that the user drags, and snaps them to the edges of the screen.
     /// On a Wayland desktop, Roamer's own viewer always leaves that to the desktop
-    #[arg(long, default_value = "host")]
+    #[arg(long, default_value = "client")]
     snapping: Snapping,
     /// A named pipe with the sound of the session: 44100 Hz, 16 bits, two channels
     #[arg(long)]

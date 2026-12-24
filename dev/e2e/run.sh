@@ -2,13 +2,15 @@
 # Tests the agent and the client in containers, with real apps and
 # xfreerdp3. Needs both images from dev/container/build-rootfs.sh. The parts run at the same time, each with its own containers.
 #
-#   dev/e2e/run.sh [use] [background] [window] [owner] [setup] [cut] [share] [sound] [play] [snap]
+#   dev/e2e/run.sh [use] [background] [window] [owner] [setup] [cut] [share] [sound] [play] [edges]
+#                  [host-use] [host-snap] [host-corners]
 #                  [stream-use] [stream-background] ... [stream-desk]
 #
 # The parts with stream- show the apps with roamer-viewer in the desktop of dev/desk, the
 # others with xfreerdp3 in Openbox.
 #
-# The parts with hand- leave drags to the client's window manager. The same checks count.
+# In the parts with host- the host moves and snaps the windows, and not the client's
+# window manager. The same checks count.
 #
 # With GPU=1 the sessions can use this computer's GPU. The part share then fails,
 # because it looks for the processes of another user. ENCODER=nvenc, for example,
@@ -24,12 +26,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 if [ $# -eq 0 ]; then
-	set -- use background cut share sound play snap corners hand-use hand-edges \
-		stream-use stream-background stream-cut stream-share stream-sound stream-play stream-snap
+	set -- use background cut share sound play edges host-use host-snap host-corners \
+		stream-use stream-background stream-cut stream-share stream-sound stream-play
 	if [ -n "${WINDOWS:-}" ]; then
-		set -- "$@" stream-corners hand-stream-use hand-stream-edges
+		set -- "$@" stream-edges host-stream-use host-stream-snap host-stream-corners
 	else  # Wine cannot draw the window.
-		set -- "$@" window owner setup stream-desk hand-stream-snap
+		set -- "$@" window owner setup stream-desk stream-snap host-stream-snap
 	fi
 fi
 [ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
@@ -53,7 +55,7 @@ part() {
 	local common=(--bind "$PWD/dev/e2e:/e2e" --bind "$PWD/target/debug:/bin-debug"
 		--bind "$PWD/target/host/debug:/bin-host" --bind "$share:/share")
 	[ -z "${GPU:-}" ] || gpu=(--gpu --setenv GPU=1)
-	[[ $1 != hand-* ]] || snapping=(--setenv SNAPPING=client)
+	[[ $1 != host-* ]] || snapping=(--setenv SNAPPING=host)
 	timeout 110 dev/container/run.sh --user root "${gpu[@]}" "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" --setenv "ENCODER=${ENCODER:-auto}" --setenv "HOST_LOG=${HOST_LOG:-}" --setenv "PART=$1" "${snapping[@]}" \
 		host sh /e2e/host.sh > "$share/host.log" 2>&1 &
 	host=$!

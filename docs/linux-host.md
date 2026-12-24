@@ -123,20 +123,21 @@ window always looks for encoders with `--gpu auto`.
 
 ## Choose who snaps windows
 
-You can drag a window of an app to an edge of the screen, and it takes that half. At a
-corner it takes a quarter, and at the top the whole screen. By default this computer
-does that, the same way for every client. The desktop of the client can do it instead:
+When you drag a window of an app, the desktop of the client moves it, and snaps it as it
+does with all windows. Not every desktop can snap windows, so this computer can do it
+instead: a window that you drag to an edge of the screen takes that half, at a corner a
+quarter, and at the top the whole screen.
 
 ```sh
 roamer agent snapping                  # shows the choice
-roamer agent snapping client
-roamer agent snapping host             # back to the default
+roamer agent snapping host
+roamer agent snapping client           # back to the default
 ```
 
 | Name | Who moves and snaps windows | Choose it when |
 |---|---|---|
-| `host` | This computer | The desktop of the client does not snap windows, or not the way you want |
-| `client` | The desktop of the client, with its own settings | The network is slow, or the client's desktop snaps windows well |
+| `client` | The desktop of the client, with its own settings | The desktop of the client snaps windows. This is the default |
+| `host` | This computer, the same way for every client | The desktop of the client does not snap windows, or not the way you want |
 
 The choice counts for apps that start from now on, and apps that run keep the one that
 they began with. You can also make it on the page **This computer** of

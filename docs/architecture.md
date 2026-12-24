@@ -190,20 +190,9 @@ client for Windows reports only what the pointer does. The compositor puts that
 pointer into the middle of the screen, and SDL, its library for windows, then
 switches to the movement of the mouse.
 
-**Dragging and snapping.** The compositor moves the windows that the user drags, and
-snaps them with its own code: to a half of the screen at the left and right edge, to a
-quarter in a corner, and to the whole screen at the top. A frame shows where the
-window will go. Panels keep their room, and limits of an app for its size count. Off
-the edge, a window gets its old size back under the pointer. The Windows key with the
-arrows does the same, if the client's desktop does not take these keys for itself. The
-client hears of a new place at most once for each picture, so nothing piles up. A window
-is behind the pointer by a round trip and about 12 ms, however long the drag takes. If the
-client's desktop moves or resizes a window on its own, the compositor follows.
-
-With `--snapping client` the compositor instead moves a window only for the first few
-pixels, and then hands the drag to the client's window manager. That one snaps with its
-own preview, layouts and settings, and reports where the window is. The compositor
-never snaps then, so nothing snaps twice. `drag.rs` has the one way, `hand.rs` the other.
+**Dragging and snapping.** The compositor moves a window that the user drags only for the
+first few pixels, and then hands the drag to the client's window manager. That one snaps
+with its own preview, layouts and settings, and reports where the window is.
 
 xfreerdp3 reports nothing while a drag goes on that the host has started. So the host
 ends its part as soon as the window manager drags, or after a second. FreeRDP's client
@@ -211,6 +200,17 @@ for Windows needs the drag to go on until the button is up. Windows of a fixed s
 not handed over. Openbox tells xfreerdp3 only at the end that it moves the window. On a
 busy computer xfreerdp3 can then miss that the drag has begun. If the drag takes longer
 than a second, the window goes back.
+
+With `--snapping host` the compositor moves the windows itself, and snaps them with its
+own code: to a half of the screen at the left and right edge, to a quarter in a corner,
+and to the whole screen at the top. A frame shows where the window will go. Panels keep
+their room, and limits of an app for its size count. Off the edge, a window gets its old
+size back under the pointer. The Windows key with the arrows does the same, if the
+client's desktop does not take these keys for itself. The client hears of a new place at
+most once for each picture, so nothing piles up. A window is behind the pointer by a round
+trip and about 12 ms, however long the drag takes. If the client's desktop moves or
+resizes a window on its own, the compositor follows. The client's window manager gets no
+drag then, so nothing snaps twice. `hand.rs` has the one way, `drag.rs` the other.
 
 Resizing is always left to the client's window manager with FreeRDP, because xfreerdp3
 takes only one size a second from the host.
@@ -268,7 +268,7 @@ WASAPI for sound, and raw input for games. Each window of an app is a window of
 Windows with its own title bar.
 
 A program can place its windows there. So the viewer tells the host which monitors there
-are, and the compositor moves and snaps the windows, as with FreeRDP. A dragged window
+are, and the compositor can move and snap the windows, as with FreeRDP. A dragged window
 does not wait for the network: the viewer lets it follow the pointer, and the compositor
 hears where that is and decides where the window ends. The compositor also hears how
 wide the title bar and the borders of Windows are, and when Windows itself has moved a

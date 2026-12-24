@@ -1,6 +1,6 @@
-//! The other way to drag a window, see [`Snapping::Client`](crate::drag::Snapping::Client): an RDP client's window
-//! manager moves it, and may snap it to an edge of the screen. We only bring the window
-//! to the pointer and hand the drag over. We never snap here, or both would.
+//! The usual way to drag a window: an RDP client's window manager moves it, and may snap it
+//! to an edge of the screen. We only bring the window to the pointer and hand the drag
+//! over. We never snap here, or both would.
 
 use std::time::{Duration, Instant};
 

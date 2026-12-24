@@ -34,8 +34,8 @@ pub struct Client {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Snapping {
-    #[default]
     Host,
+    #[default]
     Client,
 }
 

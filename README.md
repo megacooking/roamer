@@ -120,7 +120,7 @@ session, so `roamer close` ends all of them.
 | | Roamer's own viewer | FreeRDP |
 |---|---|---|
 | Used for | Linux hosts, from Windows and from Linux with Wayland. Windows hosts whose owner allows it, if you choose it | everything else |
-| Windows | have the title bars of your desktop. With Wayland, that also moves and snaps them, with Windows the host does | are drawn, moved and snapped by the host |
+| Windows | have the title bars of your desktop. That also moves and snaps them | are drawn by the host. Your desktop moves and snaps them |
 | A bad network | keeps video fluent | video slows down |
 
 Roamer takes the better one that works. If you prefer another, say so for a host,
