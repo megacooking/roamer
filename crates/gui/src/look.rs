@@ -30,7 +30,9 @@ const PAGE_WIDTH: Pixels = px(760.);
 /// Starts GPUI Kit with the fonts of this program. Without them in its theme it
 /// looks for some of the system, and GPUI panics where it finds none that it knows.
 pub fn init(cx: &mut App) {
-    load_fonts(cx).expect("the fonts in this program are valid");
+    cx.text_system()
+        .add_fonts(fonts())
+        .expect("the fonts in this program are valid");
     let mut theme = Theme::default();
     theme.font_family = TEXT.into();
     theme.mono_font_family = TEXT.into();
@@ -45,15 +47,14 @@ pub fn init(cx: &mut App) {
     theme.dark_theme = dark;
 }
 
-fn load_fonts(cx: &App) -> Result<()> {
+fn fonts() -> Vec<Cow<'static, [u8]>> {
     let fonts: [&'static [u8]; 4] = [
         include_bytes!("../fonts/AlloSharp-Regular.ttf"),
         include_bytes!("../fonts/AlloSharp-Medium.ttf"),
         include_bytes!("../fonts/AlloSharp-SemiBold.ttf"),
         include_bytes!("../fonts/AlloRound-Bold.ttf"),
     ];
-    cx.text_system()
-        .add_fonts(fonts.map(Cow::Borrowed).to_vec())
+    fonts.map(Cow::Borrowed).to_vec()
 }
 
 /// Light or dark, as the system is. The default theme is neutral already, except
@@ -230,4 +231,40 @@ pub fn field(label: &'static str, input: impl IntoElement, hint: &'static str, c
 
 pub fn dialog_title(text: impl Into<SharedString>) -> Div {
     div().font_semibold().text_size(px(17.)).child(text.into())
+}
+
+// The build with GNU's tools is for Wine, which cannot find a font by its family.
+#[cfg(all(test, not(all(windows, target_env = "gnu"))))]
+mod tests {
+    use gpui_kit::{Font, FontRun, FontWeight, font, platform, px};
+
+    use super::{BODY, CONTROL, HEADING, TEXT, WORDMARK, fonts};
+
+    /// Where the system does not find a font by these names, the window silently shows
+    /// one of the system.
+    #[test]
+    fn the_system_finds_every_font() {
+        // A platform without windows has no fonts on Windows. On Linux it has, and this
+        // stays away from the desktop.
+        let platform = platform::current_platform(cfg!(not(windows)));
+        let system = platform.text_system();
+        system.add_fonts(fonts()).unwrap();
+        let width = |family: &'static str, weight| {
+            let font = Font {
+                weight,
+                ..font(family)
+            };
+            let font_id = system.font_id(&font).unwrap();
+            let text = "Use the apps of another computer";
+            let run = FontRun {
+                len: text.len(),
+                font_id,
+            };
+            system.layout_line(text, px(100.), &[run]).width
+        };
+        width(WORDMARK, FontWeight::BOLD);
+        // The bolder Allo is, the wider.
+        let widths = [BODY, CONTROL, HEADING].map(|weight| width(TEXT, weight));
+        assert!(widths.is_sorted_by(|a, b| a < b), "{widths:?}");
+    }
 }
