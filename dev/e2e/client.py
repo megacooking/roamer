@@ -929,6 +929,16 @@ def owner():
     gui.click('label:"VAAPI: Intel and AMD GPUs"')
     gui.wait("id:encoder label:VAAPI")
     passed("another encoder is chosen, and one that does not work is reported")
+
+    gui.wait("id:snapping label:Roamer")
+    gui.click("id:snapping")
+    gui.shot("8-snapping")
+    gui.click('label:"The other computer\'s desktop"')
+    gui.wait('id:snapping label:"The other computer\'s desktop"')
+    assert json.load(open("/tmp/own/snapping.json")) == "client"
+    run("agent", "--state", "/tmp/own", "snapping", "host")
+    gui.wait("id:snapping label:Roamer")
+    passed("the window and the command choose who snaps windows")
     gui.click('label:"Get a pairing code"')
     shown = gui.wait("id:pairing-code")[0]["label"]
     gui.shot("8-code")

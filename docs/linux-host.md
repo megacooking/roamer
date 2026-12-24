@@ -121,6 +121,30 @@ The session's log says so.
 If the service has its own `--gpu` option, give the command the same one. The
 window always looks for encoders with `--gpu auto`.
 
+## Choose who snaps windows
+
+You can drag a window of an app to an edge of the screen, and it takes that half. At a
+corner it takes a quarter, and at the top the whole screen. By default this computer
+does that, the same way for every client. The desktop of the client can do it instead:
+
+```sh
+roamer agent snapping                  # shows the choice
+roamer agent snapping client
+roamer agent snapping host             # back to the default
+```
+
+| Name | Who moves and snaps windows | Choose it when |
+|---|---|---|
+| `host` | This computer | The desktop of the client does not snap windows, or not the way you want |
+| `client` | The desktop of the client, with its own settings | The network is slow, or the client's desktop snaps windows well |
+
+The choice counts for apps that start from now on, and apps that run keep the one that
+they began with. You can also make it on the page **This computer** of
+[the window](../README.md#the-window).
+
+On a Wayland desktop, Roamer's own viewer always leaves it to the desktop. Wayland does
+not let a program place its own windows.
+
 ## Options
 
 Put options into the service with `systemctl --user edit roamer-agent`:

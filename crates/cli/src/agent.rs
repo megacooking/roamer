@@ -9,13 +9,16 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
-#[cfg(target_os = "linux")]
-use roamer_core::agent::linux::{LinuxBackend, Options, compositor};
 #[cfg(any(target_os = "linux", windows))]
 use roamer_core::agent::setup;
 #[cfg(windows)]
 use roamer_core::agent::windows::{
     WindowsBackend, account::Account, directory::prepare, streaming,
+};
+#[cfg(target_os = "linux")]
+use roamer_core::agent::{
+    linux::{LinuxBackend, Options, compositor},
+    store::Snapping,
 };
 use roamer_core::{
     agent::{backend::Backend, fake::FakeBackend, server::Agent, store::Store},
@@ -97,6 +100,16 @@ enum Switch {
     Off,
 }
 
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+enum Who {
+    /// This computer, the same way for every client
+    Host,
+    /// The desktop of the client, with its own settings. Windows follow the pointer
+    /// at once, also on a slow network
+    Client,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Run the service. It needs no window and no desktop
@@ -134,6 +147,14 @@ enum Command {
     Encoder {
         /// A name from the list, or auto for the first that works
         name: Option<String>,
+    },
+    /// Show or choose who moves the windows that you drag, and snaps them to the edges
+    /// of the screen. On a Wayland desktop, Roamer's own viewer always leaves it to
+    /// the desktop
+    #[cfg(target_os = "linux")]
+    Snapping {
+        /// It is the host until you change it
+        who: Option<Who>,
     },
     /// List the apps on this computer, and which ones are published
     Apps,
@@ -261,6 +282,8 @@ async fn run(command: Command, store: Store, backend: Arc<dyn Backend>) -> Resul
         Command::Account { account } => choose_account(&store, account),
         #[cfg(target_os = "linux")]
         Command::Encoder { name } => choose_encoder(&store, backend.as_ref(), name).await,
+        #[cfg(target_os = "linux")]
+        Command::Snapping { who } => choose_snapping(&store, who),
         Command::Apps => apps(&store, backend.as_ref()).await,
         Command::Publish { apps } => publish(&store, backend.as_ref(), apps).await,
         Command::Unpublish { apps } => unpublish(&store, backend.as_ref(), &apps).await,
@@ -442,6 +465,36 @@ async fn choose_encoder(store: &Store, backend: &dyn Backend, name: Option<Strin
     }
     println!(
         "\n* encodes the video of apps that start from now on. Choose with: roamer agent encoder NAME"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn choose_snapping(store: &Store, who: Option<Who>) -> Result<()> {
+    if let Some(who) = who {
+        store.set_snapping(match who {
+            Who::Host => Snapping::Host,
+            Who::Client => Snapping::Client,
+        })?;
+    }
+    let chosen = store.snapping()?;
+    for (who, about) in [
+        (
+            Snapping::Host,
+            "This computer, the same way for every client",
+        ),
+        (
+            Snapping::Client,
+            "The desktop of the client, with its own settings",
+        ),
+    ] {
+        let mark = if who == chosen { "*" } else { " " };
+        println!("{mark} {:<8} {about}", who.name());
+    }
+    println!(
+        "\n* moves the windows that you drag, and snaps them to the edges of the screen. This\n\
+         counts for apps that start from now on. Choose with: roamer agent snapping host|client\n\n\
+         On a Wayland desktop, Roamer's own viewer always leaves it to the desktop."
     );
     Ok(())
 }

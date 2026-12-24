@@ -29,6 +29,26 @@ pub struct Client {
     pub name: String,
 }
 
+/// Who moves the windows that the user drags, and snaps them to the edges of the
+/// screen. The compositor takes the same names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Snapping {
+    #[default]
+    Host,
+    Client,
+}
+
+impl Snapping {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Client => "client",
+        }
+    }
+}
+
 const CLIENTS: &str = "clients.json";
 const PUBLISHED: &str = "published.json";
 const OFFER: &str = "pairing.json";
@@ -37,6 +57,7 @@ const ACCOUNT: &str = "account.json";
 #[cfg(windows)]
 const STREAMING: &str = "streaming.json";
 const ENCODER: &str = "encoder.json";
+const SNAPPING: &str = "snapping.json";
 
 #[derive(Debug, Clone)]
 pub struct Store(PrivateDirectory);
@@ -99,6 +120,15 @@ impl Store {
     pub fn set_encoder(&self, encoder: Option<String>) -> Result<(), StoreError> {
         let set = |stored: &mut Option<String>| *stored = encoder;
         Ok(self.0.update(ENCODER, set)?)
+    }
+
+    pub fn snapping(&self) -> Result<Snapping, StoreError> {
+        Ok(self.0.read(SNAPPING)?)
+    }
+
+    pub fn set_snapping(&self, snapping: Snapping) -> Result<(), StoreError> {
+        let set = |stored: &mut Snapping| *stored = snapping;
+        Ok(self.0.update(SNAPPING, set)?)
     }
 
     pub fn clients(&self) -> Result<Vec<Client>, StoreError> {

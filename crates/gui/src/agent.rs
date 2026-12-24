@@ -8,7 +8,7 @@ use roamer_core::agent::windows::directory::prepare;
 use roamer_core::{
     agent::{
         backend::{Backend, Encoder},
-        store::{Client, Store},
+        store::{Client, Snapping, Store},
     },
     state::Side,
 };
@@ -57,6 +57,7 @@ pub struct Overview {
     pub clients: Vec<Client>,
     /// The chosen encoder for video. Without one, the first that works is used.
     pub encoder: Option<String>,
+    pub snapping: Snapping,
     /// Who runs the apps on Windows.
     pub account: Option<String>,
 }
@@ -122,6 +123,7 @@ impl Agent {
             apps,
             clients: self.store.clients()?,
             encoder: self.store.encoder()?,
+            snapping: self.store.snapping()?,
             account: system::account(&self.store)?,
         })
     }
@@ -144,6 +146,10 @@ impl Agent {
 
     pub fn set_encoder(&self, encoder: Option<String>) -> Result<()> {
         Ok(self.store.set_encoder(encoder)?)
+    }
+
+    pub fn set_snapping(&self, snapping: Snapping) -> Result<()> {
+        Ok(self.store.set_snapping(snapping)?)
     }
 
     pub fn unpair(&self, client: &Client) -> Result<()> {

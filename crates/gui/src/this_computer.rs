@@ -16,7 +16,10 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use roamer_core::agent::{backend::Encoder, store::Client};
+use roamer_core::agent::{
+    backend::Encoder,
+    store::{Client, Snapping},
+};
 use roamer_protocol::{computer_name, message::AppId};
 
 use crate::{
@@ -31,6 +34,7 @@ use crate::{
 
 const LOOK_AGAIN: Duration = Duration::from_secs(3);
 const ENCODER: &str = "Video encoder";
+const SNAPPING: &str = "Who moves and snaps windows";
 
 pub struct ThisComputer {
     state: Option<PathBuf>,
@@ -194,6 +198,12 @@ impl ThisComputer {
     ) {
         if let Some(agent) = self.agent.clone() {
             self.change(async move { agent.set_encoder(encoder) }, window, cx);
+        }
+    }
+
+    fn set_snapping(&mut self, snapping: Snapping, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(agent) = self.agent.clone() {
+            self.change(async move { agent.set_snapping(snapping) }, window, cx);
         }
     }
 
@@ -383,6 +393,34 @@ impl ThisComputer {
         Some(section(ENCODER, picker, note(about, cx), cx))
     }
 
+    #[expect(clippy::unused_self, reason = "like the other sections")]
+    fn render_snapping(&self, chosen: Snapping, cx: &mut Context<Self>) -> Div {
+        let label = |snapping| match snapping {
+            Snapping::Host => "Roamer",
+            Snapping::Client => "The other computer's desktop",
+        };
+        let this = cx.entity();
+        let picker = button("snapping", label(chosen))
+            .small()
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                [Snapping::Host, Snapping::Client]
+                    .into_iter()
+                    .fold(menu, |menu, snapping| {
+                        let this = this.clone();
+                        let item = PopupMenuItem::new(label(snapping)).checked(snapping == chosen);
+                        menu.item(item.on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.set_snapping(snapping, window, cx));
+                        }))
+                    })
+            });
+        let about = "When you drag a window of an app, or to an edge of the screen. The other \
+                     computer's desktop is faster on a slow network. Roamer's own viewer always \
+                     leaves it to the desktop if that uses Wayland. It counts for apps that start \
+                     from now on.";
+        section(SNAPPING, picker, note(about, cx), cx)
+    }
+
     #[cfg(not(windows))]
     #[expect(clippy::unused_self, reason = "the other one uses it")]
     fn render_failure(&self, error: SharedString, cx: &mut Context<Self>) -> Div {
@@ -471,6 +509,7 @@ impl ThisComputer {
                 cx,
             ))
             .children(self.render_encoder(overview.encoder.as_deref(), cx))
+            .children(cfg!(not(windows)).then(|| self.render_snapping(overview.snapping, cx)))
             .child(section(
                 "Apps they may start",
                 h_flex()

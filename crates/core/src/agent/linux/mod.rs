@@ -13,9 +13,12 @@ use roamer_protocol::{
 };
 use tokio::io::AsyncWriteExt;
 
-use crate::agent::{
-    backend::{Backend, BackendError, Encoder, Stream},
-    store::Store,
+use crate::{
+    agent::{
+        backend::{Backend, BackendError, Encoder, Stream},
+        store::{Snapping, Store},
+    },
+    state::StoreError,
 };
 
 pub mod desktop;
@@ -44,6 +47,22 @@ pub struct Options {
     pub max_fps: u32,
     /// The size of text and, where the toolkit can do it, of everything else.
     pub scale_percent: u16,
+}
+
+/// What the host's owner can choose at any time. It counts for the apps that start
+/// from then on.
+struct Chosen {
+    encoder: Option<String>,
+    snapping: Snapping,
+}
+
+impl Chosen {
+    fn read(store: &Store) -> Result<Self, StoreError> {
+        Ok(Self {
+            encoder: store.encoder()?,
+            snapping: store.snapping()?,
+        })
+    }
 }
 
 type Sessions = Arc<Mutex<BTreeMap<SessionId, Arc<Running>>>>;
@@ -87,10 +106,10 @@ impl Backend for LinuxBackend {
     async fn launch(&self, app: &AppId, _take_over: bool) -> Result<Session, BackendError> {
         let mut found = desktop::find(&desktop::application_directories());
         let launcher = found.remove(app).ok_or(BackendError::UnknownApp)?;
-        let encoder = self.store.encoder();
-        let encoder = encoder.map_err(|error| BackendError::Failed(error.to_string()))?;
+        let chosen = Chosen::read(&self.store);
+        let chosen = chosen.map_err(|error| BackendError::Failed(error.to_string()))?;
         let sessions = self.sessions.clone();
-        let running = Running::start(&self.options, encoder.as_deref(), launcher, sessions).await?;
+        let running = Running::start(&self.options, &chosen, launcher, sessions).await?;
         Ok(running.session().clone())
     }
 
