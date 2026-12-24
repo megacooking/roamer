@@ -10,9 +10,9 @@ from Xlib.protocol import event
 
 
 class Gui:
-    def __init__(self, *arguments, **environment):
+    def __init__(self, *arguments, program="/bin-debug/roamer-gui", **environment):
         self.process = subprocess.Popen(
-            ["/bin-debug/roamer-gui", *arguments], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            [program, *arguments], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
             env={**os.environ, "GPUI_KIT_DRIVER": "stdin", **environment})
 
     def tell(self, command):

@@ -782,6 +782,123 @@ esac
 """
 
 
+# The same, but it does what the unit says, apart from the port.
+SYSTEMCTL_WITH_UNITS = """#!/bin/sh
+unit=$HOME/.config/systemd/user/roamer-agent.service
+state=/tmp/systemd
+mkdir -p $state
+start() { $(sed -n "s|^ExecStart=%h|$HOME|p" $unit) --listen 127.0.0.1:47601 >/tmp/own.log 2>&1 & sleep 1; }
+case $2 in
+daemon-reload) if [ -e $unit ]; then touch $state/loaded; else rm -f $state/*; fi ;;
+show)
+	[ -e $state/loaded ] && echo LoadState=loaded || echo LoadState=not-found
+	[ -e $state/enabled ] && echo UnitFileState=enabled || echo UnitFileState=disabled
+	pgrep -f "roamer-agent serve" >/dev/null && echo ActiveState=active || echo ActiveState=inactive ;;
+enable) [ -e $state/loaded ] || { echo "no such unit" >&2; exit 1; }; touch $state/enabled; pgrep -f "roamer-agent serve" >/dev/null || start ;;
+disable) rm -f $state/enabled; pkill -f "roamer-agent serve"; sleep 1 ;;
+*) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+"""
+
+
+def setup():
+    """The download sets itself up, for both roles, and removes itself again."""
+    # The image keeps the real one for the other parts.
+    home = os.environ["HOME"] = "/tmp/home"
+    os.makedirs("/tmp/bin")
+    with open("/tmp/bin/systemctl", "w") as file:
+        file.write(SYSTEMCTL_WITH_UNITS)
+    os.chmod("/tmp/bin/systemctl", 0o755)
+    os.environ["PATH"] = f"/tmp/bin:{os.environ['PATH']}"
+    os.makedirs("/tmp/download/licenses")
+    names = ["roamer", "roamer-agent", "roamer-compositor", "roamer-gui", "roamer-viewer"]
+    for name in names:
+        shutil.copy(f"/{'bin-host' if name == 'roamer-compositor' else 'bin-debug'}/{name}", "/tmp/download")
+    with open("/tmp/download/licenses/ROAMER.txt", "w") as file:
+        file.write("text")
+    with open("/tmp/download/private", "w") as file:
+        file.write("not a part of Roamer")
+    bin, entry = f"{home}/.local/bin", f"{home}/.local/share/applications/roamer.desktop"
+    unit = f"{home}/.config/systemd/user/roamer-agent.service"
+
+    gui = Gui(program="/tmp/download/roamer-gui")
+    gui.wait('role:button label:"Use apps from another computer"')
+    gui.shot("9-first")
+    gui.click('role:button label:"Use apps from another computer"')
+    gui.wait("id:set-up-now")
+    gui.shot("9-client")
+    assert not os.path.exists(bin), "something changed without a click"
+    gui.click("id:set-up-now")
+    gui.wait("id:next")
+    gui.shot("9-client-done")
+    assert sorted(os.listdir(bin)) == names
+    assert os.listdir(f"{home}/.local/share/doc/roamer") == ["ROAMER.txt"]
+    assert f'Exec="{bin}/roamer-gui"' in open(entry).read()
+    gui.click("id:next")
+    gui.wait("id:address")
+    gui.do("key escape")
+    gui.wait("id:address", gone=True)
+    passed("a download installs itself for the user after one click")
+
+    # As after somebody has tidied up, or an interrupted update.
+    os.unlink(f"{bin}/roamer-viewer")
+    with open(f"{bin}/roamer", "w") as file:
+        file.write("half")
+    gui.wait("id:set-up-now")
+    gui.click("id:set-up-now")
+    gui.wait("id:next")
+    assert open(f"{bin}/roamer", "rb").read() == open("/tmp/download/roamer", "rb").read()
+    passed("doing it again repairs it")
+
+    gui.click('label:"Set up Roamer"')
+    gui.click('role:button label:"Let others use apps of this computer"')
+    gui.wait("id:set-up-now")
+    gui.shot("9-host")
+    assert not os.path.exists(unit)
+    gui.click("id:set-up-now")
+    gui.wait("id:next")
+    gui.shot("9-host-done")
+    gui.click("id:next")
+    gui.wait("label:Stop…")
+    gui.shot("9-this-computer")
+    listed = subprocess.run([f"{bin}/roamer-agent", "apps"], capture_output=True, text=True, check=True).stdout
+    assert "Roamer" in listed, listed
+    passed("the agent runs as a service after one more click")
+
+    setup = lambda program, *more: subprocess.run([f"/tmp/download/{program}", "setup", *more], capture_output=True, text=True)
+    refused = setup("roamer", "--undo", "--yes")
+    assert refused.returncode and "Undo that first" in refused.stderr, refused
+    assert "no terminal" in setup("roamer-agent", "--undo").stderr
+    gui.click('label:"Set up Roamer"')
+    gui.click('role:button label:"Let others use apps of this computer"')
+    gui.click("id:undo")
+    gui.shot("9-undo")
+    gui.click('label:"Stop sharing" within=dialog')
+    gui.wait("id:set-up-now")
+    assert not os.path.exists(unit) and os.path.exists(f"{bin}/roamer")
+    assert not os.path.exists("/tmp/state/roamer/agent")
+    assert subprocess.run(["pgrep", "-f", "roamer-agent serve"], **quiet).returncode == 1
+    gui.click("label:Back")
+    gui.click('role:button label:"Use apps from another computer"')
+    gui.click("id:undo")
+    gui.click("label:Remove within=dialog")
+    gui.wait("id:set-up-now")
+    assert not os.path.exists(entry) and not os.listdir(bin), os.listdir(bin)
+    assert not os.path.exists(f"{home}/.local/share/doc/roamer")
+    passed("both can be undone, and nothing is left but the paired computers")
+    gui.close()
+
+    for _ in range(2):
+        done = setup("roamer-agent", "--yes")
+        print(done.stdout, done.stderr, flush=True)
+        assert done.returncode == 0 and os.path.exists(unit)
+    done = setup("roamer-agent", "--undo", "--yes")
+    assert done.returncode == 0 and not os.path.exists(unit), done
+    done = setup("roamer", "--undo", "--yes")
+    assert done.returncode == 0 and not os.path.exists(entry), done
+    passed("the commands do the same")
+
+
 def owner():
     """The window of Roamer, for this computer as a host."""
     os.makedirs("/tmp/bin")
@@ -807,7 +924,7 @@ def owner():
     with open("/tmp/fonts.conf", "w") as file:
         file.write("<fontconfig><dir>/tmp/no-fonts</dir></fontconfig>")
 
-    gui = Gui("--agent-state", "/tmp/own", PATH=f"/tmp/bin:{os.environ['PATH']}", FONTCONFIG_FILE="/tmp/fonts.conf")
+    gui = Gui("--this-computer", "--agent-state", "/tmp/own", PATH=f"/tmp/bin:{os.environ['PATH']}", FONTCONFIG_FILE="/tmp/fonts.conf")
     gui.click("label:Start")
     gui.wait("label:Stop…")
     first = gui.wait("role:switch")[0]
@@ -894,7 +1011,7 @@ def owner():
 
 
 try:
-    {"background": background, "window": window, "owner": owner, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap, "desk": desk}[PART]()
+    {"background": background, "window": window, "owner": owner, "setup": setup, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap, "desk": desk}[PART]()
 except BaseException:
     if STREAM or PART != "snap":  # Screen cannot see what is in KWin.
         screen.shot("failed")

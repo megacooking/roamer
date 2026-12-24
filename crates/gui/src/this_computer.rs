@@ -1,10 +1,12 @@
 //! The page of this computer: whether others can use it, who, and which apps.
 
-use std::{collections::BTreeSet, path::PathBuf, time::Duration};
+use std::{collections::BTreeSet, path::PathBuf, rc::Rc, time::Duration};
 
 use gpui_kit::{
     component::{
-        ActiveTheme, Sizable, WindowExt, h_flex,
+        ActiveTheme, Sizable, WindowExt,
+        button::Button,
+        h_flex,
         input::InputState,
         menu::{DropdownMenu, PopupMenuItem},
         notification::Notification,
@@ -19,7 +21,7 @@ use roamer_protocol::{computer_name, message::AppId};
 
 use crate::{
     agent::{self, Agent, Installed, Overview, Service},
-    dialogs::{CodeView, confirm},
+    dialogs::{CodeView, Then, confirm},
     look::{
         button, main_button, note, page, problem, quiet, row, search, section, sentence, title,
         waiting,
@@ -45,6 +47,8 @@ pub struct ThisComputer {
     unfinished: usize,
     /// The service is being started or stopped.
     switching: bool,
+    /// Opens the page that does it.
+    set_up: Then,
     search: Entity<InputState>,
     /// Runs while the page is open.
     watching: Option<Task<()>>,
@@ -52,7 +56,12 @@ pub struct ThisComputer {
 }
 
 impl ThisComputer {
-    pub fn new(state: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        state: Option<PathBuf>,
+        set_up: impl Fn(&mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         Self {
             state,
@@ -63,6 +72,7 @@ impl ThisComputer {
             changing: BTreeSet::new(),
             unfinished: 0,
             switching: false,
+            set_up: Rc::new(set_up),
             watching: None,
             _search: cx.observe(&search, |_, _, cx| cx.notify()),
             search,
@@ -231,6 +241,11 @@ impl ThisComputer {
         );
     }
 
+    fn render_set_up(&self) -> Button {
+        let set_up = self.set_up.clone();
+        main_button("set-up", "Set up").on_click(move |_, window, cx| set_up(window, cx))
+    }
+
     fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let service = self.overview.as_ref().and_then(|o| o.as_ref().ok());
         let service = service.map(|overview| &overview.service);
@@ -238,7 +253,7 @@ impl ThisComputer {
             None => ("", false),
             Some(Service::Running) => ("Other computers can connect", true),
             Some(Service::Stopped) => ("The agent is stopped. Nobody can connect", false),
-            Some(Service::NotInstalled) => ("The agent is not set up as a service", false),
+            Some(Service::NotInstalled) => ("Nobody can connect yet", false),
             Some(Service::Unknown(_)) => ("It is not known whether the agent runs", false),
         };
         let colors = cx.theme();
@@ -260,6 +275,7 @@ impl ThisComputer {
                     .loading(self.switching)
                     .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
             ),
+            Some(Service::NotInstalled) => Some(self.render_set_up()),
             _ => None,
         };
         let name = computer_name().unwrap_or_else(|| "This computer".to_owned());
@@ -367,11 +383,39 @@ impl ThisComputer {
         Some(section(ENCODER, picker, note(about, cx), cx))
     }
 
+    #[cfg(not(windows))]
+    #[expect(clippy::unused_self, reason = "the other one uses it")]
+    fn render_failure(&self, error: SharedString, cx: &mut Context<Self>) -> Div {
+        problem(error, cx)
+    }
+
+    /// Without the rights of an administrator, nothing here can be seen.
+    #[cfg(windows)]
+    fn render_failure(&self, error: SharedString, cx: &mut Context<Self>) -> Div {
+        let (about, action) = if agent::is_set_up() {
+            let open = main_button("as-administrator", "Open as administrator");
+            let open = open.on_click(cx.listener(|this, _, window, cx| {
+                this.change(agent::open_as_administrator(), window, cx);
+            }));
+            let about = "Only an administrator can see and change what this PC shares.";
+            (about, open)
+        } else {
+            let about = "Other computers can use the apps of this PC once it is set up.";
+            (about, self.render_set_up())
+        };
+        let needs_rights = error.contains("administrator");
+        v_flex()
+            .gap_4()
+            .when(!needs_rights, |this| this.child(problem(error, cx)))
+            .child(quiet(cx).child(about))
+            .child(h_flex().child(action))
+    }
+
     fn render_overview(&self, overview: &Overview, cx: &mut Context<Self>) -> Div {
         let hint = match &overview.service {
             Service::NotInstalled => Some(SharedString::from(
-                "Other computers can only connect while the agent runs. The set-up guide in \
-                 the documentation of Roamer says how to install it.",
+                "Other computers can only connect while the agent runs. Roamer can set it up \
+                 for you.",
             )),
             Service::Unknown(why) => Some(why.clone().into()),
             _ => None,
@@ -410,8 +454,8 @@ impl ThisComputer {
                 this.child(
                     quiet(cx).child(match account {
                         Some(account) => format!("Apps run as {account}."),
-                        None => "No Windows account is chosen for the apps yet. Run as \
-                             administrator: roamer-agent account"
+                        None => "No Windows account is chosen for the apps yet. Set up Roamer \
+                             again to choose yours."
                             .to_owned(),
                     }),
                 )
@@ -468,17 +512,7 @@ impl Render for ThisComputer {
         let content = match &self.overview {
             None => waiting("Looking at the agent…", cx),
             Some(Ok(overview)) => self.render_overview(overview, cx),
-            Some(Err(error)) => {
-                v_flex()
-                    .gap_2()
-                    .child(problem(error.clone(), cx))
-                    .when(cfg!(windows), |this| {
-                        this.child(quiet(cx).child(
-                            "Only an administrator can change what this computer shares. Close \
-                         Roamer, and open it with \"Run as administrator\".",
-                        ))
-                    })
-            }
+            Some(Err(error)) => self.render_failure(error.clone(), cx),
         };
         page(self.render_title(cx), content)
     }

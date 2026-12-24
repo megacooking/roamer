@@ -1,13 +1,14 @@
 //! The agent as a Windows service.
 
-use std::{ffi::OsStr, sync::Arc};
+use std::{ffi::OsStr, io, sync::Arc};
 
 use anyhow::Result;
 use roamer_agent::{
     backend::Backend,
     store::Store,
-    windows::{WindowsBackend, service::NAME},
+    windows::{WindowsBackend, service::NAME, setup},
 };
+use roamer_setup::Step;
 use tokio::task::spawn_blocking;
 use windows_service::{
     service::{Service as Handle, ServiceAccess, ServiceState},
@@ -15,9 +16,30 @@ use windows_service::{
 };
 
 use super::Service;
+use crate::work;
+
+pub use roamer_agent::windows::has_remote_desktop;
+pub use setup::{Choices, is_set_up};
 
 /// What Windows answers if there is no such service.
 const DOES_NOT_EXIST: i32 = 1060;
+
+pub fn setup_steps(choices: &Choices) -> io::Result<Vec<Step>> {
+    setup::steps(choices)
+}
+
+/// This window has no rights for it, so Windows asks the user.
+pub async fn set_up(choices: Choices) -> io::Result<()> {
+    setup::as_administrator(Some(choices)).await
+}
+
+pub async fn undo_setup() -> io::Result<()> {
+    setup::as_administrator(None).await
+}
+
+pub async fn open_as_administrator() -> Result<()> {
+    Ok(work::blocking(setup::open_window).await?)
+}
 
 pub fn backend(store: &Store) -> Arc<dyn Backend> {
     Arc::new(WindowsBackend::new(store.clone()))

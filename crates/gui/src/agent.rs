@@ -13,6 +13,10 @@ use roamer_protocol::{
     pairing::Offer,
 };
 
+pub use system::{Choices, is_set_up, set_up, setup_steps, undo_setup};
+#[cfg(windows)]
+pub use system::{has_remote_desktop, open_as_administrator};
+
 #[cfg_attr(windows, path = "agent/windows.rs")]
 #[cfg_attr(not(windows), path = "agent/linux.rs")]
 mod system;

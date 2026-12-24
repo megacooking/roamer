@@ -8217,6 +8217,7 @@ dependencies = [
  "roamer-agent",
  "roamer-client-core",
  "roamer-protocol",
+ "roamer-setup",
  "rust-embed",
  "tempfile",
  "tokio",

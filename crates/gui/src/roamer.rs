@@ -1,6 +1,6 @@
 //! The window: the computers at the left, and the page of one of them.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, rc::Rc};
 
 use gpui_kit::{
     component::{
@@ -13,10 +13,12 @@ use gpui_kit::{
 };
 
 use crate::{
+    agent,
     client::Me,
     computer::Computer,
     dialogs::PairForm,
     look::{self, CONTROL, main_button, note, problem, quiet, wordmark},
+    setup::{Role, Setup},
     this_computer::ThisComputer,
 };
 
@@ -24,6 +26,7 @@ pub struct Roamer {
     /// An error if the client's files cannot be used.
     me: Result<Me, SharedString>,
     this_computer: Entity<ThisComputer>,
+    setup: Entity<Setup>,
     computers: BTreeMap<String, Entity<Computer>>,
     page: Page,
     _appearance: Subscription,
@@ -32,6 +35,8 @@ pub struct Roamer {
 #[derive(Clone, PartialEq, Eq)]
 enum Page {
     ThisComputer,
+    /// With the role to begin with.
+    Setup(Option<Role>),
     Computer(String),
 }
 
@@ -42,9 +47,23 @@ impl Roamer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let weak = cx.weak_entity();
+        let set_up = move |window: &mut Window, cx: &mut App| {
+            let _ = weak.update(cx, |this, cx| {
+                this.open(Page::Setup(Some(Role::Host)), window, cx);
+            });
+        };
+        let weak = cx.weak_entity();
+        let next = move |role, window: &mut Window, cx: &mut App| {
+            let _ = weak.update(cx, |this, cx| match role {
+                Role::Client => this.pair(window, cx),
+                Role::Host => this.open(Page::ThisComputer, window, cx),
+            });
+        };
         let mut this = Self {
             me: Me::open(state).map_err(|error| format!("{error:#}").into()),
-            this_computer: cx.new(|cx| ThisComputer::new(agent_state, window, cx)),
+            this_computer: cx.new(|cx| ThisComputer::new(agent_state, set_up, window, cx)),
+            setup: cx.new(|_| Setup::new(Rc::new(next))),
             computers: BTreeMap::new(),
             page: Page::ThisComputer,
             _appearance: cx.observe_window_appearance(window, |_, window, cx| {
@@ -53,8 +72,17 @@ impl Roamer {
         };
         this.find_computers(window, cx);
         let first = this.computers.keys().next().cloned();
-        this.open(first.map_or(Page::ThisComputer, Page::Computer), window, cx);
+        let page = match first {
+            Some(name) => Page::Computer(name),
+            None if agent::is_set_up() => Page::ThisComputer,
+            None => Page::Setup(None),
+        };
+        this.open(page, window, cx);
         this
+    }
+
+    pub fn open_this_computer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(Page::ThisComputer, window, cx);
     }
 
     /// Makes the pages fit the paired hosts.
@@ -92,11 +120,16 @@ impl Roamer {
         // The command `roamer` changes the same list.
         self.find_computers(window, cx);
         self.this_computer.update(cx, |page, _| page.rest());
+        self.setup.update(cx, |page, _| page.rest());
         for computer in self.computers.values() {
             computer.update(cx, |page, _| page.rest());
         }
         match &page {
             Page::ThisComputer => self.this_computer.update(cx, ThisComputer::watch),
+            Page::Setup(role) => {
+                let role = *role;
+                self.setup.update(cx, |page, cx| page.open(role, cx));
+            }
             Page::Computer(name) => {
                 if let Some(computer) = self.computers.get(name) {
                     computer.update(cx, Computer::watch);
@@ -130,7 +163,10 @@ impl Roamer {
             .w_full()
             .font_weight(CONTROL)
             .accessibility_label(name.clone())
-            .selected(self.page == page)
+            .selected(match (&self.page, &page) {
+                (Page::Setup(_), Page::Setup(_)) => true,
+                (open, link) => open == link,
+            })
             .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
             .on_click(cx.listener(move |this, _, window, cx| this.open(page.clone(), window, cx)))
     }
@@ -172,6 +208,7 @@ impl Roamer {
             .border_color(colors.sidebar_border)
             .child(div().px_2p5().pt_5().pb_5().child(wordmark()))
             .child(self.render_link("here", "This computer", Page::ThisComputer, cx))
+            .child(self.render_link("setup", "Set up Roamer", Page::Setup(None), cx))
             .child(
                 h_flex()
                     .pl_2p5()
@@ -197,6 +234,7 @@ impl Render for Roamer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match &self.page {
             Page::Computer(name) => self.computers.get(name).cloned().map(AnyView::from),
+            Page::Setup(_) => Some(self.setup.clone().into()),
             Page::ThisComputer => None,
         };
         let page = page.unwrap_or_else(|| self.this_computer.clone().into());

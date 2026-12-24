@@ -20,6 +20,7 @@ mod computer;
 mod dialogs;
 mod look;
 mod roamer;
+mod setup;
 mod showing;
 mod this_computer;
 mod work;
@@ -34,6 +35,9 @@ struct Arguments {
     /// Where the agent keeps its key, its paired clients and its published apps
     #[arg(long, value_name = "DIRECTORY")]
     agent_state: Option<PathBuf>,
+    /// Open the page of this computer first
+    #[arg(long)]
+    this_computer: bool,
 }
 
 fn main() {
@@ -47,7 +51,12 @@ fn main() {
     let application = gpui_kit::application()
         .with_assets(Assets)
         .with_quit_mode(QuitMode::Explicit);
-    application.run(|cx| {
+    let Arguments {
+        state,
+        agent_state,
+        this_computer,
+    } = arguments;
+    application.run(move |cx| {
         look::init(cx);
         Showing::init(cx);
         let bounds = Bounds::centered(None, size(px(960.), px(680.)), cx);
@@ -61,9 +70,15 @@ fn main() {
         if let Some(titlebar) = &mut options.titlebar {
             titlebar.title = Some("Roamer".into());
         }
-        let opened = gpui_kit::open_window(options, cx, |window, cx| {
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
             look::follow_system(window, cx);
-            cx.new(|cx| Roamer::new(arguments.state, arguments.agent_state, window, cx))
+            cx.new(|cx| {
+                let mut roamer = Roamer::new(state, agent_state, window, cx);
+                if this_computer {
+                    roamer.open_this_computer(window, cx);
+                }
+                roamer
+            })
         });
         cx.spawn(async move |cx| {
             if let Err(error) = opened.await {

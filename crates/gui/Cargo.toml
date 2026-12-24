@@ -21,6 +21,7 @@ gpui-kit = { version = "1.1", default-features = false, features = ["assets", "c
 roamer-agent = { path = "../agent" }
 roamer-client-core.workspace = true
 roamer-protocol.workspace = true
+roamer-setup.workspace = true
 # Not used directly. Makes a debug build carry its icons along, as a release does.
 rust-embed = { version = "8.7", optional = true, features = ["debug-embed"] }
 tokio.workspace = true
