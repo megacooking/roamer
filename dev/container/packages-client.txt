@@ -9,7 +9,7 @@ libegl1
 libgl1-mesa-dri
 libgles2
 xwayland
-# Nested KWin drops synthetic input, so the interaction tests use Xvfb and openbox
+# Most tests of interaction use Xvfb and openbox. Only dev/e2e/kwin.py uses KWin
 xvfb
 openbox
 # Input and window positions for dev/e2e

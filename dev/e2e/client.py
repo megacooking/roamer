@@ -113,10 +113,15 @@ def titled(part):
     return lambda windows: any(part in window[0] for window in windows)
 
 
-subprocess.Popen(["Xvfb", ":0", "-screen", "0", "1400x900x24", "-nolisten", "tcp"], **quiet)
-while subprocess.run(["xprop", "-root"], **quiet).returncode:
-    time.sleep(0.1)
-subprocess.Popen(["openbox"], **quiet)
+if sys.argv[1] == "snap":
+    import kwin
+
+    mouse = kwin.start(1400, 900)
+else:
+    subprocess.Popen(["Xvfb", ":0", "-screen", "0", "1400x900x24", "-nolisten", "tcp"], **quiet)
+    while subprocess.run(["xprop", "-root"], **quiet).returncode:
+        time.sleep(0.1)
+    subprocess.Popen(["openbox"], **quiet)
 subprocess.Popen([sys.executable, "/e2e/relay.py", "client"])
 import ear
 from ear import Heard
@@ -244,6 +249,111 @@ def cut():
     Shown("connect", "box", editor.id)
     screen.wait_for(titled("*Untitled"), "the document is back after the kill")
     passed("the windows go away with roamer, and the session survives it")
+
+
+def snap():
+    """KWin snaps windows to the edges of the screen, as it does with its own."""
+    left, whole = (0, 0, 700, 900), (0, 0, 1400, 900)
+
+    def place():
+        return screen.windows()[0][1:]
+
+    def press(dx=100):
+        x, y, _, _ = place()
+        for near in (9, 0):
+            mouse.point(x + dx - near, y + 15)
+            time.sleep(0.1)
+        mouse.button(True)
+        time.sleep(0.05)
+        return x + dx, y + 15
+
+    def pull(start, end, seconds):
+        steps = max(2, round(seconds * 100))
+        for _ in range(steps):
+            mouse.push((end[0] - start[0]) / steps, (end[1] - start[1]) / steps)
+            time.sleep(0.01)
+        return end
+
+    def let_go(what, check):
+        mouse.button(False)
+        end = time.time() + 5
+        while not check(place()):
+            assert time.time() < end, f"{what}: {place()}"
+            time.sleep(0.1)
+        # It has to stay there. A late order would come within this time.
+        time.sleep(1.4)
+        assert check(place()), f"{what}, and then {place()}"
+        # The picture reaches the edges.
+        shape = screen.shape()
+        assert shape[0] >= place()[2] and shape[1] >= place()[3], f"{what}: {shape} of {place()} shows"
+
+    def click(x, y):
+        for near in (9, 0):
+            mouse.point(x - near, y)
+            time.sleep(0.1)
+        mouse.button(True)
+        time.sleep(0.05)
+        mouse.button(False)
+
+    run("pair", "127.0.0.1", "--name", "box", stdin=code)
+    for app in ("debian-xterm", "org.xfce.mousepad"):
+        shown = Shown("launch", "box", app)
+        size = screen.wait_for(lambda w: len(w) == 1, "the app shows")[0][3:]
+        time.sleep(3)
+        free = lambda at: at[2:] == size and at[0] > 300 and at[1] > 150
+        pull(press(), (-300, 450), 0.4)
+        let_go("the left half", left.__eq__)
+        pull(press(), (700, 300), 0.4)
+        let_go("off the left half", free)
+        pull(press(), (1700, 450), 0.2)
+        let_go("the right half", (700, 0, 700, 900).__eq__)
+        # As slowly as someone who takes care.
+        at = press()
+        for _ in range(12):
+            mouse.push(0, 1)
+            time.sleep(0.06)
+        pull(at, (700, 300), 0.3)
+        let_go("off the right half, slowly", free)
+        pull(press(), (700, -200), 0.4)
+        let_go("the top edge", whole.__eq__)
+        pull(press(), (700, 300), 0.4)
+        let_go("off the top edge", free)
+        at = pull(press(), (-300, 450), 0.3)
+        time.sleep(0.5)
+        pull((0, 450), (700, 300), 0.3)
+        let_go("to the edge and back in one go", free)
+        passed(f"{app} snaps to the edges and gets its size back")
+        for key, area in ((105, left), (106, (700, 0, 700, 900))):
+            mouse.key(125, True)
+            mouse.key(key, True)
+            mouse.key(key, False)
+            mouse.key(125, False)
+            let_go("Meta and an arrow", area.__eq__) if key == 105 else time.sleep(1)
+        if app == "org.xfce.mousepad":
+            break
+        run("close", "box", shown.id, "--yes")
+        shown.end()
+        screen.wait_for(lambda w: len(w) == 0, "the app is gone")
+    passed("the keys of KWin snap a window, too")
+    pull(press(), (-300, 450), 0.4)
+    let_go("the left half again", left.__eq__)
+    click(20, 50)
+    menu = screen.wait_for(lambda w: len(w) == 2, "the File menu")
+    menu = next(w for w in menu if w[1:] != left)
+    assert menu[1] < 40 and menu[2] < 90, menu
+    click(20, 50)
+    screen.wait_for(lambda w: len(w) == 1, "the menu is gone")
+    passed("a click in a snapped window arrives where it should")
+    shown.end(signal.SIGINT)
+    screen.wait_for(lambda w: len(w) == 0, "nothing is shown")
+    shown = Shown("connect", "box", shown.id)
+    screen.wait_for(lambda w: [at[1:] for at in w] == [left], "it is back on the left half")
+    time.sleep(3)
+    pull(press(), (700, 300), 0.4)
+    let_go("off after connecting again", free)
+    passed("a snapped window comes back snapped")
+    run("close", "box", shown.id, "--yes")
+    shown.end()
 
 
 def share():
@@ -622,9 +732,10 @@ def owner():
 
 
 try:
-    {"background": background, "window": window, "owner": owner, "use": use, "cut": cut, "share": share, "sound": sound, "play": play}[sys.argv[1]]()
+    {"background": background, "window": window, "owner": owner, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap}[sys.argv[1]]()
 except BaseException:
-    screen.shot("failed")
+    if sys.argv[1] != "snap":  # It cannot see what is in KWin.
+        screen.shot("failed")
     ask("logs")
     raise
 print("ALL PASSED")

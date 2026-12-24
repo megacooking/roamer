@@ -2,7 +2,7 @@
 import collections, subprocess, time
 
 from Xlib import X, XK, display
-from Xlib.ext import xtest
+from Xlib.ext import shape, xtest  # shape adds its requests to windows
 
 
 class Screen:
@@ -99,6 +99,21 @@ class Screen:
 
         walk(self.d.screen().root)
         return found
+
+    def shape(self):
+        """How much of the one app window its client shows."""
+        found = []
+
+        def walk(window):
+            for child in window.query_tree().children:
+                name = child.get_wm_class()
+                if name and name[0] == "RAIL" and child.get_attributes().map_state == X.IsViewable:
+                    area = child.shape_query_extents()
+                    found.append((area.bounding_shape_extents_width, area.bounding_shape_extents_height))
+                walk(child)
+
+        walk(self.d.screen().root)
+        return max(found)
 
     def wait_for(self, check, what, seconds=12):
         """Waits until `check` holds and no window moves any more."""
