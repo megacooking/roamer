@@ -8097,20 +8097,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "roamer-agent"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "roamer-core",
- "roamer-protocol",
- "rustix 1.1.7",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "roamer-cli"
 version = "0.1.0"
 dependencies = [
@@ -8120,6 +8106,7 @@ dependencies = [
  "roamer-protocol",
  "roamer-setup",
  "rpassword",
+ "rustix 1.1.7",
  "tokio",
  "tracing",
  "tracing-subscriber",

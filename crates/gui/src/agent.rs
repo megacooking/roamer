@@ -21,7 +21,7 @@ pub use system::{has_remote_desktop, open_as_administrator};
 #[cfg_attr(not(windows), path = "agent/linux.rs")]
 mod system;
 
-/// The same files that the service and the `roamer-agent` commands use.
+/// The same files that the service and the commands of `roamer agent` use.
 #[derive(Clone)]
 pub struct Agent {
     store: Store,

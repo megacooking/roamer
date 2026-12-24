@@ -1,14 +1,16 @@
 //! The `roamer` command.
 
 use std::{
+    ffi::OsString,
     io::{IsTerminal, Write},
     path::{Path, PathBuf},
 };
 
+mod agent;
 mod background;
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use roamer_core::client::{
     Client, ClientError,
     hosts::{self, Host, Hosts, with_port},
@@ -35,7 +37,7 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Pair with a host. Get a code there first, with: roamer-agent pair
+    /// Pair with a host. Get a code there first, with: roamer agent pair
     Pair {
         /// The host's name or IP address, with a port if it is not 47600
         address: String,
@@ -46,7 +48,7 @@ enum Command {
     /// List the paired hosts
     Hosts,
     /// Forget a host. To also remove this client there, run on the host:
-    /// roamer-agent unpair
+    /// roamer agent unpair
     Forget { host: String },
     /// Save the user name and password for a Windows host in the system's keychain
     Login { host: String },
@@ -111,6 +113,8 @@ enum Command {
     /// Install FreeRDP, which draws the windows
     #[cfg(windows)]
     InstallFreerdp,
+    #[command(version, display_name = "roamer agent")]
+    Agent(agent::Arguments),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -152,16 +156,30 @@ struct Way<'a> {
 }
 
 fn main() -> Result<()> {
+    let arguments = parse(std::env::args_os()).unwrap_or_else(|error| error.exit());
+    if let Command::Agent(arguments) = arguments.command {
+        return agent::main(arguments);
+    }
     let runtime = tokio::runtime::Runtime::new()?;
-    let result = runtime.block_on(run());
+    let result = runtime.block_on(run(arguments));
     // On Windows, reading the output of another program can block a thread for as
     // long as that runs. Dropping the runtime would wait for it.
     runtime.shutdown_background();
     result
 }
 
-async fn run() -> Result<()> {
-    let arguments = Arguments::parse();
+fn parse(line: impl IntoIterator<Item = OsString>) -> Result<Arguments, clap::Error> {
+    let arguments = Arguments::try_parse_from(line)?;
+    // Each side has a key of its own, so they must not share a directory by accident.
+    if arguments.state.is_some() && matches!(arguments.command, Command::Agent(_)) {
+        let text = "--state before agent is the directory of the client, which the agent does not \
+                    use. Its own comes after that word: roamer agent --state DIRECTORY";
+        return Err(Arguments::command().error(ErrorKind::ArgumentConflict, text));
+    }
+    Ok(arguments)
+}
+
+async fn run(arguments: Arguments) -> Result<()> {
     let log = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
     tracing_subscriber::fmt()
         .with_env_filter(log)
@@ -216,6 +234,7 @@ async fn run() -> Result<()> {
         Command::Setup { undo, yes } => set_up(undo, yes),
         #[cfg(windows)]
         Command::InstallFreerdp => install_freerdp().await,
+        Command::Agent(_) => unreachable!("main has handled this one"),
     }
 }
 
@@ -333,7 +352,7 @@ async fn forget(hosts: &Hosts, name: &str) -> Result<()> {
         tracing::debug!(%error, "no login was deleted");
     }
     println!("Forgot {name}. It still trusts this computer until you run there:");
-    println!("  roamer-agent unpair {}", hosts.identity()?.fingerprint());
+    println!("  roamer agent unpair {}", hosts.identity()?.fingerprint());
     Ok(())
 }
 
@@ -527,4 +546,39 @@ fn confirm(question: &str) -> Result<bool> {
     }
     let answer = ask(question)?.to_lowercase();
     Ok(answer == "y" || answer == "yes")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(line: &str) -> Result<Arguments, clap::Error> {
+        parse(line.split(' ').map(OsString::from))
+    }
+
+    #[test]
+    fn the_client_and_the_agent_never_get_the_directory_of_the_other() {
+        for line in ["roamer --state DIR hosts", "roamer hosts --state DIR"] {
+            assert_eq!(read(line).unwrap().state.unwrap(), Path::new("DIR"));
+        }
+        for line in [
+            "roamer agent --state DIR clients",
+            "roamer agent clients --state DIR",
+        ] {
+            let arguments = read(line).unwrap();
+            assert_eq!(arguments.state, None);
+            let Command::Agent(agent) = arguments.command else {
+                panic!("{line} is for the agent");
+            };
+            assert_eq!(agent.state.unwrap(), Path::new("DIR"));
+        }
+        for line in [
+            "roamer --state DIR agent clients",
+            "roamer --state DIR agent --state OWN clients",
+            "roamer --state DIR agent clients --state OWN",
+        ] {
+            let refused = read(line).err().expect(line);
+            assert_eq!(refused.kind(), ErrorKind::ArgumentConflict);
+        }
+    }
 }

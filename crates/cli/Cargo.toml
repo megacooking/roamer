@@ -1,6 +1,6 @@
 [package]
 name = "roamer-cli"
-description = "The command-line client"
+description = "The command for both sides of Roamer"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,6 +24,9 @@ rpassword.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

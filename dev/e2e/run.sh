@@ -25,7 +25,7 @@ if [ $# -eq 0 ]; then
 	[ -n "${WINDOWS:-}" ] || set -- "$@" window owner setup snap stream-snap stream-desk
 fi
 [ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
-cargo build -q -p roamer-agent -p roamer-cli -p roamer-viewer "${gui[@]}"
+cargo build -q -p roamer-cli -p roamer-viewer "${gui[@]}"
 dev/compositor/build.sh build -q -p roamer-compositor
 client=()
 if [ -n "${WINDOWS:-}" ]; then

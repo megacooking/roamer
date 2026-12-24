@@ -36,7 +36,7 @@ Turn it on or off at any time, in **Set up Roamer** or in a PowerShell that runs
 administrator:
 
 ```powershell
-& 'C:\Program Files\Roamer\roamer-agent.exe' stream off
+& 'C:\Program Files\Roamer\roamer.exe' agent stream off
 ```
 
 It counts at once. Off also ends the connection of a client that shows an app that way.
@@ -76,7 +76,7 @@ The same in a PowerShell that runs **as administrator**, for example without Rem
 Desktop:
 
 ```powershell
-.\roamer-agent.exe setup --remote-desktop off --stream on
+.\roamer.exe agent setup --remote-desktop off --stream on
 ```
 
 The setup turns on Remote Desktop itself, but not its rules in the firewall. The agent
@@ -88,10 +88,10 @@ connects from the PC itself, so nobody else has to reach it.
 
    ```sh
    dev/container/build-rootfs.sh windows
-   dev/windows/build.sh build --release -p roamer-agent
+   dev/windows/build.sh build --release -p roamer-cli
    ```
 
-   Copy `target/windows/x86_64-pc-windows-gnu/release/roamer-agent.exe` to the Downloads
+   Copy `target/windows/x86_64-pc-windows-gnu/release/roamer.exe` to the Downloads
    folder of the PC.
 
 2. On the PC, turn on Remote Desktop in Settings > System > Remote Desktop.
@@ -102,8 +102,8 @@ connects from the PC itself, so nobody else has to reach it.
 
    ```powershell
    New-Item 'C:\Program Files\Roamer' -ItemType Directory -Force | Out-Null
-   Copy-Item "$HOME\Downloads\roamer-agent.exe" 'C:\Program Files\Roamer\'
-   Set-Alias roamer-agent 'C:\Program Files\Roamer\roamer-agent.exe'
+   Copy-Item "$HOME\Downloads\roamer.exe" 'C:\Program Files\Roamer\'
+   Set-Alias roamer 'C:\Program Files\Roamer\roamer.exe'
    ```
 
    The alias lasts until you close the window. Repeat that line in a new one.
@@ -111,17 +111,17 @@ connects from the PC itself, so nobody else has to reach it.
 4. Choose the account. Without a name it is the one that you use now:
 
    ```powershell
-   roamer-agent account
+   roamer agent account
    ```
 
    If that is the wrong one, run `whoami` in the right account, and here
-   `roamer-agent account 'COMPUTER\name'`.
+   `roamer agent account 'COMPUTER\name'`.
 
 5. Choose the apps. Clients see and start only these.
 
    ```powershell
-   roamer-agent apps
-   roamer-agent publish notepad
+   roamer agent apps
+   roamer agent publish notepad
    ```
 
    [The window](../README.md#the-window) can do this, too, and pair.
@@ -133,7 +133,7 @@ connects from the PC itself, so nobody else has to reach it.
 
    ```powershell
    New-Service -Name RoamerAgent -DisplayName 'Roamer agent' -StartupType Automatic `
-     -BinaryPathName '"C:\Program Files\Roamer\roamer-agent.exe" service'
+     -BinaryPathName '"C:\Program Files\Roamer\roamer.exe" agent service'
    Start-Service RoamerAgent
    Get-Content 'C:\Program Files\Roamer\state\agent.log'
    ```
@@ -147,7 +147,7 @@ connects from the PC itself, so nobody else has to reach it.
      -Protocol UDP -LocalPort 47600 -RemoteAddress LocalSubnet -Action Allow
    ```
 
-8. Pair. On the PC run `roamer-agent pair`, and on the client, with the PC's
+8. Pair. On the PC run `roamer agent pair`, and on the client, with the PC's
    address from `ipconfig`:
 
    ```sh
@@ -276,20 +276,20 @@ By hand:
 
 ```powershell
 Stop-Service RoamerAgent
-Copy-Item "$HOME\Downloads\roamer-agent.exe" 'C:\Program Files\Roamer\'
+Copy-Item "$HOME\Downloads\roamer.exe" 'C:\Program Files\Roamer\'
 Start-Service RoamerAgent
 ```
 
 ## Remove everything
 
 Save your work first. **Undo** in the window does it, or, as administrator,
-`roamer-agent setup --undo`. Both turn off Remote Desktop only if the setup has turned it
+`roamer agent setup --undo`. Both turn off Remote Desktop only if the setup has turned it
 on. If you have set it up by hand, in PowerShell as administrator:
 
 ```powershell
-Set-Alias roamer-agent 'C:\Program Files\Roamer\roamer-agent.exe'
-roamer-agent apps                               # a star marks what is published
-roamer-agent unpublish notepad                  # every app with a star
+Set-Alias roamer 'C:\Program Files\Roamer\roamer.exe'
+roamer agent apps                               # a star marks what is published
+roamer agent unpublish notepad                  # every app with a star
 Stop-Service RoamerAgent
 sc.exe delete RoamerAgent
 Remove-NetFirewallRule -DisplayName 'Roamer agent'

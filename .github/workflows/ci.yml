@@ -65,9 +65,9 @@ jobs:
           check crates/gui/Cargo.toml -p roamer-gui
       - name: Build the programs for Linux
         run: |
-          cargo build --locked --release -p roamer-cli -p roamer-agent -p roamer-gui -p roamer-viewer
+          cargo build --locked --release -p roamer-cli -p roamer-gui -p roamer-viewer
           mkdir programs
-          cp target/release/{roamer,roamer-agent,roamer-gui,roamer-viewer} programs/
+          cp target/release/{roamer,roamer-gui,roamer-viewer} programs/
       - uses: actions/upload-artifact@v7
         with:
           name: part-linux
@@ -168,7 +168,7 @@ jobs:
             target
           key: end-to-end-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: end-to-end-
-      - run: cargo build --locked -p roamer-agent -p roamer-cli -p roamer-viewer -p roamer-gui --features roamer-gui/driver
+      - run: cargo build --locked -p roamer-cli -p roamer-viewer -p roamer-gui --features roamer-gui/driver
       - run: dev/compositor/build.sh build --locked -p roamer-compositor
       # At the same time they would be too slow for the few cores here.
       - name: Test the parts one by one
@@ -238,9 +238,9 @@ jobs:
           if-no-files-found: error
       - name: Build the programs for Windows
         run: |
-          dev/windows/build.sh build --locked --release -p roamer-cli -p roamer-agent -p roamer-viewer
+          dev/windows/build.sh build --locked --release -p roamer-cli -p roamer-viewer
           mkdir programs
-          cp target/windows/x86_64-pc-windows-gnu/release/{roamer,roamer-agent,roamer-viewer}.exe programs/
+          cp target/windows/x86_64-pc-windows-gnu/release/{roamer,roamer-viewer}.exe programs/
       - uses: actions/upload-artifact@v7
         with:
           name: part-windows
@@ -404,9 +404,9 @@ jobs:
         shell: pwsh
         run: |
           function Expect($what, $is) { if (-not $is) { Write-Error $what; exit 1 } }
-          $installed = "$env:ProgramFiles\Roamer\roamer-agent.exe"
+          $installed = "$env:ProgramFiles\Roamer\roamer.exe"
           foreach ($time in 1, 2) {
-            Roamer\roamer-agent.exe setup --yes --stream on --remote-desktop off
+            Roamer\roamer.exe agent setup --yes --stream on --remote-desktop off
             Expect "the setup works" ($LASTEXITCODE -eq 0)
             Expect "the service runs" ((Get-Service RoamerAgent).Status -eq 'Running')
           }
@@ -415,11 +415,11 @@ jobs:
           $rule = Get-NetFirewallRule -DisplayName 'Roamer agent'
           Expect "one rule in the firewall" (@($rule).Count -eq 1)
           Expect "only for the own network" (($rule | Get-NetFirewallAddressFilter).RemoteAddress -eq 'LocalSubnet')
-          & $installed apps
+          & $installed agent apps
           Expect "it finds the apps" ($LASTEXITCODE -eq 0)
-          & $installed stream | Tee-Object -Variable said
+          & $installed agent stream | Tee-Object -Variable said
           Expect "the choice counts" ("$said" -match 'without the Windows password')
-          Roamer\roamer-agent.exe setup --undo --yes
+          Roamer\roamer.exe agent setup --undo --yes
           Expect "it can be undone" ($LASTEXITCODE -eq 0)
           Expect "no service" (-not (Get-Service RoamerAgent -ErrorAction SilentlyContinue))
           Expect "no rule" (-not (Get-NetFirewallRule -DisplayName 'Roamer agent' -ErrorAction SilentlyContinue))

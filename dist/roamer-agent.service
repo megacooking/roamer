@@ -3,7 +3,7 @@
 Description=Runs apps for paired Roamer clients
 
 [Service]
-ExecStart=%h/.local/bin/roamer-agent serve
+ExecStart=%h/.local/bin/roamer agent serve
 Restart=on-failure
 # The agent ends its sessions itself, apps first. systemd ends what is left.
 KillMode=mixed

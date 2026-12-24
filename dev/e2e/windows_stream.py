@@ -96,7 +96,7 @@ def pasted():
 wine_host.shortcut("Notepad", r"C:\windows\notepad.exe")
 about = agent("setup")
 assert "Copies the programs to" in about and "no terminal" in about, about
-assert not os.path.exists(wine_host.HOME + "/roamer-agent.exe")
+assert not os.path.exists(wine_host.HOME + "/roamer.exe")
 set_up = ["setup", "--yes", "--stream", "on", "--remote-desktop", "off", "--account", r"PC\me"]
 for _ in range(2):
     assert "The agent runs" in agent(*set_up)

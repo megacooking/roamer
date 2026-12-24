@@ -780,7 +780,7 @@ def window():
 
 # Stands in for systemd, which the container does not have.
 SYSTEMCTL = """#!/bin/sh
-agent="/bin-debug/roamer-agent --state /tmp/own"
+agent="/bin-debug/roamer agent --state /tmp/own"
 case $2 in
 show)
 	echo LoadState=loaded
@@ -802,9 +802,9 @@ daemon-reload) if [ -e $unit ]; then touch $state/loaded; else rm -f $state/*; f
 show)
 	[ -e $state/loaded ] && echo LoadState=loaded || echo LoadState=not-found
 	[ -e $state/enabled ] && echo UnitFileState=enabled || echo UnitFileState=disabled
-	pgrep -f "roamer-agent serve" >/dev/null && echo ActiveState=active || echo ActiveState=inactive ;;
-enable) [ -e $state/loaded ] || { echo "no such unit" >&2; exit 1; }; touch $state/enabled; pgrep -f "roamer-agent serve" >/dev/null || start ;;
-disable) rm -f $state/enabled; pkill -f "roamer-agent serve"; sleep 1 ;;
+	pgrep -f "roamer agent serve" >/dev/null && echo ActiveState=active || echo ActiveState=inactive ;;
+enable) [ -e $state/loaded ] || { echo "no such unit" >&2; exit 1; }; touch $state/enabled; pgrep -f "roamer agent serve" >/dev/null || start ;;
+disable) rm -f $state/enabled; pkill -f "roamer agent serve"; sleep 1 ;;
 *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 """
@@ -820,7 +820,7 @@ def setup():
     os.chmod("/tmp/bin/systemctl", 0o755)
     os.environ["PATH"] = f"/tmp/bin:{os.environ['PATH']}"
     os.makedirs("/tmp/download/licenses")
-    names = ["roamer", "roamer-agent", "roamer-compositor", "roamer-gui", "roamer-viewer"]
+    names = ["roamer", "roamer-compositor", "roamer-gui", "roamer-viewer"]
     for name in names:
         shutil.copy(f"/{'bin-host' if name == 'roamer-compositor' else 'bin-debug'}/{name}", "/tmp/download")
     with open("/tmp/download/licenses/ROAMER.txt", "w") as file:
@@ -870,14 +870,14 @@ def setup():
     gui.click("id:next")
     gui.wait("label:Stop…")
     gui.shot("9-this-computer")
-    listed = subprocess.run([f"{bin}/roamer-agent", "apps"], capture_output=True, text=True, check=True).stdout
+    listed = subprocess.run([f"{bin}/roamer", "agent", "apps"], capture_output=True, text=True, check=True).stdout
     assert "Roamer" in listed, listed
     passed("the agent runs as a service after one more click")
 
-    setup = lambda program, *more: subprocess.run([f"/tmp/download/{program}", "setup", *more], capture_output=True, text=True)
-    refused = setup("roamer", "--undo", "--yes")
+    setup = lambda role, *more: subprocess.run(["/tmp/download/roamer", *role, "setup", *more], capture_output=True, text=True)
+    refused = setup([], "--undo", "--yes")
     assert refused.returncode and "Undo that first" in refused.stderr, refused
-    assert "no terminal" in setup("roamer-agent", "--undo").stderr
+    assert "no terminal" in setup(["agent"], "--undo").stderr
     gui.click('label:"Set up Roamer"')
     gui.click('role:button label:"Let others use apps of this computer"')
     gui.click("id:undo")
@@ -886,7 +886,7 @@ def setup():
     gui.wait("id:set-up-now")
     assert not os.path.exists(unit) and os.path.exists(f"{bin}/roamer")
     assert not os.path.exists("/tmp/state/roamer/agent")
-    assert subprocess.run(["pgrep", "-f", "roamer-agent serve"], **quiet).returncode == 1
+    assert subprocess.run(["pgrep", "-f", "roamer agent serve"], **quiet).returncode == 1
     gui.click("label:Back")
     gui.click('role:button label:"Use apps from another computer"')
     gui.click("id:undo")
@@ -898,12 +898,12 @@ def setup():
     gui.close()
 
     for _ in range(2):
-        done = setup("roamer-agent", "--yes")
+        done = setup(["agent"], "--yes")
         print(done.stdout, done.stderr, flush=True)
         assert done.returncode == 0 and os.path.exists(unit)
-    done = setup("roamer-agent", "--undo", "--yes")
+    done = setup(["agent"], "--undo", "--yes")
     assert done.returncode == 0 and not os.path.exists(unit), done
-    done = setup("roamer", "--undo", "--yes")
+    done = setup([], "--undo", "--yes")
     assert done.returncode == 0 and not os.path.exists(entry), done
     passed("the commands do the same")
 
@@ -926,7 +926,7 @@ def owner():
     me = open("/etc/hostname").read().strip()
 
     def published():
-        listed = subprocess.run(["/bin-debug/roamer-agent", "--state", "/tmp/own", "apps"], capture_output=True, text=True)
+        listed = subprocess.run(["/bin-debug/roamer", "agent", "--state", "/tmp/own", "apps"], capture_output=True, text=True)
         return re.findall(r"^\* (\S+)  ", listed.stdout, re.M)
 
     # A computer without a single font. The window brings its own.

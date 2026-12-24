@@ -3,7 +3,7 @@
 Runs apps on another computer and shows each of their windows on your desktop.
 
 - **One download** for Linux and one for Windows. It has everything for both sides, and sets itself up.
-- **With the mouse** in the window of Roamer, or with the commands `roamer` and `roamer-agent`.
+- **With the mouse** in the window of Roamer, or with the command `roamer`.
 - **Linux hosts** can run Wayland and X11 apps and games. Each app gets a hidden session of its own, so the host needs no desktop.
 - **Windows hosts** show their apps with Remote Desktop, which needs Windows Pro, or with Roamer's own way, which does not. See [docs/windows-host.md](docs/windows-host.md).
 
@@ -33,7 +33,7 @@ once Roamer is in your menu.
 what they change, and ask first. `--undo` undoes it:
 
 ```sh
-./roamer-agent setup           # on the computer with the apps. On Windows as administrator
+./roamer agent setup           # on the computer with the apps. On Windows as administrator
 ./roamer setup                 # on the one that shows them
 ```
 
@@ -73,7 +73,7 @@ The window does this, too. On the host, ask for a code. It works once, for 5 min
 you need a new one.
 
 ```sh
-roamer-agent pair
+roamer agent pair
 ```
 
 On the client, enter it. `ADDRESS` is the name or the IP address of the host, and
@@ -144,7 +144,7 @@ faster network.
 
 ## The window
 
-`roamer-gui` uses the same files as the two commands, so you can mix them.
+`roamer-gui` uses the same files as the command `roamer`, so you can mix them.
 
 - **Other computers**, at the left: pair with one, launch its apps, show them
   again, disconnect and end them.
@@ -163,12 +163,12 @@ To end the trust between two computers, do both:
 
 ```sh
 roamer forget HOST                     # on the client. Also deletes a saved password
-roamer-agent clients                   # on the host, shows a fingerprint for each client
-roamer-agent unpair FINGERPRINT        # on the host
+roamer agent clients                   # on the host, shows a fingerprint for each client
+roamer agent unpair FINGERPRINT        # on the host
 ```
 
 To remove the programs, open **Set up Roamer** in the window and click **Undo**, or run
-`roamer-agent setup --undo` and `roamer setup --undo`. The first also forgets the
+`roamer agent setup --undo` and `roamer setup --undo`. The first also forgets the
 paired computers. The second keeps the key of the client and the hosts that it has
 paired. On Linux, this deletes them:
 

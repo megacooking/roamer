@@ -164,7 +164,7 @@ impl Form for PairForm {
 impl Render for PairForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let steps = "On the other computer, open Roamer, choose \"This computer\" and get a \
-                     pairing code. Or run there: roamer-agent pair";
+                     pairing code. Or run there: roamer agent pair";
         let pair = main_button("pair", "Pair")
             .loading(self.working)
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));

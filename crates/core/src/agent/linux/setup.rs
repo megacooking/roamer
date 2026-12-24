@@ -15,7 +15,7 @@ use crate::agent::directory;
 
 pub const UNIT: &str = "roamer-agent.service";
 const UNIT_FILE: &str = include_str!("../../../../../dist/roamer-agent.service");
-const PROGRAMS: [&str; 2] = ["roamer-agent", "roamer-compositor"];
+const PROGRAMS: [&str; 2] = ["roamer", "roamer-compositor"];
 /// The packages of Debian trixie that have the libraries that the compositor needs itself.
 const LIBRARIES: [(&str, &str); 4] = [
     ("libavcodec.so", "libavcodec61"),
@@ -308,10 +308,10 @@ mod tests {
         let started = UNIT_FILE
             .lines()
             .find(|line| line.starts_with("ExecStart="));
-        let place = Programs::for_user().unwrap().path("roamer-agent");
+        let place = Programs::for_user().unwrap().path("roamer");
         let home = base().unwrap().home_dir().display().to_string();
         let place = place.display().to_string().replace(&home, "%h");
-        assert_eq!(started.unwrap(), format!("ExecStart={place} serve"));
+        assert_eq!(started.unwrap(), format!("ExecStart={place} agent serve"));
     }
 
     #[test]

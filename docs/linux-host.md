@@ -5,7 +5,7 @@ agent as root. It refuses.
 
 1. Get [the download](../README.md#set-up), unpack it, and start `roamer-gui`. Choose
    **Let others use apps of this computer**. On a computer without a desktop, run
-   `./roamer-agent setup` instead.
+   `./roamer agent setup` instead.
 2. It lists what the computer needs. Click **Set up**. That copies the programs to
    `~/.local/bin` and adds a service to your account. It changes nothing outside of it.
 3. Packages, the firewall and staying on without a login need root. For each of them
@@ -60,8 +60,8 @@ The compositor shows the windows of the apps. The agent looks for it in its own
 directory.
 
 ```sh
-cargo build --release -p roamer-agent -p roamer-compositor
-install -D -t ~/.local/bin target/release/roamer-agent target/release/roamer-compositor
+cargo build --release -p roamer-cli -p roamer-compositor
+install -D -t ~/.local/bin target/release/roamer target/release/roamer-compositor
 install -D -m 644 dist/roamer-agent.service ~/.config/systemd/user/roamer-agent.service
 systemctl --user daemon-reload
 systemctl --user enable --now roamer-agent
@@ -86,8 +86,8 @@ sudo ufw allow proto udp from 192.168.1.0/24 to any port 47600   # your own netw
 ## Choose the apps
 
 ```sh
-roamer-agent apps
-roamer-agent publish org.kde.kate firefox-esr
+roamer agent apps
+roamer agent publish org.kde.kate firefox-esr
 ```
 
 Clients see and start only what you publish. **A terminal or a file manager can
@@ -102,9 +102,9 @@ Videos and games are sent as H.264. By default the agent takes the first encoder
 that works on this computer. To see all of them, and to choose another one:
 
 ```sh
-roamer-agent encoder
-roamer-agent encoder nvenc
-roamer-agent encoder auto              # back to the default
+roamer agent encoder
+roamer agent encoder nvenc
+roamer agent encoder auto              # back to the default
 ```
 
 | Name | What encodes |
@@ -128,7 +128,7 @@ Put options into the service with `systemctl --user edit roamer-agent`:
 ```ini
 [Service]
 ExecStart=
-ExecStart=%h/.local/bin/roamer-agent serve --scale 150
+ExecStart=%h/.local/bin/roamer agent serve --scale 150
 ```
 
 - `--scale 150` makes text larger for a client with a high-resolution screen.
@@ -165,21 +165,22 @@ restart it, and the setup shows the command. By hand, build both programs again.
 work first:
 
 ```sh
-cargo build --release -p roamer-agent -p roamer-compositor
+cargo build --release -p roamer-cli -p roamer-compositor
 systemctl --user stop roamer-agent
-install -D -t ~/.local/bin target/release/roamer-agent target/release/roamer-compositor
+install -D -t ~/.local/bin target/release/roamer target/release/roamer-compositor
 systemctl --user start roamer-agent
 ```
 
 ## Remove everything
 
 This ends all sessions. Save your work first. The setup undoes itself, with **Undo** in the
-window or with `roamer-agent setup --undo`. By hand:
+window or with `roamer agent setup --undo`. By hand:
 
 ```sh
 systemctl --user disable --now roamer-agent
 rm ~/.config/systemd/user/roamer-agent.service
-rm ~/.local/bin/roamer-agent ~/.local/bin/roamer-compositor
+rm ~/.local/bin/roamer-compositor
+rm ~/.local/bin/roamer                 # not if you also use apps of other computers here
 rm -rf ~/.config/systemd/user/roamer-agent.service.d
 systemctl --user daemon-reload
 rm -r ~/.local/state/roamer/agent      # the key, the paired clients and the list of apps

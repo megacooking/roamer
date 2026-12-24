@@ -36,7 +36,7 @@ about 4 GB. The programs end up in `target/windows/x86_64-pc-windows-gnu/release
 
 ```sh
 dev/container/build-rootfs.sh windows
-dev/windows/build.sh build --release -p roamer-cli -p roamer-viewer -p roamer-agent
+dev/windows/build.sh build --release -p roamer-cli -p roamer-viewer
 ```
 
 The window can only be built on Windows, because that needs `fxc.exe` from the Windows
@@ -101,7 +101,7 @@ Do these in order with a Linux host, and note everything that differs. Then do s
 5. With a Windows host, launch an app and enter the password. Launch another one.
    **It does not ask a second time.**
 6. If this computer is a host, open **This computer** and click **Open as
-   administrator**. Compare it with `roamer-agent apps` and `roamer-agent clients`.
+   administrator**. Compare it with `roamer agent apps` and `roamer agent clients`.
 
 ### If something fails
 
@@ -126,4 +126,4 @@ What is left is FreeRDP and the key of this client:
 Remove-Item "$env:LOCALAPPDATA\roamer" -Recurse
 ```
 
-On each host, end the trust with `roamer-agent clients` and `roamer-agent unpair`.
+On each host, end the trust with `roamer agent clients` and `roamer agent unpair`.

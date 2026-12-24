@@ -58,13 +58,7 @@ impl fmt::Display for Step {
     }
 }
 
-const ALL: [&str; 5] = [
-    "roamer",
-    "roamer-gui",
-    "roamer-viewer",
-    "roamer-agent",
-    "roamer-compositor",
-];
+const ALL: [&str; 4] = ["roamer", "roamer-gui", "roamer-viewer", "roamer-compositor"];
 /// The folder with the licences of the programs in the download.
 const LICENCES: &str = "licenses";
 

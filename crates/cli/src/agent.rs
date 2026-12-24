@@ -1,4 +1,4 @@
-//! The `roamer-agent` command.
+//! `roamer agent`: the side that runs the apps.
 
 use std::{
     io::{IsTerminal, Write},
@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 #[cfg(target_os = "linux")]
 use roamer_core::agent::linux::{LinuxBackend, Options, compositor, setup};
 #[cfg(windows)]
@@ -23,13 +23,23 @@ use roamer_protocol::{
 };
 use tracing_subscriber::EnvFilter;
 
+#[cfg(any(target_os = "linux", windows))]
+use crate::confirm;
+
 /// Lets paired computers run apps on this one.
-#[derive(Parser)]
-#[command(version)]
-struct Arguments {
+#[derive(Args)]
+pub struct Arguments {
     /// Where the agent keeps its key, its paired clients and its published apps
-    #[arg(long, global = true, value_name = "DIRECTORY")]
-    state: Option<PathBuf>,
+    #[arg(
+        id = "agent state",
+        long = "state",
+        global = true,
+        value_name = "DIRECTORY"
+    )]
+    pub state: Option<PathBuf>,
+    /// Only takes the place of the client's `--state`. Otherwise clap would add that here.
+    #[arg(id = "state", long = "client-state", hide = true)]
+    _client: Option<PathBuf>,
     /// How to run apps
     #[arg(long, global = true, hide = true, default_value = DEFAULT_BACKEND)]
     backend: BackendKind,
@@ -144,7 +154,7 @@ enum Command {
         #[cfg(windows)]
         #[arg(long)]
         account: Option<Account>,
-        /// Let clients use apps without the Windows password. See: roamer-agent stream
+        /// Let clients use apps without the Windows password. See: roamer agent stream
         /// [default: as before, or off]
         #[cfg(windows)]
         #[arg(long)]
@@ -170,8 +180,7 @@ enum Command {
     },
 }
 
-fn main() -> Result<()> {
-    let arguments = Arguments::parse();
+pub fn main(arguments: Arguments) -> Result<()> {
     let state = match &arguments.state {
         Some(chosen) => chosen.clone(),
         None => directory::default().context("could not find your home directory. Use --state")?,
@@ -314,22 +323,10 @@ fn set_up(command: Command) -> Result<()> {
         return Ok(());
     }
     println!("The agent runs. Next:");
-    println!("  See the apps:       roamer-agent apps");
-    println!("  Choose some:        roamer-agent publish APP");
-    println!("  Pair a computer:    roamer-agent pair");
+    println!("  See the apps:       roamer agent apps");
+    println!("  Choose some:        roamer agent publish APP");
+    println!("  Pair a computer:    roamer agent pair");
     Ok(())
-}
-
-#[cfg(any(target_os = "linux", windows))]
-fn confirm(question: &str) -> Result<bool> {
-    if !std::io::stdin().is_terminal() {
-        bail!("this needs a yes, and there is no terminal to ask on. See --help");
-    }
-    print!("{question}");
-    std::io::stdout().flush()?;
-    let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer)?;
-    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
 #[cfg(windows)]
@@ -392,12 +389,12 @@ fn allow_streaming(store: &Store, allow: Option<Switch>) -> Result<()> {
              screen, so whoever sits here sees them and what the client does in them. The \
              client also sees windows of these apps that you have opened here yourself.\n\n\
              The clients choose it with: roamer launch HOST APP --backend stream\n\
-             Turn it off with: roamer-agent stream off"
+             Turn it off with: roamer agent stream off"
         );
     } else {
         println!(
             "Clients need the Windows password to use apps here. Turn on the way without it \
-             with: roamer-agent stream on"
+             with: roamer agent stream on"
         );
     }
     Ok(())
@@ -412,7 +409,7 @@ async fn choose_encoder(store: &Store, backend: &dyn Backend, name: Option<Strin
         Some(name) => {
             let known = encoders.iter().find(|encoder| encoder.name == name);
             let encoder = known.with_context(|| {
-                format!("there is no encoder \"{name}\". List them with: roamer-agent encoder")
+                format!("there is no encoder \"{name}\". List them with: roamer agent encoder")
             })?;
             if let Some(problem) = &encoder.problem {
                 bail!("{name} does not work here: {problem}");
@@ -441,7 +438,7 @@ async fn choose_encoder(store: &Store, backend: &dyn Backend, name: Option<Strin
         }
     }
     println!(
-        "\n* encodes the video of apps that start from now on. Choose with: roamer-agent encoder NAME"
+        "\n* encodes the video of apps that start from now on. Choose with: roamer agent encoder NAME"
     );
     Ok(())
 }
@@ -503,7 +500,7 @@ async fn apps(store: &Store, backend: &dyn Backend) -> Result<()> {
     {
         println!("? {gone:<40} (published, but not installed)");
     }
-    println!("\n* means published. Publish an app with: roamer-agent publish APP");
+    println!("\n* means published. Publish an app with: roamer agent publish APP");
     Ok(())
 }
 
@@ -513,7 +510,7 @@ async fn publish(store: &Store, backend: &dyn Backend, apps: Vec<AppId>) -> Resu
         .iter()
         .find(|id| installed.iter().all(|app| app.id != **id))
     {
-        bail!("there is no app \"{missing}\". List them with: roamer-agent apps");
+        bail!("there is no app \"{missing}\". List them with: roamer agent apps");
     }
     for app in apps {
         backend.publish(&app).await?;
@@ -547,7 +544,7 @@ fn pair(store: &Store) -> Result<()> {
 fn clients(store: &Store) -> Result<()> {
     let clients = store.clients()?;
     if clients.is_empty() {
-        println!("No client is paired. Pair one with: roamer-agent pair");
+        println!("No client is paired. Pair one with: roamer agent pair");
     }
     for client in clients {
         println!("{}  {}", client.fingerprint, client.name);

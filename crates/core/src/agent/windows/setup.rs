@@ -1,7 +1,7 @@
 //! Installs the agent as a service for the whole PC, and undoes that.
 //!
 //! All of it needs an administrator. The window has no such rights, so it starts
-//! `roamer-agent setup` with them, and Windows asks the user once.
+//! `roamer agent setup` with them, and Windows asks the user once.
 #![allow(unsafe_code)]
 
 use std::{
@@ -57,7 +57,7 @@ use super::{
 use crate::agent::{directory, store::Store};
 
 const DISPLAY_NAME: &str = "Roamer agent";
-const NEEDED: [&str; 1] = ["roamer-agent"];
+const NEEDED: [&str; 1] = ["roamer"];
 /// Without a window of its own.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const STOP_TIME: Duration = Duration::from_secs(30);
@@ -146,7 +146,7 @@ pub fn steps(choices: &Choices) -> io::Result<Vec<Step>> {
         let is_done = programs.are_ready(&NEEDED) && service_runs();
         (about, if is_done { State::Done } else { State::Open })
     } else {
-        let about = "This download lacks roamer-agent. Unpack all of it into one folder.";
+        let about = "This download lacks roamer. Unpack all of it into one folder.";
         (about.to_owned(), State::Yours(None))
     };
     let mut steps = vec![
@@ -286,7 +286,7 @@ fn start_service(manager: &ServiceManager, program: &Path) -> io::Result<()> {
         start_type: ServiceStartType::AutoStart,
         error_control: ServiceErrorControl::Normal,
         executable_path: program.to_owned(),
-        launch_arguments: vec!["service".into()],
+        launch_arguments: vec!["agent".into(), "service".into()],
         dependencies: Vec::new(),
         account_name: None,
         account_password: None,
@@ -326,7 +326,7 @@ pub fn set_up(choices: &Choices) -> io::Result<()> {
     }
     let programs = programs()?;
     if !programs.missing(&NEEDED).is_empty() {
-        let text = "this download lacks roamer-agent. Unpack all of it into one folder";
+        let text = "this download lacks roamer. Unpack all of it into one folder";
         return Err(io::Error::other(text));
     }
     let state = state()?;
@@ -359,8 +359,8 @@ pub fn set_up(choices: &Choices) -> io::Result<()> {
         }
     }
     open_firewall()?;
-    let agent = programs.path("roamer-agent");
-    start_service(&manager, &agent).map_err(doing("start the service"))
+    let program = programs.path("roamer");
+    start_service(&manager, &program).map_err(doing("start the service"))
 }
 
 /// Forgets the paired computers. The apps that are shown go on.
@@ -450,9 +450,9 @@ fn pipe_path(name: &str) -> String {
 
 /// Does [`set_up`] as administrator, or [`undo`] without choices.
 pub async fn as_administrator(choices: Option<Choices>) -> io::Result<()> {
-    let agent = env::current_exe()?.with_file_name("roamer-agent.exe");
-    if !agent.is_file() {
-        let text = "this download lacks roamer-agent. Unpack all of it into one folder";
+    let program = env::current_exe()?.with_file_name("roamer.exe");
+    if !program.is_file() {
+        let text = "this download lacks roamer. Unpack all of it into one folder";
         return Err(io::Error::other(text));
     }
     // The other program has no terminal, so it says here what went wrong.
@@ -463,7 +463,7 @@ pub async fn as_administrator(choices: Option<Choices>) -> io::Result<()> {
         .max_instances(1)
         .access_outbound(false)
         .create(pipe_path(&name))?;
-    let mut arguments = format!("setup --yes --report {name}");
+    let mut arguments = format!("agent setup --yes --report {name}");
     match choices {
         None => arguments += " --undo",
         Some(choices) => {
@@ -479,7 +479,7 @@ pub async fn as_administrator(choices: Option<Choices>) -> io::Result<()> {
             );
         }
     }
-    let start = move || start_as_administrator(&agent, &arguments, false);
+    let start = move || start_as_administrator(&program, &arguments, false);
     let process = tokio::task::spawn_blocking(start).await??;
     let handle = process.as_raw_handle() as isize;
     let ended = tokio::task::spawn_blocking(move || {

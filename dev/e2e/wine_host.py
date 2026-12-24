@@ -32,8 +32,8 @@ def wine(*arguments):
 
 
 def agent(*arguments):
-    text = wine("/bin-win/roamer-agent.exe", *arguments)
-    print(f"> roamer-agent {' '.join(arguments)}\n{text}", flush=True)
+    text = wine("/bin-win/roamer.exe", "agent", *arguments)
+    print(f"> roamer agent {' '.join(arguments)}\n{text}", flush=True)
     return text
 
 
@@ -74,8 +74,8 @@ s.Save
 
 
 def start_service():
-    shutil.copy("/bin-win/roamer-agent.exe", HOME)
-    wine("sc", "create", "RoamerAgent", "binPath=", '"C:\\Program Files\\Roamer\\roamer-agent.exe" service')
+    shutil.copy("/bin-win/roamer.exe", HOME)
+    wine("sc", "create", "RoamerAgent", "binPath=", '"C:\\Program Files\\Roamer\\roamer.exe" agent service')
     time.sleep(1)
     wine("sc", "start", "RoamerAgent")
     wait_for_service()

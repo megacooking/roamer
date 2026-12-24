@@ -32,7 +32,7 @@ use crate::agent::{backend::BackendError, store::Store};
 
 /// The line in the log of the other program that says that it is ready.
 pub const READY: &str = "ready";
-/// The name of the command for it.
+/// The name of the command for it, after `agent`.
 pub const COMMAND: &str = "show-apps";
 /// How long a program may take to hand over to another one.
 const HANDS_OVER: Duration = Duration::from_secs(5);
@@ -157,7 +157,7 @@ impl Streamed {
     pub async fn show(self: &Arc<Self>) -> Result<Shows, BackendError> {
         let failed = failed("show the apps");
         let pipes = Pipes::new(&self.user).map_err(&failed)?;
-        let mut arguments = format!("{COMMAND} {}", pipes.name());
+        let mut arguments = format!("agent {COMMAND} {}", pipes.name());
         for it in self.apps() {
             // A path cannot contain quotes.
             arguments += &format!(" {} \"{}\"", it.job.name(), it.path);

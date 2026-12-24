@@ -12,7 +12,7 @@ fi
 as_dev() {
 	$become env -i PATH="$PATH" LANG=C.UTF-8 USER=dev LOGNAME=dev HOME=/tmp/home XDG_RUNTIME_DIR=/run/user/1000 "$@"
 }
-agent=/bin-debug/roamer-agent
+agent="/bin-debug/roamer agent"
 # A new home every time. Apps remember things from one run to the next.
 install -d -o $owner -g $owner -m 700 /run/user/1000 /tmp/home
 chmod 755 /run/user

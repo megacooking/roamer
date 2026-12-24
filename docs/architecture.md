@@ -3,7 +3,7 @@
 ```
  your computer                                 the host
  ┌────────────────────────────┐                ┌──────────────────────────────┐
- │ roamer                     │      QUIC      │ roamer-agent                 │
+ │ roamer                     │      QUIC      │ roamer agent                 │
  │   client core ─────────────┼────────────────┼─ checks ── backend           │
  │      │ pipe, or            │  UDP 47600     │               │ Unix socket  │
  │      │ 127.0.0.1:random    │                │               │              │
@@ -14,7 +14,7 @@
 Backends and viewers are programs in processes of their own. On Linux the backend is
 `roamer-compositor`, which is built from the libraries Smithay (Wayland), IronRDP
 (RDP) and FFmpeg (video). On Windows it is Remote Desktop or, if the owner allows it,
-`roamer-agent` itself in the session of the user. There are two viewers:
+`roamer agent` itself in the session of the user. There are two viewers:
 `roamer-viewer` on Windows and on a Wayland desktop, and FreeRDP for the rest, as
 `xfreerdp3` on Linux and as `sdl-freerdp.exe` on Windows. This project contains no
 cryptography.
@@ -22,14 +22,13 @@ cryptography.
 | Crate | What it does |
 |---|---|
 | `roamer-protocol` | Messages, QUIC with pinned certificates, pairing |
-| `roamer-agent` | The command `roamer-agent` |
+| `roamer-core` | Both sides: the modules `client` and `agent`. All access checks are in `agent/server.rs` |
 | `roamer-compositor` | Runs Linux apps, and sends their windows to either viewer |
 | `roamer-windows-host` | Sends the windows of apps on a Windows desktop to `roamer-viewer` |
 | `roamer-viewer` | Shows the windows of a host on Windows or a Wayland desktop |
 | `roamer-windows-desktop` | What the two above share about Windows |
 | `roamer-setup` | Copies the programs to their place, and undoes that |
-| `roamer-core` | Both sides of Roamer, in the modules `client` and `agent`. All access checks are in `agent/server.rs` |
-| `roamer-cli` | The command `roamer` |
+| `roamer-cli` | The command `roamer` for both sides |
 | `roamer-gui` | The window for both sides |
 
 ## Protocol
@@ -114,7 +113,7 @@ turns it on, because the client needs no Windows password for it. See
 [Without Remote Desktop](#without-remote-desktop).
 
 **The setup on Windows** needs an administrator, but the window does not run as one. It
-starts `roamer-agent setup` with these rights, and Windows asks the user. That program
+starts `roamer agent setup` with these rights, and Windows asks the user. That program
 does nothing but the setup, and says through a pipe how it went. The window checks that
 the answer comes from the process that it has started. The service runs from
 `C:\Program Files`, where only administrators can write. Whoever can write to the folder
@@ -314,7 +313,7 @@ the session of the user, as that user:
 
 - **Each app**, in a job object. So the agent knows all processes of the app, and can end
   them without touching anything else.
-- **`roamer-agent show-apps`**, for each connection. It sends the windows of the apps and
+- **`roamer agent show-apps`**, for each connection. It sends the windows of the apps and
   passes the input on. This is the crate `roamer-windows-host`.
 
 They talk through three named pipes with random names. Only the system, the
@@ -336,8 +335,8 @@ games.
 
 ## The window
 
-`roamer-gui` is made with GPUI and GPUI Kit. It links `roamer-core` for
-both sides, and adds nothing to the protocol.
+`roamer-gui` is made with GPUI and GPUI Kit. It links `roamer-core`
+for both sides, and adds nothing to the protocol.
 
 **Other computers.** While the page of a host is open, it asks that host for its
 apps and sessions every 3 seconds, over one connection. Each app that it shows has
@@ -345,14 +344,14 @@ a connection of its own, as with `roamer`. They belong to the program and not to
 the window, so they outlast it.
 
 **This computer.** The window reads and writes the files of the agent, as
-`roamer-agent publish` does, and the agent notices. It starts and stops the agent
+`roamer agent publish` does, and the agent notices. It starts and stops the agent
 through systemd or the service manager of Windows. There is no channel to the
 running agent, so there is none to protect. On Windows only an administrator can
 open these files, and so the page works only for one. It offers to open itself again as
 administrator, from `C:\Program Files`.
 
-**Setup.** The window calls `roamer-setup` for a client and the module
-`agent::setup` of `roamer-core` for a host, as `roamer setup` and `roamer-agent setup` do. Both look at the
+**Setup.** The window calls `roamer-setup` for a client and `roamer-core`'s module
+`agent` for a host, as `roamer setup` and `roamer agent setup` do. Both look at the
 computer first and list steps. A step is done, open, or only for the owner, and then it
 has the command. Files are replaced in one step, so an interrupted setup can be done
 again. The programs come from the folder of the window itself.

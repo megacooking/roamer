@@ -83,7 +83,7 @@ impl WindowsBackend {
             BackendError::Failed("the agent could not read its files".to_owned())
         })?;
         account.ok_or_else(|| {
-            let text = "the host has no account for its apps yet. Run there: roamer-agent account";
+            let text = "the host has no account for its apps yet. Run there: roamer agent account";
             BackendError::Failed(text.to_owned())
         })
     }

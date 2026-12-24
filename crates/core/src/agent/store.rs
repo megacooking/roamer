@@ -1,6 +1,6 @@
 //! What the agent remembers, in one directory that only this user can read.
 //!
-//! The `roamer-agent` commands and the running service share these files.
+//! The commands of `roamer agent` and the running service share these files.
 //! The service reads them for every request, so a change counts at once.
 
 use std::{

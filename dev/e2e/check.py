@@ -100,11 +100,11 @@ def nothing_left():
 
 
 def stop():
-    pid = output("pgrep", "-f", "roamer-agent serve").split()
+    pid = output("pgrep", "-f", "roamer agent serve").split()
     for one in pid:
         os.kill(int(one), signal.SIGTERM)
     end = time.time() + 15
-    while output("pgrep", "-f", "roamer-agent serve") and time.time() < end:
+    while output("pgrep", "-f", "roamer agent serve") and time.time() < end:
         time.sleep(0.1)
     return ([] if pid else ["the agent was not running"]) + nothing_left()
 

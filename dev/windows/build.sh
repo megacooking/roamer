@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build roamer-agent.exe and roamer.exe on Linux, in the container from:
+# Build roamer.exe and roamer-viewer.exe on Linux, in the container from:
 #
 #   dev/container/build-rootfs.sh windows
 #
