@@ -30,6 +30,7 @@ use crate::agent::{
 };
 
 pub mod account;
+pub mod directory;
 pub mod process;
 mod registry;
 pub mod service;

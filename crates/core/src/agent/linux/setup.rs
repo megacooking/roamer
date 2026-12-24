@@ -11,7 +11,7 @@ use std::{
 
 use roamer_setup::{Programs, State, Step, has, install_command, take_away};
 
-use crate::agent::directory;
+use crate::state::Side;
 
 pub const UNIT: &str = "roamer-agent.service";
 const UNIT_FILE: &str = include_str!("../../../../../dist/roamer-agent.service");
@@ -322,7 +322,7 @@ pub fn undo() -> io::Result<()> {
         fs::remove_file(&unit)?;
         systemctl(&["daemon-reload"])?;
     }
-    if let Some(state) = directory::default().filter(|state| state.is_dir()) {
+    if let Some(state) = Side::Agent.directory().filter(|state| state.is_dir()) {
         fs::remove_dir_all(state)?;
     }
     let programs = Programs::for_user()?;

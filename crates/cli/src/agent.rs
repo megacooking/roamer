@@ -10,11 +10,16 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 #[cfg(target_os = "linux")]
-use roamer_core::agent::linux::{LinuxBackend, Options, compositor, setup};
+use roamer_core::agent::linux::{LinuxBackend, Options, compositor};
+#[cfg(any(target_os = "linux", windows))]
+use roamer_core::agent::setup;
 #[cfg(windows)]
-use roamer_core::agent::windows::{WindowsBackend, account::Account, setup, streaming};
-use roamer_core::agent::{
-    backend::Backend, directory, fake::FakeBackend, server::Agent, store::Store,
+use roamer_core::agent::windows::{
+    WindowsBackend, account::Account, directory::prepare, streaming,
+};
+use roamer_core::{
+    agent::{backend::Backend, fake::FakeBackend, server::Agent, store::Store},
+    state::Side,
 };
 use roamer_protocol::{
     computer_name,
@@ -25,6 +30,7 @@ use tracing_subscriber::EnvFilter;
 
 #[cfg(any(target_os = "linux", windows))]
 use crate::confirm;
+use crate::directory;
 
 /// Lets paired computers run apps on this one.
 #[derive(Args)]
@@ -181,10 +187,7 @@ enum Command {
 }
 
 pub fn main(arguments: Arguments) -> Result<()> {
-    let state = match &arguments.state {
-        Some(chosen) => chosen.clone(),
-        None => directory::default().context("could not find your home directory. Use --state")?,
-    };
+    let state = directory(arguments.state.clone(), Side::Agent)?;
     #[cfg(any(target_os = "linux", windows))]
     if matches!(arguments.command, Command::Setup { .. }) {
         return set_up(arguments.command);
@@ -200,7 +203,7 @@ pub fn main(arguments: Arguments) -> Result<()> {
         return Ok(streaming::show_apps(pipes, apps)?);
     }
     #[cfg(windows)]
-    directory::prepare(&state, arguments.state.is_some())?;
+    prepare(&state, arguments.state.is_some())?;
     let log = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt()
         .with_env_filter(log)
@@ -333,7 +336,7 @@ fn set_up(command: Command) -> Result<()> {
 fn run_service(arguments: Arguments, state: PathBuf, listen: SocketAddr) -> Result<()> {
     let work = move |stopped: tokio::sync::oneshot::Receiver<()>| {
         let work = || -> Result<()> {
-            directory::prepare(&state, arguments.state.is_some())?;
+            prepare(&state, arguments.state.is_some())?;
             // A service has no terminal. The log starts again with the service.
             let log = std::fs::File::create(state.join("agent.log"))?;
             tracing_subscriber::fmt()

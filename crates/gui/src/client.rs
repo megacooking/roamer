@@ -3,11 +3,14 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, bail};
-use roamer_core::client::{
-    Client, ClientError,
-    hosts::{self, Host, Hosts, with_port},
-    logins::SavedLogin,
-    viewer::{ViewError, show, viewers},
+use roamer_core::{
+    client::{
+        Client, ClientError,
+        hosts::{Host, Hosts, with_port},
+        logins::SavedLogin,
+        viewer::{ViewError, show, viewers},
+    },
+    state::Side,
 };
 use roamer_protocol::{
     computer_name,
@@ -33,7 +36,7 @@ pub struct Offered {
 
 impl Me {
     pub fn open(state: Option<PathBuf>) -> Result<Self> {
-        let state = state.or_else(hosts::directory);
+        let state = state.or_else(|| Side::Client.directory());
         let hosts = Hosts::open(&state.context("could not find your home directory")?)?;
         let identity = Arc::new(hosts.identity()?);
         Ok(Self { hosts, identity })

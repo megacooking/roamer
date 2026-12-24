@@ -351,7 +351,7 @@ open these files, and so the page works only for one. It offers to open itself a
 administrator, from `C:\Program Files`.
 
 **Setup.** The window calls `roamer-setup` for a client and `roamer-core`'s module
-`agent` for a host, as `roamer setup` and `roamer agent setup` do. Both look at the
+`agent::setup` for a host, as `roamer setup` and `roamer agent setup` do. Both look at the
 computer first and list steps. A step is done, open, or only for the owner, and then it
 has the command. Files are replaced in one step, so an interrupted setup can be done
 again. The programs come from the folder of the window itself.

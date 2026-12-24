@@ -27,9 +27,12 @@ use socket2::{Domain, Socket, Type};
 use tokio::time::{sleep, timeout};
 use tracing::{info, warn};
 
-use crate::agent::{
-    backend::{Backend, BackendError},
-    store::{Client, Store, StoreError},
+use crate::{
+    agent::{
+        backend::{Backend, BackendError},
+        store::{Client, Store},
+    },
+    state::StoreError,
 };
 
 /// How long a client may take to send a request.

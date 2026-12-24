@@ -3,19 +3,24 @@
 use std::{net::UdpSocket, path::PathBuf, sync::Arc, time::SystemTime};
 
 use anyhow::{Context, Result};
-use roamer_core::agent::{
-    backend::{Backend, Encoder},
-    directory,
-    store::{Client, Store},
+#[cfg(windows)]
+use roamer_core::agent::windows::directory::prepare;
+use roamer_core::{
+    agent::{
+        backend::{Backend, Encoder},
+        store::{Client, Store},
+    },
+    state::Side,
 };
 use roamer_protocol::{
     message::{App, AppId},
     pairing::Offer,
 };
 
-pub use system::{Choices, is_set_up, set_up, setup_steps, undo_setup};
+pub use roamer_core::agent::setup::{Choices, is_set_up, steps as setup_steps};
 #[cfg(windows)]
 pub use system::{has_remote_desktop, open_as_administrator};
+pub use system::{set_up, undo_setup};
 
 #[cfg_attr(windows, path = "agent/windows.rs")]
 #[cfg_attr(not(windows), path = "agent/linux.rs")]
@@ -75,10 +80,10 @@ impl Agent {
     pub fn open(state: Option<PathBuf>) -> Result<Self> {
         #[cfg(windows)]
         let chosen = state.is_some();
-        let state = state.or_else(directory::default);
+        let state = state.or_else(|| Side::Agent.directory());
         let state = state.context("could not find your home directory")?;
         #[cfg(windows)]
-        directory::prepare(&state, chosen)?;
+        prepare(&state, chosen)?;
         let store = Store::open(&state)?;
         let backend = system::backend(&store);
         Ok(Self { store, backend })

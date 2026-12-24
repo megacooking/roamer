@@ -51,10 +51,10 @@ use windows_service::{
 
 use super::{
     account::Account,
-    registry, service,
+    directory, registry, service,
     system::{program_files, system_program},
 };
-use crate::agent::{directory, store::Store};
+use crate::{agent::store::Store, state::Side};
 
 const DISPLAY_NAME: &str = "Roamer agent";
 const NEEDED: [&str; 1] = ["roamer"];
@@ -316,7 +316,9 @@ fn doing(what: &'static str) -> impl Fn(io::Error) -> io::Error {
 }
 
 fn state() -> io::Result<PathBuf> {
-    directory::default().ok_or_else(|| io::Error::other("Windows does not say where programs go"))
+    Side::Agent
+        .directory()
+        .ok_or_else(|| io::Error::other("Windows does not say where programs go"))
 }
 
 /// Apps that are shown go on, but the agent forgets that it has started them.

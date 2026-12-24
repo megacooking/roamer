@@ -11,11 +11,14 @@ mod background;
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
-use roamer_core::client::{
-    Client, ClientError,
-    hosts::{self, Host, Hosts, with_port},
-    logins::{Login, SavedLogin},
-    viewer::{Backend, ViewError, ready, show, viewers},
+use roamer_core::{
+    client::{
+        Client, ClientError,
+        hosts::{Host, Hosts, with_port},
+        logins::{Login, SavedLogin},
+        viewer::{Backend, ViewError, ready, show, viewers},
+    },
+    state::Side,
 };
 use roamer_protocol::{
     computer_name,
@@ -179,6 +182,12 @@ fn parse(line: impl IntoIterator<Item = OsString>) -> Result<Arguments, clap::Er
     Ok(arguments)
 }
 
+/// Where a side of Roamer keeps its files, or wherever the user wants it to.
+fn directory(chosen: Option<PathBuf>, side: Side) -> Result<PathBuf> {
+    let directory = chosen.or_else(|| side.directory());
+    directory.context("could not find your home directory. Use --state")
+}
+
 async fn run(arguments: Arguments) -> Result<()> {
     let log = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
     tracing_subscriber::fmt()
@@ -187,8 +196,7 @@ async fn run(arguments: Arguments) -> Result<()> {
         // It would panic in the background, where nobody reads the log.
         .log_internal_errors(false)
         .init();
-    let state = arguments.state.or_else(hosts::directory);
-    let state = state.context("could not find your home directory. Use --state")?;
+    let state = directory(arguments.state, Side::Client)?;
     let hosts = Hosts::open(&state)?;
     match arguments.command {
         Command::Pair { address, name } => pair(&hosts, &address, name).await,

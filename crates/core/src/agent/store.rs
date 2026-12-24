@@ -10,8 +10,8 @@ use std::{
 };
 
 use roamer_protocol::{
-    files::{FileError, PrivateDirectory},
-    identity::{Fingerprint, Identity, IdentityError},
+    files::PrivateDirectory,
+    identity::{Fingerprint, Identity},
     message::AppId,
     pairing::{Code, Offer, Rejected},
 };
@@ -19,16 +19,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
 use crate::agent::windows::account::Account;
-
-#[derive(Debug, thiserror::Error)]
-pub enum StoreError {
-    #[error(transparent)]
-    File(#[from] FileError),
-    #[error(transparent)]
-    Identity(#[from] IdentityError),
-    #[error(transparent)]
-    Pairing(#[from] Rejected),
-}
+use crate::state::StoreError;
 
 /// A paired client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

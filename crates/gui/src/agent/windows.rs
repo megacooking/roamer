@@ -5,10 +5,10 @@ use std::{ffi::OsStr, io, sync::Arc};
 use anyhow::Result;
 use roamer_core::agent::{
     backend::Backend,
+    setup::{self, Choices},
     store::Store,
-    windows::{WindowsBackend, service::NAME, setup},
+    windows::{WindowsBackend, service::NAME},
 };
-use roamer_setup::Step;
 use tokio::task::spawn_blocking;
 use windows_service::{
     service::{Service as Handle, ServiceAccess, ServiceState},
@@ -19,14 +19,9 @@ use super::Service;
 use crate::work;
 
 pub use roamer_core::agent::windows::has_remote_desktop;
-pub use setup::{Choices, is_set_up};
 
 /// What Windows answers if there is no such service.
 const DOES_NOT_EXIST: i32 = 1060;
-
-pub fn setup_steps(choices: &Choices) -> io::Result<Vec<Step>> {
-    setup::steps(choices)
-}
 
 /// This window has no rights for it, so Windows asks the user.
 pub async fn set_up(choices: Choices) -> io::Result<()> {

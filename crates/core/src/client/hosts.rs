@@ -1,18 +1,14 @@
 //! The hosts this client is paired with.
 
-use std::{
-    collections::BTreeMap,
-    net::Ipv6Addr,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, net::Ipv6Addr, path::Path};
 
 use roamer_protocol::{
-    files::{FileError, PrivateDirectory},
-    identity::{Fingerprint, Identity, IdentityError},
+    files::PrivateDirectory,
+    identity::{Fingerprint, Identity},
 };
 use serde::{Deserialize, Serialize};
 
-use crate::client::viewer::Backend;
+use crate::{client::viewer::Backend, state::StoreError};
 
 /// The UDP port that agents listen on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 47600;
@@ -34,42 +30,34 @@ pub struct Host {
 pub struct Hosts(PrivateDirectory);
 
 impl Hosts {
-    pub fn open(directory: &Path) -> Result<Self, FileError> {
+    pub fn open(directory: &Path) -> Result<Self, StoreError> {
         Ok(Self(PrivateDirectory::open(directory)?))
     }
 
-    pub fn identity(&self) -> Result<Identity, IdentityError> {
-        self.0.identity()
+    pub fn identity(&self) -> Result<Identity, StoreError> {
+        Ok(self.0.identity()?)
     }
 
-    pub fn all(&self) -> Result<BTreeMap<String, Host>, FileError> {
-        self.0.read(HOSTS)
+    pub fn all(&self) -> Result<BTreeMap<String, Host>, StoreError> {
+        Ok(self.0.read(HOSTS)?)
     }
 
-    pub fn get(&self, name: &str) -> Result<Option<Host>, FileError> {
+    pub fn get(&self, name: &str) -> Result<Option<Host>, StoreError> {
         Ok(self.all()?.remove(name))
     }
 
-    pub fn save(&self, name: &str, host: Host) -> Result<(), FileError> {
-        self.0.update(HOSTS, |hosts: &mut BTreeMap<String, Host>| {
+    pub fn save(&self, name: &str, host: Host) -> Result<(), StoreError> {
+        Ok(self.0.update(HOSTS, |hosts: &mut BTreeMap<String, Host>| {
             hosts.insert(name.to_owned(), host);
-        })
+        })?)
     }
 
     /// Returns false if there was no such host.
-    pub fn forget(&self, name: &str) -> Result<bool, FileError> {
-        self.0.update(HOSTS, |hosts: &mut BTreeMap<String, Host>| {
+    pub fn forget(&self, name: &str) -> Result<bool, StoreError> {
+        Ok(self.0.update(HOSTS, |hosts: &mut BTreeMap<String, Host>| {
             hosts.remove(name).is_some()
-        })
+        })?)
     }
-}
-
-/// Where the client keeps its files, unless the user has chosen a place. Returns
-/// `None` if this user has no home directory.
-pub fn directory() -> Option<PathBuf> {
-    let directories = directories::ProjectDirs::from("", "", "roamer")?;
-    let state = directories.state_dir();
-    Some(state.unwrap_or(directories.data_local_dir()).join("client"))
 }
 
 /// Adds the default port if the user typed none.

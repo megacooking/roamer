@@ -5,20 +5,14 @@ use std::{io, sync::Arc};
 use anyhow::{Context, Result, bail};
 use roamer_core::agent::{
     backend::Backend,
-    linux::{LinuxBackend, Options, compositor, setup},
+    linux::{LinuxBackend, Options, compositor, setup::UNIT},
+    setup::{self, Choices},
     store::Store,
 };
-use roamer_setup::Step;
 use tokio::process::Command;
 
 use super::Service;
 use crate::work;
-
-pub use setup::{Choices, UNIT, is_set_up};
-
-pub fn setup_steps(choices: &Choices) -> io::Result<Vec<Step>> {
-    setup::steps(choices)
-}
 
 pub async fn set_up(choices: Choices) -> io::Result<()> {
     work::blocking(move || setup::set_up(&choices)).await
