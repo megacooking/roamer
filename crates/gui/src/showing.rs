@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::{App, Context, Entity, Global, prelude::*};
-use roamer_client_core::{hosts::Host, viewer::ViewError};
+use roamer_core::client::{hosts::Host, viewer::ViewError};
 use roamer_protocol::{
     identity::Fingerprint,
     message::{Session, SessionId},

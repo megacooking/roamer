@@ -7,55 +7,17 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[[bin]]
-name = "roamer-agent"
-path = "src/main.rs"
-
 [lints]
 workspace = true
 
 [dependencies]
 anyhow.workspace = true
-async-trait.workspace = true
 clap.workspace = true
-directories.workspace = true
-quinn.workspace = true
-rand.workspace = true
-hex.workspace = true
+roamer-core.workspace = true
 roamer-protocol.workspace = true
-roamer-setup.workspace = true
-serde.workspace = true
-socket2.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-command-fds.workspace = true
-freedesktop-desktop-entry.workspace = true
-rcgen.workspace = true
 rustix.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-hex.workspace = true
-roamer-windows-host.workspace = true
-rustls.workspace = true
-schannel.workspace = true
-sha2.workspace = true
-windows = { workspace = true, features = [
-    "Win32_Security_Authorization",
-    "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_Environment",
-    "Win32_System_JobObjects",
-    "Win32_System_Pipes",
-    "Win32_System_Registry",
-    "Win32_UI_WindowsAndMessaging",
-] }
-windows-registry.workspace = true
-windows-service.workspace = true
-
-[dev-dependencies]
-roamer-client-core.workspace = true
-tempfile.workspace = true

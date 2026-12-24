@@ -17,7 +17,7 @@ use tokio::{
 };
 use tracing::debug;
 
-use crate::{
+use crate::client::{
     Client,
     viewer::{OnShown, ViewError, Viewer},
 };

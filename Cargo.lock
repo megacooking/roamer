@@ -8101,34 +8101,13 @@ name = "roamer-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "clap",
- "command-fds",
- "directories",
- "freedesktop-desktop-entry",
- "hex",
- "quinn",
- "rand 0.8.8",
- "rcgen",
- "roamer-client-core",
+ "roamer-core",
  "roamer-protocol",
- "roamer-setup",
- "roamer-windows-host",
  "rustix 1.1.7",
- "rustls",
- "schannel",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "socket2",
- "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "windows 0.101.0",
- "windows-registry 0.101.0",
- "windows-service",
 ]
 
 [[package]]
@@ -8137,36 +8116,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "roamer-client-core",
+ "roamer-core",
  "roamer-protocol",
  "roamer-setup",
  "rpassword",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "windows 0.101.0",
-]
-
-[[package]]
-name = "roamer-client-core"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "directories",
- "keyring",
- "quinn",
- "roamer-protocol",
- "rustls",
- "ruzstd",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tar",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "ureq",
  "windows 0.101.0",
 ]
 
@@ -8208,14 +8164,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "roamer-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "command-fds",
+ "directories",
+ "freedesktop-desktop-entry",
+ "hex",
+ "keyring",
+ "quinn",
+ "rand 0.8.8",
+ "rcgen",
+ "roamer-protocol",
+ "roamer-setup",
+ "roamer-windows-host",
+ "rustix 1.1.7",
+ "rustls",
+ "ruzstd",
+ "schannel",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "socket2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+ "windows 0.101.0",
+ "windows-registry 0.101.0",
+ "windows-service",
+]
+
+[[package]]
 name = "roamer-gui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
  "gpui-kit",
- "roamer-agent",
- "roamer-client-core",
+ "roamer-core",
  "roamer-protocol",
  "roamer-setup",
  "rust-embed",

@@ -25,7 +25,7 @@ use tracing::debug;
 #[cfg(windows)]
 pub use install::{InstallError, install};
 
-use crate::{
+use crate::client::{
     Client,
     logins::{Login, SavedLogin},
     viewer::{OnShown, ViewError, Viewer, through_local_port},
@@ -142,7 +142,7 @@ impl FreeRdp {
         }
         // It also reports failure when a session that worked has ended.
         if !status.success() && started.elapsed() < STARTUP {
-            let hint = "Set RUST_LOG=roamer_client_core=debug to see why";
+            let hint = "Set RUST_LOG=roamer_core=debug to see why";
             let text = format!("{PROGRAM} could not show the app ({status}). {hint}");
             return Err(ViewError::Viewer(text));
         }

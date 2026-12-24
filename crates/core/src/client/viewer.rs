@@ -15,8 +15,8 @@ use tokio::{
 };
 use tracing::debug;
 
-use crate::{
-    Client, ClientError, client::Tunnel, freerdp::FreeRdp, local::LocalPort, logins::LoginError,
+use crate::client::{
+    Client, ClientError, connection::Tunnel, freerdp::FreeRdp, local::LocalPort, logins::LoginError,
 };
 
 /// More than a host sends before it has accepted the login, and less than the
@@ -33,14 +33,14 @@ pub enum ViewError {
     BadDetails(String),
     #[error("could not open a local port: {0}")]
     LocalPort(io::Error),
-    /// Save one with [`SavedLogin`](crate::logins::SavedLogin) and try again.
+    /// Save one with [`SavedLogin`](crate::client::logins::SavedLogin) and try again.
     #[error("this host needs the password of {account}")]
     LoginNeeded { account: String },
     #[error("the host refused the user name or the password")]
     LoginRefused,
     #[error(transparent)]
     Login(#[from] LoginError),
-    /// Only on Windows, where [`install`](crate::freerdp::install) installs it.
+    /// Only on Windows, where [`install`](crate::client::freerdp::install) installs it.
     #[error("FreeRDP is not installed")]
     NotInstalled,
     #[error("{0}")]
@@ -102,7 +102,7 @@ pub trait Viewer: Send + Sync {
 pub fn viewers(host: Fingerprint, only: Option<Backend>) -> Vec<Box<dyn Viewer>> {
     let mut viewers: Vec<Box<dyn Viewer>> = Vec::new();
     #[cfg(any(target_os = "linux", windows))]
-    viewers.push(Box::new(crate::streaming::Streaming {
+    viewers.push(Box::new(crate::client::streaming::Streaming {
         is_asked_for: only.is_some(),
     }));
     viewers.push(Box::new(FreeRdp::new(host)));

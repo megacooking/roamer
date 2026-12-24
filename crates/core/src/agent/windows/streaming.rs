@@ -28,7 +28,7 @@ use super::{
     process::{self, Job, Pipes, Process, Program, User},
     start_menu::Launcher,
 };
-use crate::{backend::BackendError, store::Store};
+use crate::agent::{backend::BackendError, store::Store};
 
 /// The line in the log of the other program that says that it is ready.
 pub const READY: &str = "ready";

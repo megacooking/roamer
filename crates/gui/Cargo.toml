@@ -18,8 +18,7 @@ driver = ["gpui-kit/driver", "dep:rust-embed"]
 anyhow.workspace = true
 clap.workspace = true
 gpui-kit = { version = "1.1", default-features = false, features = ["assets", "component", "gpui-pre", "x11"] }
-roamer-agent = { path = "../agent" }
-roamer-client-core.workspace = true
+roamer-core.workspace = true
 roamer-protocol.workspace = true
 roamer-setup.workspace = true
 # Not used directly. Makes a debug build carry its icons along, as a release does.

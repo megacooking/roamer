@@ -17,7 +17,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-roamer-client-core.workspace = true
+roamer-core.workspace = true
 roamer-protocol.workspace = true
 roamer-setup.workspace = true
 rpassword.workspace = true

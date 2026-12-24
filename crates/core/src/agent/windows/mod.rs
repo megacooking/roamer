@@ -25,7 +25,7 @@ use schannel::{cert_context::HashAlgorithm, cert_store::CertStore};
 use tokio::net::TcpStream;
 use tracing::warn;
 
-use crate::{
+use crate::agent::{
     backend::{Backend, BackendError, Stream},
     store::Store,
 };

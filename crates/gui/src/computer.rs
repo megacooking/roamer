@@ -15,10 +15,12 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use roamer_client_core::{Client, ClientError, hosts::Host, logins::SavedLogin, viewer::ViewError};
+use roamer_core::client::{
+    Client, ClientError, hosts::Host, logins::SavedLogin, viewer::ViewError,
+};
 use roamer_protocol::message::{App as RemoteApp, AppId, Refusal, Session, SessionId};
 #[cfg(target_os = "linux")]
-use {gpui_kit::component::menu::PopupMenu, roamer_client_core::viewer::Backend};
+use {gpui_kit::component::menu::PopupMenu, roamer_core::client::viewer::Backend};
 
 use crate::{
     client::{Me, Offered, offered},
@@ -317,7 +319,7 @@ impl Computer {
 
     #[cfg(windows)]
     fn ask_to_install(&self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
-        use roamer_client_core::freerdp::install;
+        use roamer_core::client::freerdp::install;
 
         let this = cx.entity();
         window.open_alert_dialog(cx, move |dialog, _, _| {

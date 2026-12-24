@@ -9,7 +9,7 @@ mod background;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use roamer_client_core::{
+use roamer_core::client::{
     Client, ClientError,
     hosts::{self, Host, Hosts, with_port},
     logins::{Login, SavedLogin},
@@ -493,7 +493,7 @@ async fn close(hosts: &Hosts, host: &str, session: SessionId, yes: bool) -> Resu
 
 #[cfg(windows)]
 async fn install_freerdp() -> Result<()> {
-    use roamer_client_core::freerdp::install;
+    use roamer_core::client::freerdp::install;
 
     let installed = install(|finished, all| {
         print!("\rDownloading FreeRDP: {finished} of {all} packages");

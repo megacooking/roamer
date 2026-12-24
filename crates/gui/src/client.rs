@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, bail};
-use roamer_client_core::{
+use roamer_core::client::{
     Client, ClientError,
     hosts::{self, Host, Hosts, with_port},
     logins::SavedLogin,

@@ -39,7 +39,7 @@ if [ ! -e "$copy/quinn-udp/.done-$version" ]; then
 	PY
 	touch "$copy/quinn-udp/.done-$version"
 fi
-python3 -I - "$copy/crates/agent/src/windows/system.rs" <<-'PY'
+python3 -I - "$copy/crates/core/src/agent/windows/system.rs" <<-'PY'
 	import sys
 	path = sys.argv[1]
 	text = open(path).read()
@@ -66,7 +66,7 @@ python3 -I - "$copy/crates/agent/src/windows/system.rs" <<-'PY'
 	"""
 	open(path, "w").write(text)
 PY
-python3 -I - "$copy/crates/agent/src/windows/process.rs" <<-'PY'
+python3 -I - "$copy/crates/core/src/agent/windows/process.rs" <<-'PY'
 	import sys
 	path = sys.argv[1]
 	text = open(path).read()

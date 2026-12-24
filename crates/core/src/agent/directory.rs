@@ -7,7 +7,7 @@ pub fn default() -> Option<PathBuf> {
     // The service and the commands run as different users, so they need one place.
     // Only administrators can write here, so nobody else can prepare it.
     #[cfg(windows)]
-    if let Ok(programs) = crate::windows::system::program_files() {
+    if let Ok(programs) = crate::agent::windows::system::program_files() {
         return Some(programs.join("Roamer").join("state"));
     }
     let directories = directories::ProjectDirs::from("", "", "roamer")?;
@@ -20,7 +20,7 @@ pub fn default() -> Option<PathBuf> {
 /// a directory that the user has chosen.
 #[cfg(windows)]
 pub fn prepare(state: &std::path::Path, chosen_by_user: bool) -> Result<(), NotPrepared> {
-    use crate::windows::{account::Account, system::restrict};
+    use crate::agent::windows::{account::Account, system::restrict};
 
     // Someone who tries the agent in a directory of their own has to get in again.
     let user = Account::current().filter(|_| chosen_by_user);

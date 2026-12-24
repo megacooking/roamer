@@ -10,8 +10,8 @@ use std::{
 };
 
 use async_trait::async_trait;
-use roamer_agent::{fake::FakeBackend, server::Agent, store::Store};
-use roamer_client_core::{
+use roamer_core::agent::{fake::FakeBackend, server::Agent, store::Store};
+use roamer_core::client::{
     Client, ClientError,
     viewer::{Backend, OnShown, ViewError, Viewer, show, through_local_port, viewers},
 };

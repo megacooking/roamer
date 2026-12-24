@@ -108,7 +108,7 @@ Do these in order with a Linux host, and note everything that differs. Then do s
 Start the command like this and look at what it prints:
 
 ```powershell
-$env:RUST_LOG = 'roamer_client_core=debug'
+$env:RUST_LOG = 'roamer_core=debug'
 ```
 
 ## Update

@@ -18,7 +18,7 @@ use roamer_protocol::{
 use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
-use crate::windows::account::Account;
+use crate::agent::windows::account::Account;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {

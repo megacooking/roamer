@@ -36,7 +36,7 @@ use super::{
     lock,
     sound::{self, Sound},
 };
-use crate::backend::BackendError;
+use crate::agent::backend::BackendError;
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// An app that fails within this time is reported to whoever launched it.

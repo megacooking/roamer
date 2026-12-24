@@ -11,10 +11,10 @@ use std::{
 
 use roamer_setup::{Programs, State, Step, has, install_command};
 
-use crate::directory;
+use crate::agent::directory;
 
 pub const UNIT: &str = "roamer-agent.service";
-const UNIT_FILE: &str = include_str!("../../../../dist/roamer-agent.service");
+const UNIT_FILE: &str = include_str!("../../../../../dist/roamer-agent.service");
 const PROGRAMS: [&str; 2] = ["roamer-agent", "roamer-compositor"];
 /// The packages of Debian trixie that have the libraries that the compositor needs itself.
 const LIBRARIES: [(&str, &str); 4] = [

@@ -16,7 +16,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use roamer_agent::{backend::Encoder, store::Client};
+use roamer_core::agent::{backend::Encoder, store::Client};
 use roamer_protocol::{computer_name, message::AppId};
 
 use crate::{

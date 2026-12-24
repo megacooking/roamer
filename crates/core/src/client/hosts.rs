@@ -12,7 +12,7 @@ use roamer_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::viewer::Backend;
+use crate::client::viewer::Backend;
 
 /// The UDP port that agents listen on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 47600;

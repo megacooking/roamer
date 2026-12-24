@@ -3,7 +3,7 @@
 use std::{ffi::OsStr, io, sync::Arc};
 
 use anyhow::Result;
-use roamer_agent::{
+use roamer_core::agent::{
     backend::Backend,
     store::Store,
     windows::{WindowsBackend, service::NAME, setup},
@@ -18,7 +18,7 @@ use windows_service::{
 use super::Service;
 use crate::work;
 
-pub use roamer_agent::windows::has_remote_desktop;
+pub use roamer_core::agent::windows::has_remote_desktop;
 pub use setup::{Choices, is_set_up};
 
 /// What Windows answers if there is no such service.

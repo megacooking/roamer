@@ -1,13 +1,13 @@
 //! What can encode the video of apps on this computer.
 //!
 //! Only the compositor knows the encoders, so it is asked. The agent keeps the name
-//! of the chosen one in its [`Store`](crate::store::Store).
+//! of the chosen one in its [`Store`](crate::agent::store::Store).
 
 use std::{path::Path, process::Stdio, time::Duration};
 
 use tokio::{process::Command, time::timeout};
 
-use crate::backend::{BackendError, Encoder};
+use crate::agent::backend::{BackendError, Encoder};
 
 /// It tries each of them. A GPU that sleeps needs a moment to wake up.
 const PATIENCE: Duration = Duration::from_secs(20);

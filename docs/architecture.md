@@ -22,13 +22,13 @@ cryptography.
 | Crate | What it does |
 |---|---|
 | `roamer-protocol` | Messages, QUIC with pinned certificates, pairing |
-| `roamer-agent` | The service on the host. All access checks are in `server.rs` |
+| `roamer-agent` | The command `roamer-agent` |
 | `roamer-compositor` | Runs Linux apps, and sends their windows to either viewer |
 | `roamer-windows-host` | Sends the windows of apps on a Windows desktop to `roamer-viewer` |
 | `roamer-viewer` | Shows the windows of a host on Windows or a Wayland desktop |
 | `roamer-windows-desktop` | What the two above share about Windows |
 | `roamer-setup` | Copies the programs to their place, and undoes that |
-| `roamer-client-core` | Everything a client needs |
+| `roamer-core` | Both sides of Roamer, in the modules `client` and `agent`. All access checks are in `agent/server.rs` |
 | `roamer-cli` | The command `roamer` |
 | `roamer-gui` | The window for both sides |
 
@@ -336,8 +336,8 @@ games.
 
 ## The window
 
-`roamer-gui` is made with GPUI and GPUI Kit. It links `roamer-client-core` for
-other computers and `roamer-agent` for this one, and adds nothing to the protocol.
+`roamer-gui` is made with GPUI and GPUI Kit. It links `roamer-core` for
+both sides, and adds nothing to the protocol.
 
 **Other computers.** While the page of a host is open, it asks that host for its
 apps and sessions every 3 seconds, over one connection. Each app that it shows has
@@ -351,8 +351,8 @@ running agent, so there is none to protect. On Windows only an administrator can
 open these files, and so the page works only for one. It offers to open itself again as
 administrator, from `C:\Program Files`.
 
-**Setup.** The window calls `roamer-setup` for a client and `roamer_agent`'s module
-`setup` for a host, as `roamer setup` and `roamer-agent setup` do. Both look at the
+**Setup.** The window calls `roamer-setup` for a client and the module
+`agent::setup` of `roamer-core` for a host, as `roamer setup` and `roamer-agent setup` do. Both look at the
 computer first and list steps. A step is done, open, or only for the owner, and then it
 has the command. Files are replaced in one step, so an interrupted setup can be done
 again. The programs come from the folder of the window itself.

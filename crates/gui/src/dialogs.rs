@@ -15,7 +15,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-use roamer_client_core::logins::{Login, SavedLogin};
+use roamer_core::client::logins::{Login, SavedLogin};
 use roamer_protocol::identity::Fingerprint;
 
 use crate::{

@@ -3,7 +3,7 @@
 use std::{io, sync::Arc};
 
 use anyhow::{Context, Result, bail};
-use roamer_agent::{
+use roamer_core::agent::{
     backend::Backend,
     linux::{LinuxBackend, Options, compositor, setup},
     store::Store,

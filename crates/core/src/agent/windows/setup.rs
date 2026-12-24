@@ -54,7 +54,7 @@ use super::{
     registry, service,
     system::{program_files, system_program},
 };
-use crate::{directory, store::Store};
+use crate::agent::{directory, store::Store};
 
 const DISPLAY_NAME: &str = "Roamer agent";
 const NEEDED: [&str; 1] = ["roamer-agent"];

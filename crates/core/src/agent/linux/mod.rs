@@ -13,7 +13,7 @@ use roamer_protocol::{
 };
 use tokio::io::AsyncWriteExt;
 
-use crate::{
+use crate::agent::{
     backend::{Backend, BackendError, Encoder, Stream},
     store::Store,
 };

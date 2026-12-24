@@ -13,7 +13,7 @@ use roamer_protocol::{
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
-use crate::backend::{Backend, BackendError, Stream};
+use crate::agent::backend::{Backend, BackendError, Stream};
 
 pub const NAME: &str = "fake";
 

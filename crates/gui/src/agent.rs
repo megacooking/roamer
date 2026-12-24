@@ -3,7 +3,7 @@
 use std::{net::UdpSocket, path::PathBuf, sync::Arc, time::SystemTime};
 
 use anyhow::{Context, Result};
-use roamer_agent::{
+use roamer_core::agent::{
     backend::{Backend, Encoder},
     directory,
     store::{Client, Store},
@@ -183,7 +183,7 @@ pub fn local_address() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use roamer_agent::fake::FakeBackend;
+    use roamer_core::agent::fake::FakeBackend;
     use roamer_protocol::identity::Identity;
 
     use super::*;

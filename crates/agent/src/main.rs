@@ -10,10 +10,12 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 #[cfg(target_os = "linux")]
-use roamer_agent::linux::{LinuxBackend, Options, compositor, setup};
+use roamer_core::agent::linux::{LinuxBackend, Options, compositor, setup};
 #[cfg(windows)]
-use roamer_agent::windows::{WindowsBackend, account::Account, setup, streaming};
-use roamer_agent::{backend::Backend, directory, fake::FakeBackend, server::Agent, store::Store};
+use roamer_core::agent::windows::{WindowsBackend, account::Account, setup, streaming};
+use roamer_core::agent::{
+    backend::Backend, directory, fake::FakeBackend, server::Agent, store::Store,
+};
 use roamer_protocol::{
     computer_name,
     message::AppId,
@@ -357,7 +359,7 @@ fn run_service(arguments: Arguments, state: PathBuf, listen: SocketAddr) -> Resu
         }
         result.is_ok()
     };
-    roamer_agent::windows::service::run(work)
+    roamer_core::agent::windows::service::run(work)
         .context("Windows starts this by itself. To try the agent by hand, use: serve")
 }
 
@@ -451,7 +453,7 @@ async fn serve(
     stop: impl Future<Output = Result<()>>,
 ) -> Result<()> {
     #[cfg(windows)]
-    roamer_agent::windows::check_settings(&store);
+    roamer_core::agent::windows::check_settings(&store);
     #[cfg(target_os = "linux")]
     if rustix::process::geteuid().is_root() {
         bail!("do not run the agent as root. Apps would run as root too");

@@ -1,4 +1,4 @@
-"""Writes crates/client-core/src/freerdp/packages.lock anew, for the versions of
+"""Writes crates/core/src/client/freerdp/packages.lock anew, for the versions of
 FreeRDP and its dependencies that MSYS2 has now:
 
   python3 -I dev/windows/update-freerdp.py
@@ -9,7 +9,7 @@ tests in dev/e2e with WINDOWS=1 afterwards.
 import concurrent.futures, hashlib, pathlib, re, subprocess, sys, tempfile, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-LOCK = ROOT / "crates/client-core/src/freerdp/packages.lock"
+LOCK = ROOT / "crates/core/src/client/freerdp/packages.lock"
 TARGET = ROOT / "target"
 CACHE = TARGET / "freerdp-packages"
 SERVER = "https://repo.msys2.org/mingw/ucrt64/"

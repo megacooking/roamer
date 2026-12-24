@@ -7,7 +7,7 @@
 # downloads about 180 MB from MSYS2.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-if cmp -s target/freerdp/packages.lock crates/client-core/src/freerdp/packages.lock; then
+if cmp -s target/freerdp/packages.lock crates/core/src/client/freerdp/packages.lock; then
 	exit
 fi
 dev/windows/build.sh build -q --release -p roamer-cli

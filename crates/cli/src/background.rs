@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
-use roamer_client_core::{
+use roamer_core::client::{
     hosts::Hosts,
     viewer::{ViewError, show, viewers},
 };
