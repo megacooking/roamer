@@ -55,6 +55,8 @@ class Shown:
 class ShownInConsole(Shown):
     """The same with a console, which Windows needs for Ctrl+C."""
 
+    closed = False  # It stands in for the output of the process.
+
     def start(self, command):
         self.console, inside = pty.openpty()
         fcntl.ioctl(inside, termios.TIOCSWINSZ, struct.pack("4H", 50, 250, 0, 0))
@@ -568,6 +570,21 @@ def turned(name, key):
     return int(open(path).read().split()[1])
 
 
+def has_screen(name):
+    """Waits until the game has the whole screen. Before that, the mouse stops at the edge."""
+    if STREAM:  # There it locks the pointer in its window.
+        return time.sleep(1.5)
+    is_window, is_desktop = titled(f"Game {name}"), titled("FreeRDP")
+
+    def check(windows):
+        screen.push(1, 0, 1)
+        # The client for Windows may keep the game's window under its own large one.
+        is_ready = is_desktop(windows) if WINDOWS else not is_window(windows)
+        return is_ready and screen.count((30, 60, 30)) >= 380_000
+
+    screen.wait_for(check, f"{name} has the screen", 20)
+
+
 def play():
     """Games that take the pointer."""
     run("pair", "127.0.0.1", "--name", "box", stdin=code)
@@ -578,7 +595,7 @@ def play():
         screen.click(x + w // 2, y + h // 2)
         # The screen changes to the game once the mouse moves in it.
         screen.push(5, 0, 20)
-        time.sleep(1.5)
+        has_screen(name)
         before = turned(name, "a")
         # Several times as far as the screen is wide, and then back.
         screen.push(20, 0, 200)
@@ -597,7 +614,7 @@ def play():
         passed(f"{name}: a game turns with the mouse, past the edge of the screen")
         game.end(signal.SIGINT)
         game = Shown("connect", "box", game.id)
-        time.sleep(3)
+        has_screen(name)
         screen.push(20, 0, 10)
         again = turned(name, "a")
         screen.push(20, 0, 100)

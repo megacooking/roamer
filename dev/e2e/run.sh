@@ -57,7 +57,7 @@ part() {
 	grep '^PASS' "$share/client.log" || true
 	if [ $status -ne 0 ]; then
 		echo "FAIL $1. See $share"
-		tail -n 5 "$share/client.log"
+		tail -n 20 "$share/client.log"
 	fi
 	return $status
 }

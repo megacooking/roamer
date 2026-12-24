@@ -15,17 +15,22 @@ def alike(data, color):
 class Waiting:
     def wait_for(self, check, what, seconds=12):
         """Waits until `check` holds and no window moves any more."""
-        end = time.time() + seconds
+        start = time.time()
         windows = before = error = None
-        while time.time() < end:
+        seen = []
+        while time.time() < start + seconds:
             try:
                 before, windows, error = windows, self.windows(), None
             except Exception as problem:  # A window can vanish while it is being looked at.
                 windows, error = None, problem
             if windows is not None and windows == before and check(windows):
                 return windows
+            state = repr(error or windows)
+            if not seen or seen[-1][1] != state:
+                seen.append((f"{time.time() - start:.1f}", state))
             time.sleep(0.4)
-        raise AssertionError(f"{what}: {windows} {error!r}")
+        history = "\n".join(f"  after {at} s: {state}" for at, state in seen[-12:])
+        raise AssertionError(f"{what}, but there was\n{history}")
 
 
 class Screen(Waiting):
