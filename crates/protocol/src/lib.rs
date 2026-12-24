@@ -11,6 +11,7 @@
 pub mod files;
 pub mod frame;
 pub mod identity;
+pub mod keys;
 pub mod lanes;
 pub mod message;
 pub mod pairing;

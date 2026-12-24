@@ -15,6 +15,9 @@ pub const BACKEND: &str = "stream";
 /// Changes when an older viewer would not understand something.
 pub const VERSION: u32 = 1;
 
+/// A viewer writes this line to its standard error output with its first picture.
+pub const SHOWN: &str = "shown";
+
 /// The first byte that a compositor gets. RDP begins with another one.
 pub const HELLO: u8 = b'R';
 
@@ -124,6 +127,8 @@ pub enum ToHost {
         /// Which of the layouts in the keymap is in use.
         layout: u32,
     },
+    /// The user has changed the layout. See [`Hello::keyboard_layout`].
+    KeyboardLayout(u32),
     /// Where the pointer is in a window.
     Point(u32, f64, f64),
     /// How far the mouse has moved, while a game has the pointer.
@@ -153,6 +158,10 @@ pub struct Hello {
     pub desktop: (u16, u16),
     /// The keymap of the client's desktop, as XKB writes it.
     pub keymap: Option<String>,
+    /// The number that Windows has for the layout of the keyboard, for a client without
+    /// a keymap. 0 if it is not known.
+    #[serde(default)]
+    pub keyboard_layout: u32,
     /// The client's desktop draws title bars.
     pub frames: bool,
     /// The client can show H.264.

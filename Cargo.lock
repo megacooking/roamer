@@ -8251,6 +8251,7 @@ dependencies = [
  "memmap2",
  "rayon",
  "roamer-protocol",
+ "roamer-windows-desktop",
  "rustix 1.1.7",
  "serde_json",
  "tokio",
@@ -8258,8 +8259,20 @@ dependencies = [
  "tracing-subscriber",
  "wayland-client",
  "wayland-protocols",
+ "windows 0.101.0",
  "yuv",
  "zstd",
+]
+
+[[package]]
+name = "roamer-windows-desktop"
+version = "0.1.0"
+dependencies = [
+ "libloading 0.9.1",
+ "png",
+ "roamer-protocol",
+ "tracing",
+ "windows 0.101.0",
 ]
 
 [[package]]

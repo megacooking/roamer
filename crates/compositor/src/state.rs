@@ -918,6 +918,14 @@ impl State {
 
     // ---- The client ----
 
+    /// Takes the number that Windows has for a layout.
+    pub fn set_layout(&mut self, number: u32) {
+        let keyboard = self.keyboard.clone();
+        if let Err(error) = keyboard.set_xkb_config(self, keys::layout(number)) {
+            warn!(%error, "could not set the keyboard layout");
+        }
+    }
+
     pub fn client_message(&mut self, message: FromClient) {
         match message {
             FromClient::Ready(client) => {
@@ -927,10 +935,7 @@ impl State {
                 let keyboard = self.keyboard.clone();
                 self.pointed = None;
                 self.locked = None;
-                let layout = keys::layout(client.keyboard_layout);
-                if let Err(error) = keyboard.set_xkb_config(self, layout) {
-                    warn!(%error, "could not set the keyboard layout");
-                }
+                self.set_layout(client.keyboard_layout);
                 if let Some(keymap) = client.keymap
                     && let Err(error) = keyboard.set_keymap_from_string(self, keymap)
                 {

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli", "crates/viewer", "crates/compositor", "crates/gui"]
+members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli", "crates/viewer", "crates/windows-desktop", "crates/compositor", "crates/gui"]
 # The compositor needs development packages that most machines lack. It is built
 # with dev/compositor/build.sh, or with -p roamer-compositor.
-default-members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli", "crates/viewer"]
+default-members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli", "crates/viewer", "crates/windows-desktop"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +19,7 @@ unsafe_code = "deny"
 [workspace.dependencies]
 roamer-protocol = { path = "crates/protocol" }
 roamer-client-core = { path = "crates/client-core" }
+roamer-windows-desktop = { path = "crates/windows-desktop" }
 
 anyhow = "1"
 async-trait = "0.1"
@@ -29,6 +30,7 @@ directories = "6"
 freedesktop-desktop-entry = "0.8.4"
 hex = { version = "0.4", features = ["serde"] }
 keyring = "4.2"
+libloading = "0.9"
 opaque-ke = { version = "4.0.1", features = ["std"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }

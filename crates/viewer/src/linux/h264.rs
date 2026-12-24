@@ -15,6 +15,8 @@ use std::{
 use libloading::Library;
 use tracing::{debug, info};
 
+use crate::video::{Colors, Picture};
+
 /// The numbers of libavcodec and of its libavutil, in FFmpeg 9 to 5. What follows is the
 /// same in all of them. Another version may differ, so it is not tried.
 const VERSIONS: [(u32, u32); 5] = [(63, 61), (62, 60), (61, 59), (60, 58), (59, 57)];
@@ -120,22 +122,11 @@ fn load() -> Option<Ffmpeg> {
     })
 }
 
-/// Whether there can be a decoder.
-pub fn is_there() -> bool {
-    Decoder::new().is_some()
-}
-
 pub struct Decoder {
     ffmpeg: &'static Ffmpeg,
     context: Context,
     packet: *mut Packet,
     frame: *mut Frame,
-}
-
-pub struct Picture<'a> {
-    pub size: (usize, usize),
-    /// Brightness, blue and red, each with the length of a row.
-    pub planes: [(&'a [u8], usize); 3],
 }
 
 impl Decoder {
@@ -203,11 +194,8 @@ impl Decoder {
             let half = (width.div_ceil(2), height.div_ceil(2));
             Some(Picture {
                 size: (width, height),
-                planes: [
-                    plane(0, width, height)?,
-                    plane(1, half.0, half.1)?,
-                    plane(2, half.0, half.1)?,
-                ],
+                brightness: plane(0, width, height)?,
+                colors: Colors::Apart(plane(1, half.0, half.1)?, plane(2, half.0, half.1)?),
             })
         }
     }

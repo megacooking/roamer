@@ -34,8 +34,10 @@ class Waiting:
 
 
 class Screen(Waiting):
-    def __init__(self):
+    def __init__(self, frames=False):
         self.d = display.Display()
+        # Whether the window manager draws the title bars, and they count.
+        self.frames = frames
 
     def key(self, code, down):
         xtest.fake_input(self.d, X.KeyPress if down else X.KeyRelease, code)
@@ -109,18 +111,20 @@ class Screen(Waiting):
         """The visible app windows, as (title, x, y, width, height)."""
         found = []
 
-        def walk(window):
+        def walk(window, frame=None):
             for child in window.query_tree().children:
                 size, name = child.get_geometry(), child.get_wm_class()
-                if name and name[0] in ("RAIL", "sdl-freerdp.exe") and size.width > 1:
+                if name and name[0] in ("RAIL", "sdl-freerdp.exe", "roamer-viewer.exe") and size.width > 1:
                     if child.get_attributes().map_state == X.IsViewable:
-                        at = child.translate_coords(self.d.screen().root, 0, 0)
+                        shown = frame if self.frames and frame else child
+                        size = shown.get_geometry()
+                        at = shown.translate_coords(self.d.screen().root, 0, 0)
                         name = child.get_full_property(self.d.intern_atom("_NET_WM_NAME"), 0)
                         title = name.value.decode() if name else child.get_wm_name()
                         # FreeRDP measures each monitor on Windows with one of these.
                         if not title.startswith("SdlWindow::query"):
                             found.append((title, -at.x, -at.y, size.width, size.height))
-                walk(child)
+                walk(child, frame or child)
 
         walk(self.d.screen().root)
         return found

@@ -1,20 +1,23 @@
-//! The connection to the desktop, and what is done with the messages of the host.
+//! A Wayland desktop.
+
+mod clipboard;
+mod h264;
+mod input;
+mod sound;
+mod window;
 
 use std::{
     collections::BTreeMap,
-    io::Write,
-    os::fd::AsFd,
-    sync::mpsc::TryRecvError,
-    time::{Duration, Instant},
+    os::fd::{AsFd, OwnedFd},
+    sync::mpsc::{self, TryRecvError},
 };
 
 use anyhow::Context;
-use roamer_protocol::{
-    lanes::Message,
-    stream::{self, Hello, Picture, Shown, ToClient, ToHost},
+use roamer_protocol::stream::{self, Area, Content, Edge, Hello};
+use rustix::{
+    event::{EventfdFlags, PollFd, PollFlags, eventfd, poll},
+    io::Errno,
 };
-use rustix::event::{PollFd, PollFlags, poll};
-use tracing::{debug, trace, warn};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
     globals::{GlobalList, GlobalListContents, registry_queue_init},
@@ -39,17 +42,13 @@ use wayland_protocols::xdg::{
     },
 };
 
+use self::{clipboard::Clipboard, input::Input, window::Window};
+pub use self::{h264::Decoder, sound::Playing};
 use crate::{
-    clipboard::Clipboard,
-    h264,
     host::{Host, Replies},
-    input::Input,
+    session::Desktop,
     speakers::Speakers,
-    window::Window,
 };
-
-/// Pictures may come before their window, but not this much.
-const ORPHANED: Duration = Duration::from_secs(30);
 
 pub struct App {
     pub handle: QueueHandle<Self>,
@@ -65,7 +64,7 @@ pub struct App {
     pub input: Input,
     pub clipboard: Option<Clipboard>,
     screens: BTreeMap<u32, Screen>,
-    speakers: Option<Speakers>,
+    speakers: Speakers,
     /// Somebody waits to hear of the first window.
     pub announced: bool,
 }
@@ -103,7 +102,7 @@ fn connect(replies: Replies, app: String) -> anyhow::Result<(Connection, EventQu
         app,
         windows: BTreeMap::new(),
         screens: screens(&globals, &handle),
-        speakers: None,
+        speakers: Speakers::default(),
         announced: false,
         handle,
     };
@@ -129,20 +128,27 @@ fn screens(globals: &GlobalList, handle: &QueueHandle<App>) -> BTreeMap<u32, Scr
 
 /// Whether this desktop can show the windows.
 pub fn check() -> anyhow::Result<()> {
-    let (nobody, _) = tokio::sync::mpsc::unbounded_channel();
+    let (nobody, _) = mpsc::channel();
     connect(Replies::new(nobody), String::new()).map(drop)
 }
 
 /// Shows the windows until the host ends the connection.
 pub fn show(app: String) -> anyhow::Result<()> {
-    let pipe = std::io::stdin().as_fd().try_clone_to_owned()?;
-    let host = Host::on(pipe)?;
+    let from = std::io::stdin().as_fd().try_clone_to_owned()?;
+    let to = std::io::stdout().as_fd().try_clone_to_owned()?;
+    // Can be read when there is a message, or when there will be none.
+    let flags = EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK;
+    let woken = eventfd(0, flags).context("make an event")?;
+    let wake = woken.try_clone()?;
+    let host = Host::on(from.into(), to.into(), move || notify(&wake))?;
     let (connection, mut queue, mut app) = connect(host.replies.clone(), app)?;
     // The seat, then its keyboard, then the keymap.
     for _ in 0..3 {
         queue.roundtrip(&mut app)?;
     }
-    app.hello();
+    let hello = app.introduce();
+    let has_clipboard = app.clipboard.is_some();
+    app.hello(hello, has_clipboard);
     loop {
         queue.dispatch_pending(&mut app)?;
         loop {
@@ -160,11 +166,11 @@ pub fn show(app: String) -> anyhow::Result<()> {
         };
         let mut both = [
             PollFd::from_borrowed_fd(guard.connection_fd(), PollFlags::IN),
-            PollFd::from_borrowed_fd(host.woken.as_fd(), PollFlags::IN),
+            PollFd::from_borrowed_fd(woken.as_fd(), PollFlags::IN),
         ];
         let next = next.map(|time| time.try_into()).transpose()?;
         match poll(&mut both, next.as_ref()) {
-            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Ok(_) | Err(Errno::INTR) => {}
             Err(error) => return Err(error.into()),
         }
         let [desktop, from_host] = both.map(|it| !it.revents().is_empty());
@@ -174,117 +180,100 @@ pub fn show(app: String) -> anyhow::Result<()> {
             drop(guard);
         }
         if from_host {
-            host.rest();
+            let _ = rustix::io::read(&woken, &mut [0; 8]);
         }
     }
 }
 
+/// It fails only if it was told more than often enough.
+fn notify(event: &OwnedFd) {
+    let _ = rustix::io::write(event, &1_u64.to_ne_bytes());
+}
+
 impl App {
-    fn hello(&mut self) {
+    fn introduce(&mut self) -> Hello {
         let sizes = self.screens.values().map(Screen::size);
         let largest = sizes.max_by_key(|(width, height)| i64::from(*width) * i64::from(*height));
         let (width, height) = largest
             .filter(|size| size.0 > 0 && size.1 > 0)
             .unwrap_or((1920, 1080));
         let short = |length: i32| u16::try_from(length).unwrap_or(u16::MAX);
-        let hello = Hello {
+        Hello {
             desktop: (short(width), short(height)),
             keymap: self.input.keymap.take(),
+            keyboard_layout: 0,
             frames: self.decorations.is_some(),
-            video: h264::is_there(),
-        };
-        debug!(desktop = ?hello.desktop, hello.frames, hello.video, "hello");
-        self.replies.tell(&ToHost::Hello(hello));
-        // From here on the host says what its apps copy.
-        if self.clipboard.is_some() {
-            self.replies.tell(&ToHost::Copied(Vec::new()));
+            video: false,
+        }
+    }
+}
+
+impl Desktop for App {
+    type Window = Window;
+
+    fn replies(&self) -> &Replies {
+        &self.replies
+    }
+
+    fn speakers(&mut self) -> &mut Speakers {
+        &mut self.speakers
+    }
+
+    fn windows(&mut self) -> &mut BTreeMap<u32, Window> {
+        &mut self.windows
+    }
+
+    fn know(&mut self, window: stream::Window) {
+        self.know_window(window);
+    }
+
+    fn hide(&mut self, id: u32) {
+        self.hide_window(id);
+    }
+
+    fn show(&mut self, id: u32) {
+        self.show_window(id);
+    }
+
+    fn draw(&mut self, id: u32, areas: &[Area]) {
+        self.draw_window(id, areas);
+    }
+
+    fn start_move(&mut self, id: u32) {
+        self.move_window(id);
+    }
+
+    fn start_resize(&mut self, id: u32, edge: Edge) {
+        self.resize_window(id, edge);
+    }
+
+    fn lock(&mut self, window: Option<u32>) {
+        self.input.unlock();
+        self.input.locked = window;
+        self.lock_pointer();
+    }
+
+    fn take_cursor(&mut self, message: &[u8]) {
+        self.draw_cursor(message);
+    }
+
+    fn copied_there(&mut self, contents: Vec<Content>) {
+        let serial = self.input.serial();
+        if let Some(clipboard) = &mut self.clipboard {
+            clipboard.copied_there(contents, serial, &self.handle);
         }
     }
 
-    fn message(&mut self, (lane, message): Message, arrived: Instant) {
-        match lane {
-            stream::CONTROL => match serde_json::from_slice(&message) {
-                Ok(message) => self.follow(message),
-                // A newer host may say more.
-                Err(error) => warn!(%error, "ignored a message"),
-            },
-            stream::SOUND => {
-                let length = u32::try_from(message.len()).unwrap_or(u32::MAX);
-                self.replies.tell(&ToHost::Heard(length));
-                let speakers = self.speakers.get_or_insert_with(Speakers::new);
-                speakers.play(message);
-            }
-            stream::CURSOR => self.take_cursor(&message),
-            stream::CLIPBOARD => {
-                if let Some(clipboard) = &mut self.clipboard {
-                    clipboard.answered(message);
-                }
-            }
-            window => self.picture(window, &message, arrived),
+    fn paste_there(&mut self, content: Content) {
+        match &self.clipboard {
+            Some(clipboard) => clipboard.paste_there(content, &self.replies),
+            None => self.replies.clipboard(None),
         }
     }
 
-    fn follow(&mut self, message: ToClient) {
-        match message {
-            ToClient::Window(window) => self.know(window),
-            ToClient::Gone(id) => {
-                debug!(id, "a window is gone");
-                self.hide(id);
-                self.windows.remove(&id);
-            }
-            ToClient::Move(id) => self.start_move(id),
-            ToClient::Resize(id, edge) => self.start_resize(id, edge),
-            ToClient::Lock(window) => {
-                self.input.unlock();
-                self.input.locked = window;
-                self.lock();
-            }
-            ToClient::Copied(contents) => {
-                let serial = self.input.serial();
-                if let Some(clipboard) = &mut self.clipboard {
-                    clipboard.copied_there(contents, serial, &self.handle);
-                }
-            }
-            ToClient::Paste(content) => match &self.clipboard {
-                Some(clipboard) => clipboard.paste_there(content, &self.replies),
-                None => self.replies.clipboard(None),
-            },
-        }
-    }
-
-    fn picture(&mut self, id: u32, message: &[u8], arrived: Instant) {
-        let Some((picture, data)) = Picture::read(message) else {
-            return warn!(id, "a picture is broken");
-        };
-        let began = Instant::now();
-        let window = self
-            .windows
-            .entry(id)
-            .or_insert_with(|| Window::new(arrived));
-        if window.take(&picture, data) {
-            self.show(id);
-            self.draw(id, &picture.areas);
-        } else {
-            // The host soon sends the same place again, without loss.
-            debug!(id, kind = ?picture.kind, "could not use a picture");
-        }
-        let micros = |time: Duration| u32::try_from(time.as_micros()).unwrap_or(u32::MAX);
-        let shown = Shown {
-            frame: picture.frame,
-            waited: micros(began - arrived),
-            took: micros(began.elapsed()),
-        };
-        trace!(id, bytes = message.len(), kind = ?picture.kind, ?shown);
-        self.replies.tell(&ToHost::Shown(shown));
-        self.windows.retain(|_, it| !it.is_orphan(ORPHANED));
-    }
-
-    /// Tells who has started this that there is something to see.
-    pub fn announce(&mut self) {
-        if !std::mem::replace(&mut self.announced, true) {
-            let mut out = std::io::stdout();
-            // Nobody may be listening.
-            let _ = writeln!(out, "shown").and_then(|()| out.flush());
+    fn pasted_here(&mut self, answer: Vec<u8>) {
+        if let Some(clipboard) = &mut self.clipboard {
+            clipboard.answered(answer);
         }
     }
 }

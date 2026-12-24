@@ -34,13 +34,12 @@ use wayland_protocols::xdg::{
     },
 };
 
+use super::App;
 use crate::{
     contents::{BYTES, Contents},
-    desktop::App,
+    session::{Asked, Showing, Wanted, announce},
 };
 
-/// How long the host gets to draw one size before it is asked for the next.
-const RESIZING: Duration = Duration::from_millis(250);
 /// Since this version a popup can move.
 const REPOSITION: u32 = 3;
 
@@ -54,28 +53,10 @@ pub struct Window {
     /// What the desktop wants, until it has said everything.
     pending: Wanted,
     wanted: Wanted,
-    /// What the host was asked for, and when.
-    asked: Option<(Wanted, Instant)>,
+    asked: Asked,
     configured: bool,
     /// The user has closed a menu, and the host does not know yet.
     dismissed: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Wanted {
-    size: (i32, i32),
-    mode: Mode,
-    snapped: bool,
-}
-
-impl Default for Wanted {
-    fn default() -> Self {
-        Self {
-            size: (0, 0),
-            mode: Mode::Normal,
-            snapped: false,
-        }
-    }
 }
 
 pub struct Local {
@@ -105,8 +86,8 @@ impl Drop for Local {
     }
 }
 
-impl Window {
-    pub fn new(since: Instant) -> Self {
+impl Showing for Window {
+    fn new(since: Instant) -> Self {
         Self {
             since,
             known: None,
@@ -115,20 +96,21 @@ impl Window {
             buffers: Vec::new(),
             pending: Wanted::default(),
             wanted: Wanted::default(),
-            asked: None,
+            asked: Asked::default(),
             configured: false,
             dismissed: false,
         }
     }
 
-    /// The host has never said what it is, or the window is gone and its last picture
-    /// came later.
-    pub fn is_orphan(&self, after: Duration) -> bool {
-        self.known.is_none() && self.since.elapsed() > after
+    fn since(&self) -> Instant {
+        self.since
     }
 
-    /// Returns whether there is something new to draw.
-    pub fn take(&mut self, picture: &Picture, data: &[u8]) -> bool {
+    fn known(&self) -> Option<&stream::Window> {
+        self.known.as_ref()
+    }
+
+    fn take(&mut self, picture: &Picture, data: &[u8]) -> bool {
         let before = self.contents.size;
         let is_new = self.contents.take(picture, data);
         if self.contents.size != before {
@@ -150,7 +132,9 @@ impl Window {
         }
         true
     }
+}
 
+impl Window {
     fn size(&self) -> (i32, i32) {
         let (width, height) = self.contents.size;
         let length = |length| i32::try_from(length).expect("it came as 16 bits");
@@ -200,14 +184,14 @@ fn set_mode(toplevel: &XdgToplevel, old: Mode, new: Mode) {
 // ---- What the host says ----
 
 impl App {
-    pub fn know(&mut self, new: stream::Window) {
+    pub fn know_window(&mut self, new: stream::Window) {
         let id = new.id;
         let window = self
             .windows
             .entry(id)
             .or_insert_with(|| Window::new(Instant::now()));
         let old = window.known.replace(new.clone());
-        self.show(id);
+        self.show_window(id);
         let window = &self.windows[&id];
         let (Some(old), Some(local)) = (old, &window.local) else {
             return;
@@ -252,7 +236,7 @@ impl App {
     }
 
     /// Makes the window, once there is something to see in it.
-    pub fn show(&mut self, id: u32) {
+    pub fn show_window(&mut self, id: u32) {
         let Some(window) = self.windows.get(&id) else {
             return;
         };
@@ -300,7 +284,7 @@ impl App {
         let waiting = self.windows.iter().filter(|(_, window)| of_this(window));
         let waiting: Vec<_> = waiting.map(|(id, _)| *id).collect();
         for id in waiting {
-            self.show(id);
+            self.show_window(id);
         }
     }
 
@@ -347,7 +331,7 @@ impl App {
         positioner
     }
 
-    pub fn hide(&mut self, id: u32) {
+    pub fn hide_window(&mut self, id: u32) {
         // The popups of a window have to go before it does.
         let of_this = |window: &Window| {
             window.local.is_some() && window.is_popup() && window.owner() == Some(id)
@@ -355,7 +339,7 @@ impl App {
         let popups = self.windows.iter().filter(|(_, window)| of_this(window));
         let popups: Vec<_> = popups.map(|(id, _)| *id).collect();
         for popup in popups {
-            self.hide(popup);
+            self.hide_window(popup);
         }
         if let Some(window) = self.windows.get_mut(&id) {
             window.local = None;
@@ -371,7 +355,7 @@ impl App {
         self.replies.tell(&ToHost::Button(LEFT, false));
     }
 
-    pub fn start_move(&self, id: u32) {
+    pub fn move_window(&self, id: u32) {
         let toplevel = self.windows.get(&id).and_then(Window::toplevel);
         if let (Some(toplevel), Some(serial)) = (toplevel, self.input.pressed()) {
             toplevel._move(self.input.seat(), serial);
@@ -379,7 +363,7 @@ impl App {
         }
     }
 
-    pub fn start_resize(&self, id: u32, edge: Edge) {
+    pub fn resize_window(&self, id: u32, edge: Edge) {
         let toplevel = self.windows.get(&id).and_then(Window::toplevel);
         if let (Some(toplevel), Some(serial)) = (toplevel, self.input.pressed()) {
             let edge = match edge {
@@ -398,7 +382,7 @@ impl App {
     }
 
     /// Shows what is new in these areas.
-    pub fn draw(&mut self, id: u32, areas: &[Area]) {
+    pub fn draw_window(&mut self, id: u32, areas: &[Area]) {
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
@@ -428,7 +412,7 @@ impl App {
             local.surface.damage_buffer(x, y, width, height);
         }
         local.surface.commit();
-        self.announce();
+        announce(&mut self.announced);
     }
 
     // ---- What the desktop says ----
@@ -445,7 +429,7 @@ impl App {
         } else {
             let (width, height) = window.contents.size;
             let whole = [width, height].map(|length| u16::try_from(length).unwrap_or(u16::MAX));
-            self.draw(id, &[[0, 0, whole[0], whole[1]]]);
+            self.draw_window(id, &[[0, 0, whole[0], whole[1]]]);
         }
     }
 
@@ -458,32 +442,12 @@ impl App {
             let Some(known) = window.known.as_ref().filter(|known| !known.popup) else {
                 continue;
             };
-            let wanted = window.wanted;
-            // Without a size, the app chooses.
-            if !window.configured || wanted.size.0 <= 0 || wanted.size.1 <= 0 {
+            if !window.configured {
                 continue;
             }
-            if wanted.size == size && wanted.mode == known.mode {
-                window.asked = None;
-                continue;
-            }
-            match window.asked {
-                // An app may insist on another size.
-                Some((asked, _)) if asked == wanted => continue,
-                Some((asked, at)) if asked.size != size && at.elapsed() < RESIZING => {
-                    let left = RESIZING.saturating_sub(at.elapsed());
-                    next = Some(next.map_or(left, |next| next.min(left)));
-                }
-                _ => {
-                    window.asked = Some((wanted, Instant::now()));
-                    self.replies.tell(&ToHost::Size(stream::Size {
-                        window: *id,
-                        size: wanted.size,
-                        mode: wanted.mode,
-                        snapped: wanted.snapped,
-                    }));
-                }
-            }
+            let now = (size, known.mode);
+            let again = window.asked.ask(*id, window.wanted, now, &self.replies);
+            next = next.into_iter().chain(again).min();
         }
         next
     }
@@ -656,7 +620,7 @@ impl Dispatch<XdgPopup, u32> for App {
         _: &QueueHandle<Self>,
     ) {
         if let xdg_popup::Event::PopupDone = event {
-            app.hide(*id);
+            app.hide_window(*id);
             if let Some(window) = app.windows.get_mut(id) {
                 window.dismissed = true;
             }

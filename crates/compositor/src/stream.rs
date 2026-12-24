@@ -302,7 +302,7 @@ fn join(hello: Hello, out: &Out, to_main: &Sender<FromClient>) {
             width: hello.desktop.0.max(1),
             height: hello.desktop.1.max(1),
         },
-        keyboard_layout: 0,
+        keyboard_layout: hello.keyboard_layout,
         keymap: hello.keymap,
         link: Link::Stream(out.clone()),
     }));
@@ -350,6 +350,7 @@ impl State {
                 keyboard.set_modifier_state(state);
                 keyboard.with_xkb_state(self, |mut keymap| keymap.set_layout(Layout(layout)));
             }
+            ToHost::KeyboardLayout(number) => self.set_layout(number),
             ToHost::Point(id, x, y) => {
                 let Some(window) = self.window(id) else {
                     return;
@@ -481,6 +482,7 @@ mod tests {
         ToHost::Hello(Hello {
             desktop: (0, 600),
             keymap: None,
+            keyboard_layout: 0,
             frames: true,
             video: false,
         })

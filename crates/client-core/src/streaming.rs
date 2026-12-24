@@ -1,15 +1,9 @@
 //! Shows `stream` sessions with `roamer-viewer`.
 //!
-//! The viewer never touches the network. It gets the messages of the session through a
-//! socket pair, as its standard input.
+//! The viewer never touches the network. The messages of the session go through its
+//! standard input and output.
 
-use std::{
-    io,
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    path::PathBuf,
-    process::Stdio,
-    time::Duration,
-};
+use std::{io, path::PathBuf, process::Stdio, time::Duration};
 
 use async_trait::async_trait;
 use roamer_protocol::{
@@ -17,7 +11,7 @@ use roamer_protocol::{
     stream,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, BufReader, join},
     process::Command,
     time::timeout,
 };
@@ -28,7 +22,10 @@ use crate::{
     viewer::{OnShown, ViewError, Viewer},
 };
 
+#[cfg(not(windows))]
 const PROGRAM: &str = "roamer-viewer";
+#[cfg(windows)]
+const PROGRAM: &str = "roamer-viewer.exe";
 /// How long it may take to look at the desktop. A busy one is slow to answer.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long it may take to stop after the host has ended the connection.
@@ -50,10 +47,16 @@ fn could_not_start(error: &io::Error) -> ViewError {
 }
 
 /// Its log goes to ours. Returns the last line, which says why it has failed.
-async fn log(from: impl AsyncRead + Unpin) -> Option<String> {
+async fn log(from: impl AsyncRead + Unpin, shown: OnShown) -> Option<String> {
     let mut lines = BufReader::new(from).lines();
-    let mut last = None;
+    let (mut last, mut shown) = (None, Some(shown));
     while let Ok(Some(line)) = lines.next_line().await {
+        if line == stream::SHOWN {
+            if let Some(shown) = shown.take() {
+                shown();
+            }
+            continue;
+        }
         debug!("{line}");
         last = Some(line);
     }
@@ -94,36 +97,25 @@ impl Viewer for Streaming {
         _: &Connection,
         shown: OnShown,
     ) -> Result<(), ViewError> {
-        let pipe = || {
-            let (ours, theirs) = UnixStream::pair()?;
-            ours.set_nonblocking(true)?;
-            Ok((tokio::net::UnixStream::from_std(ours)?, theirs))
-        };
-        let (ours, theirs) = pipe().map_err(|error| could_not_start(&error))?;
         let mut child = Command::new(program())
             .args(["show", session.app.id.as_str()])
-            .stdin(OwnedFd::from(theirs))
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .map_err(|error| could_not_start(&error))?;
-        if let Some(stdout) = child.stdout.take() {
-            tokio::spawn(async move {
-                // It writes one line, with the first picture.
-                let mut line = String::new();
-                if BufReader::new(stdout).read_line(&mut line).await.is_ok() && !line.is_empty() {
-                    shown();
-                }
-            });
-        }
-        let stderr = child.stderr.take();
-        let log = tokio::spawn(async move { log(stderr?).await });
+        let (Some(to_viewer), Some(from_viewer), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            unreachable!("they are pipes")
+        };
+        let log = tokio::spawn(log(stderr, shown));
         let streaming = client.stream(session.id.clone()).await?;
         let failed = |error| ViewError::Viewer(format!("lost track of {PROGRAM}: {error}"));
         let status = tokio::select! {
             status = child.wait() => status,
-            carried = streaming.carry(ours) => {
+            carried = streaming.carry(join(from_viewer, to_viewer)) => {
                 debug!(?carried, "the connection has ended");
                 match timeout(STOP_TIMEOUT, child.wait()).await {
                     Ok(status) => status,

@@ -222,11 +222,12 @@ jobs:
           if-no-files-found: error
       - name: Build the programs for Windows
         run: |
-          dev/windows/build.sh build --locked --release -p roamer-cli -p roamer-agent
+          dev/windows/build.sh build --locked --release -p roamer-cli -p roamer-agent -p roamer-viewer
           for program in roamer roamer-agent; do
             mkdir -p "programs/$program"
             cp LICENSE "target/windows/x86_64-pc-windows-gnu/release/$program.exe" "programs/$program/"
           done
+          cp target/windows/x86_64-pc-windows-gnu/release/roamer-viewer.exe programs/roamer/
       - uses: actions/upload-artifact@v7
         with:
           name: roamer-windows-x86_64
@@ -268,7 +269,8 @@ jobs:
       - name: Test the parts one by one
         run: |
           status=0
-          for part in use background cut share sound play; do
+          for part in use background cut share sound play \
+            stream-{use,background,cut,share,sound,play}; do
             WINDOWS=1 dev/e2e/run.sh "$part" || status=1
           done
           exit $status
@@ -299,6 +301,11 @@ jobs:
         with:
           name: roamer-windows-x86_64
           path: roamer
+      - name: See whether the viewer finds a desktop
+        shell: pwsh
+        run: |
+          $viewer = Start-Process roamer\roamer-viewer.exe check -Wait -PassThru
+          if ($viewer.ExitCode -ne 0) { exit 1 }
       - name: Install FreeRDP with the client, and start it
         shell: pwsh
         run: |

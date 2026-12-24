@@ -2,9 +2,15 @@
 
 use rayon::prelude::*;
 use roamer_protocol::stream::{self, Area, Kind, Picture};
-use yuv::{YuvPlanarImage, YuvRange, YuvStandardMatrix, yuv420_to_bgra};
+use yuv::{
+    YuvBiPlanarImage, YuvConversionMode, YuvPlanarImage, YuvRange, YuvStandardMatrix,
+    yuv_nv12_to_bgra, yuv420_to_bgra,
+};
 
-use crate::h264::{self, Decoder};
+use crate::{
+    desktop::Decoder,
+    video::{self, Colors, Plane},
+};
 
 pub const BYTES: usize = 4;
 /// The largest width and height.
@@ -13,7 +19,7 @@ const LARGEST: u16 = 8192;
 /// their colors.
 const BAND: usize = 64;
 
-/// BGRA with multiplied alpha, as Wayland has it.
+/// BGRA with multiplied alpha.
 #[derive(Default)]
 pub struct Contents {
     pub size: (usize, usize),
@@ -123,24 +129,55 @@ impl Contents {
     }
 }
 
+/// Some rows of a plane, and their length.
+///
+/// With an odd height, the converter takes the last row of a plane as the last one of the
+/// picture. So the plane must not have more.
+fn part((bytes, stride): Plane<'_>, first: usize, rows: usize) -> Option<(&[u8], u32)> {
+    let part = bytes.get(first * stride..(first + rows) * stride)?;
+    Some((part, u32::try_from(stride).ok()?))
+}
+
 /// Some rows of a video as pixels. `top` must be even.
-fn convert(video: &h264::Picture, width: usize, top: usize, rows: usize) -> Option<Vec<u8>> {
+fn convert(video: &video::Picture, width: usize, top: usize, rows: usize) -> Option<Vec<u8>> {
     let number = |value: usize| u32::try_from(value).ok();
-    let [(y, y_stride), (u, u_stride), (v, v_stride)] = video.planes;
-    let image = YuvPlanarImage {
-        y_plane: y.get(top * y_stride..)?,
-        y_stride: number(y_stride)?,
-        u_plane: u.get(top / 2 * u_stride..)?,
-        u_stride: number(u_stride)?,
-        v_plane: v.get(top / 2 * v_stride..)?,
-        v_stride: number(v_stride)?,
-        width: number(width)?,
-        height: number(rows)?,
-    };
+    let color = |plane| part(plane, top / 2, rows.div_ceil(2));
+    let (y_plane, y_stride) = part(video.brightness, top, rows)?;
+    let height = number(rows)?;
     let stride = width * BYTES;
     let mut pixels = vec![0; stride * rows];
+    let (width, stride) = (number(width)?, number(stride)?);
     let (range, matrix) = (YuvRange::Full, YuvStandardMatrix::Bt709);
-    yuv420_to_bgra(&image, &mut pixels, number(stride)?, range, matrix).ok()?;
+    let converted = match video.colors {
+        Colors::Apart(blue, red) => {
+            let ((u_plane, u_stride), (v_plane, v_stride)) = (color(blue)?, color(red)?);
+            let image = YuvPlanarImage {
+                y_plane,
+                y_stride,
+                u_plane,
+                u_stride,
+                v_plane,
+                v_stride,
+                width,
+                height,
+            };
+            yuv420_to_bgra(&image, &mut pixels, stride, range, matrix)
+        }
+        Colors::Mixed(colors) => {
+            let (uv_plane, uv_stride) = color(colors)?;
+            let image = YuvBiPlanarImage {
+                y_plane,
+                y_stride,
+                uv_plane,
+                uv_stride,
+                width,
+                height,
+            };
+            let mode = YuvConversionMode::Balanced;
+            yuv_nv12_to_bgra(&image, &mut pixels, stride, range, matrix, mode)
+        }
+    };
+    converted.ok()?;
     Some(pixels)
 }
 
@@ -192,6 +229,34 @@ mod tests {
         assert_eq!(contents.pixels.len(), 6 * 2 * BYTES);
         let found = [(3, 1), (4, 1), (5, 1)].map(|(x, y)| pixel(&contents, x, y));
         assert_eq!(found, [1, 0, 2]);
+    }
+
+    /// Decoders often give more rows than the picture has.
+    #[test]
+    fn a_video_with_an_odd_height_keeps_its_last_row() {
+        let (width, height, stride) = (6, 5, 16);
+        let mut brightness = vec![0; stride * 8];
+        for (row, bytes) in brightness.chunks_exact_mut(stride).enumerate() {
+            bytes.fill(row as u8 * 30);
+        }
+        let gray = vec![128; stride * 4];
+        for colors in [
+            Colors::Mixed((&gray, stride)),
+            Colors::Apart((&gray, stride), (&gray, stride)),
+        ] {
+            let video = video::Picture {
+                size: (width, 8),
+                brightness: (&brightness, stride),
+                colors,
+            };
+            let pixels = convert(&video, width, 0, height).unwrap();
+            for (row, bytes) in pixels.chunks_exact(width * BYTES).enumerate() {
+                assert!(
+                    bytes[0].abs_diff(row as u8 * 30) < 3,
+                    "row {row}: {bytes:?}"
+                );
+            }
+        }
     }
 
     #[test]

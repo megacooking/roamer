@@ -32,7 +32,8 @@ use wayland_protocols::wp::{
     },
 };
 
-use crate::{desktop::App, window::Buffer};
+use super::{App, window::Buffer};
+use crate::session::toplevel_of;
 
 /// A popup that comes this soon after a click or a key belongs to it.
 const CAUSE: Duration = Duration::from_millis(1500);
@@ -171,7 +172,7 @@ impl Input {
 }
 
 impl App {
-    pub fn take_cursor(&mut self, message: &[u8]) {
+    pub fn draw_cursor(&mut self, message: &[u8]) {
         self.input.cursor = self.cursor(message).unwrap_or_default();
         self.set_cursor();
     }
@@ -216,7 +217,7 @@ impl App {
     }
 
     /// Gives the pointer to the game that wants it, once it is over that.
-    pub fn lock(&mut self) {
+    pub fn lock_pointer(&mut self) {
         let input = &mut self.input;
         let locked = input.locked.filter(|locked| input.over == Some(*locked));
         let window = locked.and_then(|locked| self.windows.get(&locked));
@@ -241,17 +242,6 @@ impl App {
         if let (Some(over), Some((x, y))) = (self.input.over, self.input.at.take()) {
             self.replies.tell(&ToHost::Point(over, x, y));
         }
-    }
-
-    /// The window that a popup belongs to has the keyboard, not the popup.
-    fn toplevel_of(&self, mut id: u32) -> u32 {
-        while let Some(window) = self.windows.get(&id)
-            && let Some(known) = window.known.as_ref().filter(|known| known.popup)
-            && let Some(owner) = known.owner
-        {
-            id = owner;
-        }
-        id
     }
 
     pub fn tell_focus(&mut self) {
@@ -329,7 +319,7 @@ impl Dispatch<WlPointer, ()> for App {
                 app.input.at = Some((surface_x, surface_y));
                 app.input.cursor_serial = serial;
                 app.set_cursor();
-                app.lock();
+                app.lock_pointer();
             }
             Event::Leave { .. } => {
                 app.input.over = None;
@@ -352,7 +342,7 @@ impl Dispatch<WlPointer, ()> for App {
                 app.input.pressed = pressed.then_some(serial);
                 if pressed {
                     app.input.cause = Some((serial, Instant::now()));
-                    let under = app.input.over.map(|over| app.toplevel_of(over));
+                    let under = app.input.over.map(|over| toplevel_of(&app.windows, over));
                     app.input.focus = under.or(app.input.focus);
                     app.tell_focus();
                 }
@@ -435,7 +425,9 @@ impl Dispatch<WlKeyboard, ()> for App {
                 size,
             } => app.input.keymap = read_keymap(fd, size),
             Event::Enter { surface, .. } => {
-                let window = surface.data::<u32>().map(|id| app.toplevel_of(*id));
+                let window = surface
+                    .data::<u32>()
+                    .map(|id| toplevel_of(&app.windows, *id));
                 app.input.focus = window;
             }
             Event::Leave { .. } => {

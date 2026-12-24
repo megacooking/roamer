@@ -6,7 +6,7 @@ pub mod freerdp;
 pub mod hosts;
 pub mod local;
 pub mod logins;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod streaming;
 pub mod viewer;
 

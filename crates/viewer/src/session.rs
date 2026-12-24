@@ -1,0 +1,255 @@
+//! What is done with the messages of the host, on every desktop.
+
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+use roamer_protocol::{
+    lanes::Message,
+    stream::{self, Area, Content, Edge, Hello, Picture, Shown, ToClient, ToHost},
+};
+use tracing::{debug, trace, warn};
+
+use crate::{desktop::Decoder, host::Replies, speakers::Speakers};
+
+/// Pictures may come before their window, but not this much.
+const ORPHANED: Duration = Duration::from_secs(30);
+
+/// The part that differs from one system to the next.
+pub trait Desktop {
+    type Window: Showing;
+
+    fn replies(&self) -> &Replies;
+    fn speakers(&mut self) -> &mut Speakers;
+    fn windows(&mut self) -> &mut BTreeMap<u32, Self::Window>;
+    /// A window is new or has changed.
+    fn know(&mut self, window: stream::Window);
+    /// Takes the window from the screen. It may still be in [`Desktop::windows`].
+    fn hide(&mut self, id: u32);
+    /// Makes the window, if it was only waiting for its first picture.
+    fn show(&mut self, id: u32);
+    /// Shows what is new in these areas.
+    fn draw(&mut self, id: u32, areas: &[Area]);
+    /// Lets the desktop drag the window, whose app has the click.
+    fn start_move(&mut self, id: u32);
+    fn start_resize(&mut self, id: u32, edge: Edge);
+    /// Gives the pointer to the game in this window, or takes it back.
+    fn lock(&mut self, window: Option<u32>);
+    /// See [`stream::CURSOR`].
+    fn take_cursor(&mut self, message: &[u8]);
+    /// An app of the host has copied something, or has forgotten what it had.
+    fn copied_there(&mut self, contents: Vec<Content>);
+    /// An app of the host pastes what is here.
+    fn paste_there(&mut self, content: Content);
+    /// The host has sent what an app here wants to paste.
+    fn pasted_here(&mut self, answer: Vec<u8>);
+
+    fn hello(&mut self, mut hello: Hello, has_clipboard: bool) {
+        hello.video = Decoder::new().is_some();
+        debug!(desktop = ?hello.desktop, hello.frames, hello.video, "hello");
+        self.replies().tell(&ToHost::Hello(hello));
+        // From here on the host says what its apps copy.
+        if has_clipboard {
+            self.replies().tell(&ToHost::Copied(Vec::new()));
+        }
+    }
+
+    fn message(&mut self, (lane, message): Message, arrived: Instant) {
+        match lane {
+            stream::CONTROL => match serde_json::from_slice(&message) {
+                Ok(message) => self.follow(message),
+                // A newer host may say more.
+                Err(error) => warn!(%error, "ignored a message"),
+            },
+            stream::SOUND => {
+                let length = u32::try_from(message.len()).unwrap_or(u32::MAX);
+                self.replies().tell(&ToHost::Heard(length));
+                self.speakers().play(message);
+            }
+            stream::CURSOR => self.take_cursor(&message),
+            stream::CLIPBOARD => self.pasted_here(message),
+            window => self.picture(window, &message, arrived),
+        }
+    }
+
+    fn follow(&mut self, message: ToClient) {
+        match message {
+            ToClient::Window(window) => self.know(window),
+            ToClient::Gone(id) => {
+                debug!(id, "a window is gone");
+                self.hide(id);
+                self.windows().remove(&id);
+            }
+            ToClient::Move(id) => self.start_move(id),
+            ToClient::Resize(id, edge) => self.start_resize(id, edge),
+            ToClient::Lock(window) => self.lock(window),
+            ToClient::Copied(contents) => self.copied_there(contents),
+            ToClient::Paste(content) => self.paste_there(content),
+        }
+    }
+
+    fn picture(&mut self, id: u32, message: &[u8], arrived: Instant) {
+        let Some((picture, data)) = Picture::read(message) else {
+            return warn!(id, "a picture is broken");
+        };
+        let began = Instant::now();
+        let window = self
+            .windows()
+            .entry(id)
+            .or_insert_with(|| Self::Window::new(arrived));
+        if window.take(&picture, data) {
+            self.show(id);
+            self.draw(id, &picture.areas);
+        } else {
+            // The host soon sends the same place again, without loss.
+            debug!(id, kind = ?picture.kind, "could not use a picture");
+        }
+        let micros = |time: Duration| u32::try_from(time.as_micros()).unwrap_or(u32::MAX);
+        let shown = Shown {
+            frame: picture.frame,
+            waited: micros(began - arrived),
+            took: micros(began.elapsed()),
+        };
+        trace!(id, bytes = message.len(), kind = ?picture.kind, ?shown);
+        self.replies().tell(&ToHost::Shown(shown));
+        // Either the host has never said what it is, or the window is gone and its last
+        // picture came later.
+        self.windows()
+            .retain(|_, it| it.known().is_some() || it.since().elapsed() < ORPHANED);
+    }
+}
+
+/// A window of the host.
+pub trait Showing {
+    fn new(since: Instant) -> Self;
+    fn since(&self) -> Instant;
+    /// What the host has said about it. A picture may come first.
+    fn known(&self) -> Option<&stream::Window>;
+    /// Returns whether there is something new to draw.
+    fn take(&mut self, picture: &Picture, data: &[u8]) -> bool;
+}
+
+/// Tells who has started this that there is something to see.
+pub fn announce(announced: &mut bool) {
+    if !std::mem::replace(announced, true) {
+        eprintln!("{}", stream::SHOWN);
+    }
+}
+
+/// The window that a popup belongs to has the keyboard, not the popup.
+pub fn toplevel_of<W: Showing>(windows: &BTreeMap<u32, W>, mut id: u32) -> u32 {
+    // The host could name two popups as the owners of each other.
+    for _ in 0..windows.len() {
+        let known = windows.get(&id).and_then(W::known);
+        match known.filter(|known| known.popup).and_then(|it| it.owner) {
+            Some(owner) => id = owner,
+            None => break,
+        }
+    }
+    id
+}
+
+/// What the desktop wants of a window. It is the desktop that decides.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wanted {
+    pub size: (i32, i32),
+    pub mode: stream::Mode,
+    pub snapped: bool,
+}
+
+impl Default for Wanted {
+    fn default() -> Self {
+        Self {
+            size: (0, 0),
+            mode: stream::Mode::Normal,
+            snapped: false,
+        }
+    }
+}
+
+/// How long the host gets to draw one size before it is asked for the next.
+const RESIZING: Duration = Duration::from_millis(250);
+
+/// What the host was asked for last, and when.
+#[derive(Default)]
+pub struct Asked(Option<(Wanted, Instant)>);
+
+impl Asked {
+    /// Whether the host was asked for this size and may still draw it.
+    #[cfg(windows)]
+    pub fn is(&self, size: (i32, i32)) -> bool {
+        self.0.is_some_and(|(asked, _)| asked.size == size)
+    }
+
+    /// Asks the host for the size that the desktop wants, one after the other. `now` is
+    /// what it has. Returns when to ask again.
+    pub fn ask(
+        &mut self,
+        id: u32,
+        wanted: Wanted,
+        now: ((i32, i32), stream::Mode),
+        replies: &Replies,
+    ) -> Option<Duration> {
+        let (size, mode) = now;
+        // Without a size, the app chooses.
+        if wanted.size.0 <= 0 || wanted.size.1 <= 0 {
+            return None;
+        }
+        if wanted.size == size && wanted.mode == mode {
+            self.0 = None;
+            return None;
+        }
+        match self.0 {
+            // An app may insist on another size.
+            Some((asked, _)) if asked == wanted => None,
+            Some((asked, at)) if asked.size != size && at.elapsed() < RESIZING => {
+                Some(RESIZING.saturating_sub(at.elapsed()))
+            }
+            _ => {
+                self.0 = Some((wanted, Instant::now()));
+                replies.tell(&ToHost::Size(stream::Size {
+                    window: id,
+                    size: wanted.size,
+                    mode: wanted.mode,
+                    snapped: wanted.snapped,
+                }));
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use stream::Mode;
+
+    use super::*;
+
+    #[test]
+    fn the_host_draws_one_size_after_the_other() {
+        let (to_host, asked_for) = mpsc::channel();
+        let replies = Replies::new(to_host);
+        let mut asked = Asked::default();
+        let wanted = |width| Wanted {
+            size: (width, 100),
+            ..Wanted::default()
+        };
+        let mut ask = |wanted, now| asked.ask(1, wanted, ((now, 100), Mode::Normal), &replies);
+        assert_eq!(ask(wanted(0), 200), None);
+        assert_eq!(ask(wanted(200), 200), None);
+        assert!(asked_for.try_recv().is_err());
+        assert_eq!(ask(wanted(210), 200), None);
+        assert!(asked_for.try_recv().is_ok());
+        // It is still drawing the last one.
+        assert!(ask(wanted(220), 200).is_some());
+        assert!(asked_for.try_recv().is_err());
+        assert_eq!(ask(wanted(220), 210), None);
+        assert!(asked_for.try_recv().is_ok());
+        // It insists on another size.
+        assert_eq!(ask(wanted(220), 215), None);
+        assert!(asked_for.try_recv().is_err());
+    }
+}

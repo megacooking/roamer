@@ -2,7 +2,7 @@
 
 Everything goes through `roamer`, as it would for a user. With WINDOWS set, that
 is roamer.exe in Wine. A part whose name begins with "stream-" does the same with
-Roamer's own viewer, in KWin.
+Roamer's own viewer, in KWin or in Wine.
 """
 import collections, faulthandler, fcntl, json, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time
 
@@ -24,6 +24,8 @@ def run(*arguments, stdin="", ok=True):
         text = output.read()
     print(f"$ roamer {' '.join(arguments)}\n{text}", end="", flush=True)
     assert (done.returncode == 0) == ok, f"exit status {done.returncode}"
+    if WINDOWS and not STREAM and arguments[0] == "pair" and ok:
+        run("backend", "box", "rdp")
     return text
 
 
@@ -122,7 +124,8 @@ def titled(part):
     return lambda windows: any(part in window[0] for window in windows)
 
 
-if STREAM or PART == "snap":
+KWIN = STREAM and not WINDOWS
+if KWIN or PART == "snap":
     import kwin
 
     mouse = kwin.start(1400, 900)
@@ -137,8 +140,8 @@ from ear import Heard
 from gui import Gui
 from screen import Screen
 
-screen = kwin.Plasma(mouse) if STREAM else Screen()
-if STREAM:
+screen = kwin.Plasma(mouse) if KWIN else Screen(frames=STREAM)
+if KWIN:
     # Only now there is a desktop for the viewer.
     os.environ["WAYLAND_DISPLAY"] = "wayland-7"
     del os.environ["DISPLAY"]
@@ -182,7 +185,7 @@ def use():
     screen.wait_for(lambda w: len(w) == 1, "the dialog is gone")
     screen.keys("Control_L+a")
     screen.keys("Control_L+c")
-    paste = ["wl-paste", "-n"] if STREAM else ["xclip", "-o", "-selection", "clipboard"]
+    paste = ["wl-paste", "-n"] if KWIN else ["xclip", "-o", "-selection", "clipboard"]
     end = time.time() + 3
     while (copied := subprocess.run(paste, capture_output=True, text=True, timeout=10)).stdout != "kept text":
         assert time.time() < end, copied
@@ -223,7 +226,8 @@ def use():
     _, x, y, w, h = screen.wait_for(lambda w: len(w) == 1, "the terminal")[0]
     screen.drag(x + 100, y + 15, x - 300, y + 15)
     _, x, y, w, h = screen.windows()[0]
-    screen.click(x + w - 76, y + 15)
+    # Openbox draws smaller title bars than KWin and Roamer.
+    screen.click(*((x + w - 43, y + 10) if STREAM and WINDOWS else (x + w - 76, y + 15)))
     screen.wait_for(lambda w: len(w) == 0, "the terminal is minimized")
     terminal = Shown("connect", "box", terminal.id)
     windows = screen.wait_for(lambda w: len(w) == 1, "the terminal is back")

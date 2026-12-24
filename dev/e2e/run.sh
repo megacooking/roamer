@@ -12,23 +12,24 @@
 # because it looks for the processes of another user. ENCODER=nvenc, for example,
 # chooses what encodes video.
 #
-# With WINDOWS=1 the client is roamer.exe in Wine. That needs the image windows, too.
+# With WINDOWS=1 the client is roamer.exe in Wine, with roamer-viewer.exe in the parts with
+# stream-, and with FreeRDP for Windows in the others. That needs the image windows, too.
 #
 # Screenshots and logs go to target/e2e/<part>.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 if [ $# -eq 0 ]; then
-	set -- use background cut share sound play
+	set -- use background cut share sound play \
+		stream-use stream-background stream-cut stream-share stream-sound stream-play
 	# Wine cannot draw the window, and does not snap others.
-	[ -n "${WINDOWS:-}" ] || set -- "$@" window owner snap \
-		stream-use stream-background stream-cut stream-share stream-sound stream-play stream-snap stream-desk
+	[ -n "${WINDOWS:-}" ] || set -- "$@" window owner snap stream-snap stream-desk
 fi
 [ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
 cargo build -q -p roamer-agent -p roamer-cli -p roamer-viewer "${gui[@]}"
 dev/compositor/build.sh build -q -p roamer-compositor
 client=()
 if [ -n "${WINDOWS:-}" ]; then
-	dev/windows/test.sh build -q -p roamer-cli
+	dev/windows/test.sh build -q -p roamer-cli -p roamer-viewer
 	dev/windows/install-freerdp.sh
 	client=(--user root --setenv WINDOWS=1 --bind "$PWD/target/freerdp:/freerdp"
 		--bind "$PWD/target/wine/src/target/windows/x86_64-pc-windows-gnu/debug:/bin-win")
@@ -44,7 +45,7 @@ part() {
 	local common=(--bind "$PWD/dev/e2e:/e2e" --bind "$PWD/target/debug:/bin-debug"
 		--bind "$PWD/target/host/debug:/bin-host" --bind "$share:/share")
 	[ -z "${GPU:-}" ] || gpu=(--gpu --setenv GPU=1)
-	if [[ $1 = stream-* && -e /dev/dri ]]; then kwin=(--user root --gpu); fi
+	if [[ $1 = stream-* && -z "${WINDOWS:-}" && -e /dev/dri ]]; then kwin=(--user root --gpu); fi
 	timeout 110 dev/container/run.sh --user root "${gpu[@]}" "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" --setenv "ENCODER=${ENCODER:-auto}" \
 		host sh /e2e/host.sh > "$share/host.log" 2>&1 &
 	host=$!

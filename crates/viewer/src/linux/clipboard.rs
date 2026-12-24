@@ -30,7 +30,8 @@ use wayland_client::{
     },
 };
 
-use crate::{desktop::App, host::Replies};
+use super::App;
+use crate::host::Replies;
 
 /// How long an app may do nothing while another waits for its data.
 const PATIENCE: Timespec = Timespec {

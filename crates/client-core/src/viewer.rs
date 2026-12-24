@@ -101,7 +101,7 @@ pub trait Viewer: Send + Sync {
 /// All viewers for a host, the best one first. With `only`, there is no other.
 pub fn viewers(host: Fingerprint, only: Option<Backend>) -> Vec<Box<dyn Viewer>> {
     let mut viewers: Vec<Box<dyn Viewer>> = Vec::new();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     viewers.push(Box::new(crate::streaming::Streaming));
     viewers.push(Box::new(FreeRdp::new(host)));
     viewers.retain(|viewer| only.is_none_or(|only| only.name() == viewer.backend()));
