@@ -99,7 +99,7 @@ jobs:
             target
           key: compositor-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: compositor-
-      - run: cargo clippy --locked --all-targets -p roamer-compositor -- -D warnings
+      - run: cargo clippy --locked --all-targets -p roamer-compositor -p roamer-test-desk -- -D warnings
       - run: cargo test --locked -p roamer-compositor
       - name: Check with the oldest Rust that we promise
         run: |
@@ -169,13 +169,13 @@ jobs:
           key: end-to-end-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: end-to-end-
       - run: cargo build --locked -p roamer-cli -p roamer-viewer -p roamer-gui --features roamer-gui/driver
-      - run: dev/compositor/build.sh build --locked -p roamer-compositor
+      - run: dev/compositor/build.sh build --locked -p roamer-compositor -p roamer-test-desk
       # At the same time they would be too slow for the few cores here.
       - name: Test the parts one by one
         run: |
           status=0
           for part in use background window owner setup cut share sound play snap corners hand-use hand-edges \
-            stream-{use,background,cut,share,sound,play,snap,desk}; do
+            stream-{use,background,cut,share,sound,play,snap,desk} hand-stream-snap; do
             dev/e2e/run.sh "$part" || status=1
           done
           exit $status
@@ -201,10 +201,15 @@ jobs:
       - uses: ./.github/actions/image
         with:
           name: client
+      # Builds the Wayland desktop for the tests.
+      - uses: ./.github/actions/image
+        with:
+          name: host
       - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
+            ~/.cache/roamer/host/opt
             ~/.cache/roamer/windows/opt
             target
           key: windows-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}

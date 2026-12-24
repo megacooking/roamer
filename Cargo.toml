@@ -1,8 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/core", "crates/setup", "crates/cli", "crates/viewer", "crates/windows-desktop", "crates/windows-host", "crates/compositor", "crates/gui"]
+members = ["crates/protocol", "crates/core", "crates/setup", "crates/cli", "crates/viewer", "crates/windows-desktop", "crates/windows-host", "crates/compositor", "crates/gui", "dev/desk"]
 # The compositor needs development packages that most machines lack. It is built
-# with dev/compositor/build.sh, or with -p roamer-compositor.
+# with dev/compositor/build.sh, or with -p roamer-compositor. So does the desktop for
+# the tests, dev/desk.
 default-members = ["crates/protocol", "crates/core", "crates/setup", "crates/cli", "crates/viewer", "crates/windows-desktop", "crates/windows-host"]
 
 [workspace.package]

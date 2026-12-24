@@ -5,8 +5,8 @@
 #   dev/e2e/run.sh [use] [background] [window] [owner] [setup] [cut] [share] [sound] [play] [snap]
 #                  [stream-use] [stream-background] ... [stream-desk]
 #
-# The parts with stream- show the apps with roamer-viewer in KWin, the others with
-# xfreerdp3. Pictures of KWin need a GPU.
+# The parts with stream- show the apps with roamer-viewer in the desktop of dev/desk, the
+# others with xfreerdp3 in Openbox.
 #
 # The parts with hand- leave drags to the client's window manager. The same checks count.
 #
@@ -26,12 +26,12 @@ if [ $# -eq 0 ]; then
 	if [ -n "${WINDOWS:-}" ]; then
 		set -- "$@" stream-corners hand-stream-use hand-stream-edges
 	else  # Wine cannot draw the window.
-		set -- "$@" window owner setup stream-desk
+		set -- "$@" window owner setup stream-desk hand-stream-snap
 	fi
 fi
 [ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
 cargo build -q -p roamer-cli -p roamer-viewer "${gui[@]}"
-dev/compositor/build.sh build -q -p roamer-compositor
+dev/compositor/build.sh build -q -p roamer-compositor -p roamer-test-desk
 client=()
 if [ -n "${WINDOWS:-}" ]; then
 	dev/windows/test.sh build -q -p roamer-cli -p roamer-viewer
@@ -41,7 +41,7 @@ if [ -n "${WINDOWS:-}" ]; then
 fi
 
 part() {
-	local share=$PWD/target/e2e/$1 host status=0 gpu=() kwin=() snapping=()
+	local share=$PWD/target/e2e/$1 host status=0 gpu=() snapping=()
 	rm -rf "$share"
 	mkdir -p "$share"
 	chmod 777 "$share"
@@ -50,13 +50,12 @@ part() {
 	local common=(--bind "$PWD/dev/e2e:/e2e" --bind "$PWD/target/debug:/bin-debug"
 		--bind "$PWD/target/host/debug:/bin-host" --bind "$share:/share")
 	[ -z "${GPU:-}" ] || gpu=(--gpu --setenv GPU=1)
-	if [[ $1 = stream-* && -z "${WINDOWS:-}" && -e /dev/dri ]]; then kwin=(--user root --gpu); fi
 	[[ $1 != hand-* ]] || snapping=(--setenv SNAPPING=client)
 	timeout 110 dev/container/run.sh --user root "${gpu[@]}" "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" --setenv "ENCODER=${ENCODER:-auto}" "${snapping[@]}" \
 		host sh /e2e/host.sh > "$share/host.log" 2>&1 &
 	host=$!
 	for _ in $(seq 100); do [ -s "$share/code" ] && break; sleep 0.1; done
-	timeout 100 dev/container/run.sh "${client[@]}" "${kwin[@]}" "${common[@]}" --setenv XDG_STATE_HOME=/tmp/state \
+	timeout 100 dev/container/run.sh "${client[@]}" "${common[@]}" --setenv XDG_STATE_HOME=/tmp/state \
 		--setenv "RUST_LOG=${RUST_LOG:-warn}" --setenv "ROAMER_LOG=${ROAMER_LOG:-warn}" --setenv PYTHONDONTWRITEBYTECODE=1 \
 		client python3 /e2e/client.py "$1" > "$share/client.log" 2>&1 || status=$?
 	kill $host 2>/dev/null || true

@@ -8,7 +8,6 @@
 #   --bind SRC:DST   bind mount SRC read-write at DST. Repeatable.
 #   --setenv K=V     set an environment variable. Repeatable.
 #   --gpu            pass the GPU render nodes, and the driver of NVIDIA for encoding video.
-#                    Headless KWin needs one for screenshots.
 #                    Only --user root can open them, because it maps to your own user id.
 #
 # The container never sees this machine's runtime directory, D-Bus, X11 or Wayland sockets.

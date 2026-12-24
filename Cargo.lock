@@ -8235,6 +8235,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roamer-test-desk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "smithay",
+]
+
+[[package]]
 name = "roamer-viewer"
 version = "0.1.0"
 dependencies = [

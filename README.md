@@ -191,10 +191,11 @@ cargo test
 These commands leave out `roamer-compositor` and `roamer-gui`, because they need
 more packages. Add `-p roamer-gui` for the window.
 
-The end-to-end test runs real apps in two containers. They take about 7 GB and
-need no root. You need `bwrap` (bubblewrap), `unshare`, a range of ids for your
-user in `/etc/subuid` and `/etc/subgid`, and `mmdebstrap`. On Debian the script
-downloads `mmdebstrap` by itself if it is missing.
+The end-to-end test runs real apps in two containers, and never on your own desktop.
+The Wayland desktop in it is [dev/desk](dev/desk), which is only for these tests. The
+containers take about 7 GB and need no root. You need `bwrap` (bubblewrap), `unshare`, a
+range of ids for your user in `/etc/subuid` and `/etc/subgid`, and `mmdebstrap`. On
+Debian the script downloads `mmdebstrap` by itself if it is missing.
 
 ```sh
 dev/container/build-rootfs.sh host

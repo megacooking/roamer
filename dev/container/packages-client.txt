@@ -1,15 +1,7 @@
 ca-certificates
 passwd
 freerdp3-x11
-kwin-wayland
-kwin-addons
-kwin-style-breeze
-# KWin needs OpenGL to take screenshots
-libegl1
-libgl1-mesa-dri
-libgles2
-xwayland
-# Most tests of interaction use Xvfb and openbox. Only dev/e2e/kwin.py uses KWin
+# An X11 desktop without a screen. The Wayland one is dev/desk
 xvfb
 openbox
 # Input and window positions for dev/e2e
@@ -24,7 +16,6 @@ xclip
 wl-clipboard
 imagemagick
 python3
-python3-dbus
 procps
 iproute2
 strace

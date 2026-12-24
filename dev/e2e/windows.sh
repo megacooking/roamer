@@ -7,7 +7,6 @@
 #   dev/e2e/windows.sh [rdp] [stream]
 #
 # In the part stream, the agent shows apps itself, and the client uses roamer-viewer.
-# Pictures of KWin need a GPU.
 #
 # With WINDOWS=1 the client is roamer.exe.
 #
@@ -18,6 +17,7 @@ cd "$(dirname "$0")/../.."
 [ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
 cargo build -q -p roamer-cli -p roamer-viewer "${gui[@]}" &
 dev/windows/test.sh build -q > /dev/null
+[ -n "${WINDOWS:-}" ] || dev/compositor/build.sh build -q -p roamer-test-desk
 client=()
 if [ -n "${WINDOWS:-}" ]; then
 	dev/windows/install-freerdp.sh
@@ -25,15 +25,15 @@ if [ -n "${WINDOWS:-}" ]; then
 fi
 wait $!
 part() {
-	local share=$PWD/target/e2e/windows script=windows.py status=0 kwin=()
+	local share=$PWD/target/e2e/windows script=windows.py status=0
 	if [ "$1" = stream ]; then
 		share+=-stream script=windows_stream.py
-		if [[ -z "${WINDOWS:-}" && -e /dev/dri ]]; then kwin=(--gpu); fi
 	fi
 	rm -rf "$share"
 	mkdir -p "$share"
-	timeout 180 dev/container/run.sh --user root "${client[@]}" "${kwin[@]}" \
+	timeout 180 dev/container/run.sh --user root "${client[@]}" \
 		--bind "$PWD/dev/e2e:/e2e" --bind "$PWD/target/debug:/bin-debug" \
+		--bind "$PWD/target/host/debug:/bin-host" \
 		--bind "$PWD/target/wine/src/target/windows/x86_64-pc-windows-gnu/debug:/bin-win" --bind "$share:/share" \
 		--setenv PYTHONDONTWRITEBYTECODE=1 --setenv "RUST_LOG=${RUST_LOG:-warn}" \
 		client dbus-run-session -- python3 "/e2e/$script" > "$share/log" 2>&1 || status=$?

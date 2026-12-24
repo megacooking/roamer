@@ -2,7 +2,7 @@
 
 Everything goes through `roamer`, as it would for a user. With WINDOWS set, that
 is roamer.exe in Wine. A part whose name begins with "stream-" does the same with
-Roamer's own viewer, in KWin or in Wine. One whose name begins with "hand-", also before
+Roamer's own viewer, in the desktop of desk.py or in Wine. One whose name begins with "hand-", also before
 "stream-", leaves drags to the client's window manager.
 """
 import collections, faulthandler, fcntl, json, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time
@@ -126,11 +126,11 @@ def titled(part):
     return lambda windows: any(part in window[0] for window in windows)
 
 
-KWIN = STREAM and not WINDOWS
-if KWIN:
-    import kwin
+WAYLAND = STREAM and not WINDOWS
+if WAYLAND:
+    from desk import Desk
 
-    mouse = kwin.start(1400, 900)
+    screen = Desk(1400, 900)
 else:
     subprocess.Popen(["Xvfb", ":0", "-screen", "0", "1400x900x24", "-nolisten", "tcp"], **quiet)
     while subprocess.run(["xprop", "-root"], **quiet).returncode:
@@ -143,12 +143,13 @@ from gui import Gui
 from screen import Screen
 import snap as snapping
 
-screen = kwin.Plasma(mouse) if KWIN else Screen(frames=STREAM, wine=WINDOWS)
+if not WAYLAND:
+    screen = Screen(frames=STREAM, wine=WINDOWS)
 dragged = snapping.Snap(screen, border=3 if WINDOWS and not STREAM else 0)
-if KWIN:
+if WAYLAND:
     # Only now there is a desktop for the viewer.
     os.environ["WAYLAND_DISPLAY"] = "wayland-7"
-    del os.environ["DISPLAY"]
+    os.environ.pop("DISPLAY", None)
 time.sleep(1)
 if WINDOWS:
     os.environ.update(WINEPREFIX="/tmp/wine", WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
@@ -189,7 +190,7 @@ def use():
     screen.wait_for(lambda w: len(w) == 1, "the dialog is gone")
     screen.keys("Control_L+a")
     screen.keys("Control_L+c")
-    paste = ["wl-paste", "-n"] if KWIN else ["xclip", "-o", "-selection", "clipboard"]
+    paste = ["wl-paste", "-n"] if WAYLAND else ["xclip", "-o", "-selection", "clipboard"]
     end = time.time() + 3
     while (copied := subprocess.run(paste, capture_output=True, text=True, timeout=10)).stdout != "kept text":
         assert time.time() < end, copied
@@ -231,7 +232,7 @@ def use():
     _, x, y, w, h = screen.wait_for(lambda w: len(w) == 1, "the terminal")[0]
     screen.drag(x + 100, y + 15, x - 300, y + 15)
     _, x, y, w, h = screen.windows()[0]
-    # Openbox draws smaller title bars than KWin and Roamer.
+    # Openbox draws smaller title bars than Roamer and dev/desk.
     screen.click(*((x + w - 43, y + 10) if STREAM and WINDOWS else (x + w - 76, y + 15)))
     screen.wait_for(lambda w: len(w) == 0, "the terminal is minimized")
     terminal = Shown("connect", "box", terminal.id)
@@ -411,7 +412,7 @@ def desk():
         assert equal(got, back), f"{name} from the host: {len(got)} bytes, {got[:60]}"
         passed(f"{name} can be copied both ways")
 
-    # The grip of KWin is just outside of the window.
+    # The grip of dev/desk is just outside of the window.
     screen.drag(x + w + 2, y + h // 2, x + w + 122, y + h // 2)
     wide = screen.wait_for(lambda one: one[0][3] > w + 90, "the terminal is wider")[0]
     time.sleep(1)
@@ -439,7 +440,7 @@ def desk():
     _, x, y, w, h = screen.wait_for(titled("Game"), "the game shows")[0]
     screen.click(x + w // 2, y + h // 2)
     for step in range(200):
-        mouse.push(6 if step < 190 else 0, 0)
+        screen.nudge(6 if step < 190 else 0, 0)
         time.sleep(0.01)
     screen.shot("2-moving")
     screen.keys("p")

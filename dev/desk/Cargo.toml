@@ -1,0 +1,20 @@
+[package]
+name = "roamer-test-desk"
+description = "A small Wayland desktop without a screen, for the tests. It is never shipped"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+
+[dependencies.smithay]
+version = "0.7.1"
+default-features = false
+features = ["desktop", "wayland_frontend"]

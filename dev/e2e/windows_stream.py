@@ -2,7 +2,7 @@
 own viewer.
 
 The host has the screen :5, with a desktop of Wine. The client is the one for Linux in
-KWin, or with WINDOWS set, roamer.exe in a Wine of its own.
+the desktop of desk.py, or with WINDOWS set, roamer.exe in a Wine of its own.
 """
 import faulthandler, os, re, signal, subprocess, time
 
@@ -26,11 +26,11 @@ if WINDOWS:
     subprocess.run(["wineboot", "--init"], timeout=60, **quiet)
     CLI = ["wine", "/bin-win/roamer.exe"]
 else:
-    import kwin
+    from desk import Desk
 
-    screen = kwin.Plasma(kwin.start(1400, 900))
+    screen = Desk(1400, 900)
     os.environ["WAYLAND_DISPLAY"] = "wayland-7"
-    del os.environ["DISPLAY"]
+    os.environ.pop("DISPLAY", None)
     CLI = ["/bin-debug/roamer"]
 
 
@@ -184,7 +184,7 @@ screen.keys("Escape")
 screen.wait_for(lambda one: len(one) == 1, "the menu is gone")
 passed("a menu is a window of its own, in the right place")
 
-# KWin has the grip outside of the window, and Openbox on its border.
+# dev/desk has the grip outside of the window, and Openbox on its border.
 edge = x + w - 1 if WINDOWS else x + w + 2
 screen.drag(edge, y + h // 2, edge + 120, y + h // 2)
 wide = screen.wait_for(lambda one: one[0][3] > w + 90, "Notepad is wider")[0]
