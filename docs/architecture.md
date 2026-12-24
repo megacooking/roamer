@@ -231,7 +231,9 @@ open these files, and so the page works only for one.
 
 **Fonts.** Allo has an axis for roundness, but GPUI only sets the weight of a
 font. `dev/gui/fonts.py` makes four fixed fonts from it: bold with all the
-roundness for the wordmark, and three weights without any for the rest.
+roundness for the wordmark, and three weights without any for the rest. They are
+in the program, so it also runs on a computer without a single font. Only text in
+a script that Allo lacks, such as the name of an app, needs a font of the system.
 
 **Tests.** With the feature `driver`, a debug build takes clicks and keys from its
 standard input. `dev/e2e/gui.py` uses that. A release build cannot.
