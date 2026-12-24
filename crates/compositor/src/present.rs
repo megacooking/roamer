@@ -344,6 +344,8 @@ impl Presenter {
                 Ok(done) => in_use = Some((done, frame.layers)),
                 Err(error) => {
                     warn!(%error, "could not show a window");
+                    // It may still read some of the layers.
+                    gpu.finish();
                     return self.done(id, held);
                 }
             }
@@ -396,9 +398,12 @@ impl Presenter {
         }
         if let Some((done, layers)) = in_use {
             // It has only read them for a moment, most likely long ago.
-            let _ = done.wait();
-            drop(layers);
+            let done = done.wait();
             if let Some(gpu) = &mut self.gpu {
+                if done.is_err() {
+                    gpu.finish();
+                }
+                drop(layers);
                 gpu.tidy();
             }
         }

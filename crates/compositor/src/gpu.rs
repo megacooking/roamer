@@ -14,7 +14,7 @@ use smithay::{
             dmabuf::{Dmabuf, DmabufFlags},
             gbm::GbmDevice,
         },
-        egl::{EGLContext, EGLDisplay, context::ContextPriority},
+        egl::{EGLContext, EGLDisplay, context::ContextPriority, fence::EGLFence},
         renderer::{
             Bind, Color32F, ExportMem, Frame, ImportDma, ImportMem, Offscreen, Renderer,
             TextureFilter,
@@ -199,6 +199,15 @@ impl Gpu {
             )?;
         }
         Ok(frame.finish()?)
+    }
+
+    /// Waits until the GPU has done all that it was asked for here.
+    pub fn finish(&self) {
+        let fence = EGLFence::create(self.renderer.egl_context().display());
+        let done = fence.is_ok_and(|fence| fence.client_wait(None, true).unwrap_or(false));
+        if !done {
+            warn!("could not wait for the GPU");
+        }
     }
 
     fn import(&mut self, layer: &Layer) -> anyhow::Result<GlesTexture> {

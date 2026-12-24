@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -35,6 +36,7 @@ use crate::{
     present::Frame,
     shown::{Mode, Role, Shown, Told},
     snap::{self, Edges, Place},
+    sync::{Use, Uses},
     title::{self, Part, TitleBar},
 };
 
@@ -93,13 +95,20 @@ pub struct Window {
     pub pace: Pace,
     /// Buffers that the app has replaced. It gets them back when it should draw,
     /// or else a game would draw frames that nobody sees and keep the GPU busy.
-    pub replaced: Vec<Buffer>,
+    pub replaced: Replaced,
     /// What a client of our own knows.
     pub viewer_knows: Option<roamer_protocol::stream::Window>,
     /// The client's desktop draws the title bar, not we.
     pub framed_by_client: bool,
     /// What it draws around this window, if we have to know it.
     pub frame: snap::Frame,
+}
+
+#[derive(Default)]
+pub struct Replaced {
+    pub buffers: Vec<Buffer>,
+    /// The same with explicit sync.
+    pub uses: Vec<Arc<Use>>,
 }
 
 impl Window {
@@ -124,7 +133,7 @@ impl Window {
             changed: false,
             busy: false,
             pace: Pace::default(),
-            replaced: Vec::new(),
+            replaced: Replaced::default(),
             viewer_knows: None,
             framed_by_client: false,
             frame: snap::Frame::default(),
@@ -360,9 +369,10 @@ impl Window {
                     None => damage.push(area),
                 }
                 presented.insert(surface.id(), (state.current_commit(), area));
+                let used = states.cached_state.get::<Uses>().current().current.clone();
                 let scale = f64::from(state.buffer_scale());
                 layers.push(Layer {
-                    pixels: Pixels::Buffer(buffer.clone()),
+                    pixels: Pixels::Buffer(buffer.clone(), used),
                     source: Rectangle::new(
                         view.src.loc.upscale(scale),
                         view.src.size.upscale(scale),

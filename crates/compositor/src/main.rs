@@ -28,6 +28,7 @@ mod snap;
 mod sound;
 mod state;
 mod stream;
+mod sync;
 mod title;
 mod transfer;
 mod video;

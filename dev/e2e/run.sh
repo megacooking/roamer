@@ -12,7 +12,10 @@
 #
 # With GPU=1 the sessions can use this computer's GPU. The part share then fails,
 # because it looks for the processes of another user. ENCODER=nvenc, for example,
-# chooses what encodes video.
+# chooses what encodes video. The part sync tests explicit sync, and only with a GPU:
+# GPU=1 dev/e2e/run.sh sync
+#
+# HOST_LOG=debug, for example, is the RUST_LOG of the agent and its sessions.
 #
 # With WINDOWS=1 the client is roamer.exe in Wine, with roamer-viewer.exe in the parts with
 # stream-, and with FreeRDP for Windows in the others. That needs the image windows, too.
@@ -51,7 +54,7 @@ part() {
 		--bind "$PWD/target/host/debug:/bin-host" --bind "$share:/share")
 	[ -z "${GPU:-}" ] || gpu=(--gpu --setenv GPU=1)
 	[[ $1 != hand-* ]] || snapping=(--setenv SNAPPING=client)
-	timeout 110 dev/container/run.sh --user root "${gpu[@]}" "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" --setenv "ENCODER=${ENCODER:-auto}" "${snapping[@]}" \
+	timeout 110 dev/container/run.sh --user root "${gpu[@]}" "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" --setenv "ENCODER=${ENCODER:-auto}" --setenv "HOST_LOG=${HOST_LOG:-}" --setenv "PART=$1" "${snapping[@]}" \
 		host sh /e2e/host.sh > "$share/host.log" 2>&1 &
 	host=$!
 	for _ in $(seq 100); do [ -s "$share/code" ] && break; sleep 0.1; done

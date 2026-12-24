@@ -8241,6 +8241,8 @@ dependencies = [
  "anyhow",
  "serde_json",
  "smithay",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

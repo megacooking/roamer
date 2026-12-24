@@ -147,7 +147,7 @@ fn drawn(surface: &WlSurface) -> Option<Picture> {
         let scale = f64::from(state.buffer_scale());
         let source = Rectangle::new(view.src.loc.upscale(scale), view.src.size.upscale(scale));
         Some(Layer {
-            pixels: Pixels::Buffer(state.buffer()?.clone()),
+            pixels: Pixels::Buffer(state.buffer()?.clone(), None),
             source,
             area: Rectangle::from_size(view.dst),
             opaque: Vec::new(),

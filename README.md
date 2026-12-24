@@ -203,6 +203,7 @@ dev/container/build-rootfs.sh client
 dev/compositor/build.sh                # builds roamer-compositor
 dev/compositor/build.sh test -p roamer-compositor
 dev/e2e/run.sh
+GPU=1 dev/e2e/run.sh sync              # explicit sync, with the GPU of this computer
 dev/container/build-rootfs.sh windows  # for the Windows programs, about 4 GB more
 dev/windows/build.sh                   # builds the programs for Windows but the window
 dev/windows/test.sh                    # runs their tests in Wine

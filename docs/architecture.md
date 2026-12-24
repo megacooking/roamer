@@ -167,6 +167,14 @@ only what differs. Text and other still parts are sent without loss. A part that
 keeps changing, such as a video or a game, becomes H.264, encoded by the GPU if
 it can. Once such a part stands still, it is sent again without loss.
 
+**Explicit sync.** An app that draws with the GPU can say when a picture is finished and
+hear when nobody reads it any more, with the protocol `linux-drm-syncobj-v1`. Vulkan and
+Xwayland do that, and NVIDIA's driver needs it. What an app commits counts only once its
+picture is finished, and until then only its window waits. An app gets a buffer back when
+the last reader is done: the GPU, the encoder and the pictures that wait for a slow
+client. `sync.rs` does this and not Smithay, whose version 0.7.1 forgets some buffers.
+For apps without explicit sync the compositor waits for the fences of the kernel.
+
 **Encoders.** Only the compositor knows them. `roamer-compositor encoders` tries
 each one and says what works. The agent shows that list and stores the name that
 the owner chooses. If the chosen one fails later, the compositor takes the next.

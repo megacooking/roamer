@@ -563,6 +563,80 @@ def play():
     ask("nothing-left")
 
 
+RUINED, GREEN, BLUE, YELLOW = (255, 0, 128), (16, 192, 16), (16, 16, 192), (192, 192, 16)
+
+
+def sync():
+    """Apps that say themselves when their buffers are finished and free."""
+    run("pair", "127.0.0.1", "--name", "box", stdin=code)
+
+    def told(name, seconds=20):
+        path = f"/share/sync-{name}"
+        end = time.time() + seconds
+        while not os.path.exists(path):
+            assert time.time() < end, f"the app does not get as far as {name}"
+            time.sleep(0.02)
+        assert (text := open(path).read()) == "ok", text
+
+    def shows(color, part=0.9):
+        """Whether this part of a window has this color."""
+        assert (ruined := screen.count(RUINED)) < 100, f"{ruined} pixels that nobody may see"
+        return screen.count(color) > 640 * 480 * part
+
+    app = Shown("launch", "box", "sync-late")
+    screen.wait_for(titled("Sync late"), "the app shows")
+    told("waiting")
+    while not os.path.exists("/share/sync-finished"):
+        assert shows(GREEN) or os.path.exists("/share/sync-finished")
+        time.sleep(0.02)
+    screen.wait_for(lambda _: shows(BLUE), "the picture that was late", 1)
+    told("finished")
+    told("implicit")
+    screen.wait_for(lambda _: shows(YELLOW), "a picture without explicit sync", 2)
+    run("close", "box", app.id, "--yes")
+    app.end()
+    passed("a picture shows as soon as it is finished, and not before")
+
+    app = Shown("launch", "box", "sync-never")
+    screen.wait_for(titled("Sync other"), "the app shows")
+    told("stuck")
+    # The other one covers most of it.
+    assert shows(GREEN, 0.08), screen.count(GREEN)
+    ask("events")
+    open("/share/sync-go", "w").close()
+    told("closed")
+    screen.wait_for(lambda windows: len(windows) == 1, "one window is closed")
+    told("again")
+    ask("events")
+    run("close", "box", app.id, "--yes")
+    app.end()
+    passed("a picture that is never finished holds back only its window, and leaves nothing behind")
+
+    app = Shown("launch", "box", "sync-release")
+    screen.wait_for(titled("Sync release"), "the app shows")
+    looks = 0
+    while not os.path.exists("/share/sync-release"):
+        shows(GREEN)
+        looks += 1
+    told("release")
+    assert looks > 20, looks
+    app.end()
+    passed("nobody reads a buffer that was given back, and every buffer is given back")
+
+    for name in ("wayland", "x11"):
+        app = Shown("launch", "box", f"cube-{name}")
+        screen.wait_for(lambda windows: windows, "the cube shows")
+        first = screen.count((51, 51, 51))
+        time.sleep(1)
+        screen.shot(f"9-{name}")
+        assert first > 50_000, first
+        ask("explicit")
+        run("close", "box", app.id, "--yes")
+        app.end()
+    passed("Vulkan and Xwayland sync explicitly")
+    ask("nothing-left")
+
+
 def background():
     """Several apps from one terminal, which is then closed."""
     run("pair", "127.0.0.1", "--name", "box", stdin=code)
@@ -1000,7 +1074,7 @@ def owner():
 
 
 try:
-    {"background": background, "window": window, "owner": owner, "setup": setup, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap, "corners": corners, "edges": edges, "desk": desk}[PART]()
+    {"background": background, "window": window, "owner": owner, "setup": setup, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap, "corners": corners, "edges": edges, "desk": desk, "sync": sync}[PART]()
 except BaseException:
     screen.shot("failed")
     ask("logs")

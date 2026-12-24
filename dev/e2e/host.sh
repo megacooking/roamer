@@ -32,9 +32,19 @@ for name in wayland x11; do
 	printf '[Desktop Entry]\nType=Application\nName=Game\nExec=python3 /e2e/game.py %s\n' $name > "$apps/game-$name.desktop"
 done
 as_dev $agent publish tone runner game-wayland game-x11 org.xfce.mousepad debian-xterm org.gnome.TextEditor org.gnome.Terminal
+if [ "$PART" = sync ]; then
+	for mode in late never release; do
+		printf '[Desktop Entry]\nType=Application\nName=Sync\nExec=/bin-host/roamer-test-sync %s\n' $mode > "$apps/sync-$mode.desktop"
+	done
+	printf '[Desktop Entry]\nType=Application\nName=Cube\nExec=vkcube --wsi wayland\n' > "$apps/cube-wayland.desktop"
+	printf '[Desktop Entry]\nType=Application\nName=Cube\nExec=vkcube --wsi xcb\n' > "$apps/cube-x11.desktop"
+	as_dev $agent publish sync-late sync-never sync-release cube-wayland cube-x11
+	# So it says who syncs explicitly.
+	HOST_LOG=info,roamer_compositor=debug
+fi
 as_dev $agent --compositor /bin-host/roamer-compositor encoder "$ENCODER"
 as_dev $agent snapping ${SNAPPING:-}
 as_dev $agent apps
 as_dev $agent pair | sed -n 's/Pairing code: //p' > /share/code
-as_dev $agent serve --listen 127.0.0.1:47600 --compositor /bin-host/roamer-compositor $AGENT_OPTIONS &
+as_dev ${HOST_LOG:+RUST_LOG=$HOST_LOG} $agent serve --listen 127.0.0.1:47600 --compositor /bin-host/roamer-compositor $AGENT_OPTIONS &
 exec python3 /e2e/check.py

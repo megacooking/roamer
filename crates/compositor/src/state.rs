@@ -17,7 +17,7 @@ use smithay::{
     backend::{
         allocator::{Format, dmabuf::Dmabuf},
         drm::DrmDeviceFd,
-        renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
+        renderer::utils::{Buffer, on_commit_buffer_handler, with_renderer_surface_state},
     },
     desktop::utils::send_frames_surface_tree,
     input::{
@@ -49,9 +49,6 @@ use smithay::{
         dmabuf::{
             DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
             get_dmabuf,
-        },
-        drm_syncobj::{
-            DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, supports_syncobj_eventfd,
         },
         output::{OutputHandler, OutputManagerState},
         pointer_constraints::PointerConstraintsState,
@@ -88,8 +85,9 @@ use crate::{
     shown::{self, Mode},
     snap::{self, Place, Screen},
     stream::Out,
+    sync::{Uses, Wait},
     title::Part,
-    window::{Kind, Window},
+    window::{Kind, Replaced, Window},
 };
 
 /// Stands for the desktop in the order of windows. It is never shown.
@@ -159,8 +157,10 @@ pub struct State {
     pub told_held: Option<(u32, i32, i32)>,
     pub xwm: Option<X11Wm>,
     dmabuf: DmabufState,
-    /// Nothing if the GPU or its driver cannot do that.
-    syncobj: Option<DrmSyncobjState>,
+    /// Where apps share their timelines. Nothing if the GPU or its driver cannot do that.
+    pub sync_device: Option<DrmDeviceFd>,
+    /// The commits that the GPU holds back.
+    pub waits: Vec<Wait>,
     pub xwayland_shell: XWaylandShellState,
     pub presenter: mpsc::Sender<ToPresenter>,
     wake: Option<(Instant, RegistrationToken)>,
@@ -190,45 +190,29 @@ impl State {
         let feedback = DmabufFeedbackBuilder::new(device.dev_id()?, formats).build()?;
         self.dmabuf
             .create_global_with_default_feedback::<Self>(&self.display, &feedback);
-        if supports_syncobj_eventfd(&device) {
-            self.syncobj = Some(DrmSyncobjState::new::<Self>(&self.display, device));
-        }
+        self.offer_explicit_sync(device);
         Ok(())
     }
 
     /// A buffer of the GPU counts only once the GPU has finished it.
     fn wait_for_buffer(&mut self, surface: &WlSurface) {
-        let (buffer, acquire) = with_states(surface, |states| {
+        if self.sync_explicitly(surface) {
+            return;
+        }
+        let buffer = with_states(surface, |states| {
             let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-            let buffer = match &attributes.pending().buffer {
+            match &attributes.pending().buffer {
                 Some(BufferAssignment::NewBuffer(buffer)) => get_dmabuf(buffer).ok().cloned(),
                 _ => None,
-            };
-            let mut syncobj = states.cached_state.get::<DrmSyncobjCachedState>();
-            (buffer, syncobj.pending().acquire_point.clone())
+            }
         });
         let (Some(buffer), Some(client)) = (buffer, surface.client()) else {
             return;
         };
-        let cleared = move |state: &mut Self| {
-            let display = state.display.clone();
-            state
-                .client_compositor_state(&client)
-                .blocker_cleared(state, &display);
-        };
-        if let Some(acquire) = acquire {
-            if let Ok((blocker, source)) = acquire.generate_blocker() {
-                let source = self.handle.insert_source(source, move |(), (), state| {
-                    cleared(state);
-                    Ok(())
-                });
-                if source.is_ok() {
-                    add_blocker(surface, blocker);
-                }
-            }
-        } else if let Ok((blocker, source)) = buffer.generate_blocker(Interest::READ) {
+        // It fails if the buffer is finished.
+        if let Ok((blocker, source)) = buffer.generate_blocker(Interest::READ) {
             let source = self.handle.insert_source(source, move |_, _, state| {
-                cleared(state);
+                state.go_on(&client);
                 Ok(())
             });
             if source.is_ok() {
@@ -307,7 +291,8 @@ impl State {
             told_held: None,
             xwm: None,
             dmabuf: DmabufState::new(),
-            syncobj: None,
+            sync_device: None,
+            waits: Vec::new(),
             presenter,
             wake: None,
             flushed: Instant::now(),
@@ -973,7 +958,7 @@ impl State {
                 Some(at) if at > now => later(at),
                 Some(_) => {
                     window.pace.asked(now);
-                    window.replaced.clear();
+                    window.replaced = Replaced::default();
                     if let Some(surface) = window.surface() {
                         let (output, always) = (&self.output, Some(Duration::ZERO));
                         send_frames_surface_tree(&surface, output, time, always, |_, _| None);
@@ -1172,16 +1157,27 @@ impl CompositorHandler for State {
         });
     }
 
+    fn destroyed(&mut self, surface: &WlSurface) {
+        self.forget_uses(surface);
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         let buffer = || with_renderer_surface_state(surface, |state| state.buffer().cloned());
         let old = buffer().flatten();
         on_commit_buffer_handler::<Self>(surface);
-        if let Some(old) = old.filter(|old| get_dmabuf(old).is_ok())
-            && buffer().flatten().is_none_or(|new| *new != *old)
-            && let Some(id) = self.window_of(surface)
+        let is_replaced = |old: &Buffer| {
+            get_dmabuf(old).is_ok() && buffer().flatten().is_none_or(|new| *new != **old)
+        };
+        let old = old.filter(is_replaced);
+        let uses = with_states(surface, |states| {
+            let mut uses = states.cached_state.get::<Uses>();
+            std::mem::take(&mut uses.current().replaced)
+        });
+        if let Some(id) = self.window_of(surface)
             && let Some(window) = self.window_mut(id)
         {
-            window.replaced.push(old);
+            window.replaced.buffers.extend(old);
+            window.replaced.uses.extend(uses);
         }
         self.cursor.committed(surface, self.link.as_ref());
         if !is_sync_subsurface(surface) {
@@ -1201,12 +1197,6 @@ impl DmabufHandler for State {
 
     fn dmabuf_imported(&mut self, _: &DmabufGlobal, buffer: Dmabuf, notifier: ImportNotifier) {
         let _ = self.presenter.send(ToPresenter::Import(buffer, notifier));
-    }
-}
-
-impl DrmSyncobjHandler for State {
-    fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
-        self.syncobj.as_mut()
     }
 }
 
@@ -1253,7 +1243,6 @@ smithay::delegate_compositor!(State);
 smithay::delegate_cursor_shape!(State);
 smithay::delegate_data_device!(State);
 smithay::delegate_dmabuf!(State);
-smithay::delegate_drm_syncobj!(State);
 smithay::delegate_output!(State);
 smithay::delegate_seat!(State);
 smithay::delegate_shm!(State);

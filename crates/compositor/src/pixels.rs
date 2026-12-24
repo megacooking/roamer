@@ -15,12 +15,17 @@ use smithay::{
 };
 use tracing::debug;
 
+use crate::sync::Use;
+
 pub const BYTES: usize = 4;
 
 #[derive(Clone)]
 pub enum Pixels {
     /// Of an app, which gets it back when this is dropped.
-    Buffer(Buffer),
+    Buffer(
+        Buffer,
+        #[expect(dead_code, reason = "dropping it tells the app")] Option<Arc<Use>>,
+    ),
     Image(Arc<Image>),
 }
 
@@ -218,7 +223,7 @@ impl Layer {
     }
 
     pub fn is_on_gpu(&self) -> bool {
-        matches!(&self.pixels, Pixels::Buffer(buffer) if get_dmabuf(buffer).is_ok())
+        matches!(&self.pixels, Pixels::Buffer(buffer, _) if get_dmabuf(buffer).is_ok())
     }
 
     fn with_view(&self, look: impl FnOnce(View<'_>)) {
@@ -230,7 +235,7 @@ impl Layer {
 
     pub fn with_source(&self, look: impl FnOnce(Source<'_>)) {
         let buffer = match &self.pixels {
-            Pixels::Buffer(buffer) => buffer,
+            Pixels::Buffer(buffer, _) => buffer,
             Pixels::Image(image) => {
                 return look(Source::Memory(View {
                     bytes: &image.bytes,

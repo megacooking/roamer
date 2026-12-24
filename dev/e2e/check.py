@@ -132,6 +132,29 @@ def encoder():
     return [] if names[os.environ["ENCODER"]] in used else [f"{used} encodes video"]
 
 
+def explicit():
+    """Something uses explicit sync."""
+    [log] = [open(path).read() for path in glob.glob(SESSIONS + "/*/compositor.log")]
+    return [] if "syncs a surface explicitly" in log else ["nothing syncs explicitly"]
+
+
+events_before = []
+
+
+def events():
+    """The compositor waits for no more than when this was last asked."""
+    [compositor] = output("pgrep", "roamer-composit").split()
+    count = 0
+    for file in glob.glob(f"/proc/{compositor}/fd/*"):
+        try:
+            count += "eventfd" in os.readlink(file)
+        except OSError:
+            pass  # It has just been closed.
+    print(f"the compositor has {count} events", flush=True)
+    events_before.append(count)
+    return [] if count <= events_before[0] else [f"{events_before} events"]
+
+
 def logs():
     """For whoever looks into a failure."""
     for path in glob.glob(SESSIONS + "/*/compositor.log"):
@@ -139,7 +162,7 @@ def logs():
     return []
 
 
-questions = {"logs": logs, "access": access, "nothing-left": nothing_left, "gpu": gpu, "encoder": encoder, "stop": stop}
+questions = {"logs": logs, "access": access, "nothing-left": nothing_left, "gpu": gpu, "encoder": encoder, "explicit": explicit, "events": events, "stop": stop}
 while True:
     for name, question in questions.items():
         ask = f"/share/ask-{name}"
