@@ -215,9 +215,7 @@ jobs:
           key: windows-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: windows-
       - run: dev/windows/build.sh clippy --locked --all-targets -- -D warnings
-      - run: dev/windows/build.sh clippy --locked --all-targets -p roamer-gui -- -D warnings
       - run: dev/windows/test.sh
-      - run: dev/windows/test.sh test -p roamer-gui
       - run: dev/windows/install-freerdp.sh
       - run: dev/e2e/windows.sh
       - name: The same with the client for Windows
@@ -335,31 +333,99 @@ jobs:
           & "$env:LOCALAPPDATA\roamer\data\freerdp\sdl-freerdp.exe" /version
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-  windows-window:
-    name: Window on Windows Server
-    # GPUI compiles its shaders with fxc.exe from the Windows SDK, so the window
-    # cannot be built on Linux. Wine cannot draw it either.
+  window-shaders:
+    name: Shaders of the window for Windows
+    # Only fxc.exe from the Windows SDK can compile them. Everything else of the window is
+    # built on Linux, because that takes longer than an hour here.
     runs-on: windows-2025
-    timeout-minutes: 60
-    env:
-      AWS_LC_SYS_PREBUILT_NASM: 1
-      # Without this it needs the Visual C++ runtime, which not every PC has.
-      RUSTFLAGS: -C target-feature=+crt-static
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: echo "WEEK=$(date +%G-%V)" >> "$GITHUB_ENV"
-      - uses: actions/cache@v6
+      - run: python dev/windows/shaders.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: window-shaders
+          path: target/shaders
+          if-no-files-found: error
+
+  window-for-windows:
+    name: Build the window for Windows
+    needs: window-shaders
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/image
+        with:
+          name: windows
+      - id: cache
+        uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cache/roamer/windows/opt
             target
-          key: windows-window-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: windows-window-
-      - run: rustup -q toolchain install stable --profile minimal
-      - run: cargo test --locked -p roamer-gui
-      - run: cargo build --locked -p roamer-gui --features driver
+          key: window-for-windows-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: window-for-windows-
+      - uses: actions/download-artifact@v8
+        with:
+          name: window-shaders
+          path: target/shaders
+      # Cargo would take new files for changed ones. Other shaders come only with another
+      # version of the renderer, which is built again anyway.
+      - run: find target/shaders -exec touch -d 2000-01-01 {} +
+      - id: build
+        name: Build the window and its tests
+        run: |
+          mkdir -p tests programs
+          dev/windows/build.sh test --locked --no-run -p roamer-gui --features driver --message-format=json \
+            | jq -r 'select(.profile.test and .executable) | .executable' \
+            | sed "s|^/src/||" | xargs -I{} cp {} tests/window-tests.exe
+          dev/windows/build.sh build --locked -p roamer-gui --features driver
+          cp target/windows/x86_64-pc-windows-gnu/debug/roamer-gui.exe tests/
+          dev/windows/build.sh build --locked --release -p roamer-gui --config profile.release.strip=true
+          cp target/windows/x86_64-pc-windows-gnu/release/roamer-gui.exe programs/
+          ls -l tests programs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: window-tests
+          path: tests
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: part-windows-window
+          path: programs
+          retention-days: 1
+          if-no-files-found: error
+      - run: dev/windows/build.sh clippy --locked --all-targets -p roamer-gui -- -D warnings
+      # Also after a complaint of clippy, or the next run would have to start from nothing.
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/roamer/windows/opt
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  windows-window:
+    name: Window on Windows Server
+    # Wine cannot draw it.
+    needs: window-for-windows
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: window-tests
+          path: tests
+      - uses: actions/download-artifact@v8
+        with:
+          name: part-windows-window
+          path: programs
+      - run: tests/window-tests.exe
       - name: Open the window, and take pictures of it
         timeout-minutes: 2
         env:
@@ -371,7 +437,7 @@ jobs:
             'click id:pair-first' 'wait 1000' 'find id:address' 'screenshot pair.png' \
             'key escape' 'wait 1000' 'click id:share' 'wait 4000' 'find id:without-password' \
             'screenshot host.png' quit \
-            | ../target/debug/roamer-gui.exe --state client --agent-state agent | tee answers
+            | ../tests/roamer-gui.exe --state client --agent-state agent | tee answers
           [ "$(grep -c '"ok":true' answers)" = 16 ]
           [ "$(grep -c '"count":1' answers)" = 2 ]
       - if: always()
@@ -381,13 +447,19 @@ jobs:
           path: |
             window/answers
             window/*.png
-      - run: cargo build --locked --release -p roamer-gui
-      - uses: actions/upload-artifact@v7
-        with:
-          name: part-windows-window
-          path: target/release/roamer-gui.exe
-          retention-days: 1
-          if-no-files-found: error
+      # The one for download takes no commands.
+      - name: See whether the release opens its window
+        shell: pwsh
+        run: |
+          $window = Start-Process programs\roamer-gui.exe "--state client --agent-state agent" -PassThru
+          foreach ($second in 1..30) {
+            Start-Sleep 1
+            $window.Refresh()
+            if ($window.HasExited) { Write-Error "it ended with $($window.ExitCode)"; exit 1 }
+            if ($second -ge 5 -and $window.MainWindowHandle -ne 0) { Stop-Process -InputObject $window; exit 0 }
+          }
+          Write-Error "it has no window"
+          exit 1
 
   windows-download:
     name: Download for Windows
@@ -403,7 +475,7 @@ jobs:
           pattern: part-windows*
           merge-multiple: true
           path: programs
-      - run: dev/bundle.sh x86_64-pc-windows-msvc Roamer programs/*
+      - run: dev/bundle.sh x86_64-pc-windows-gnu Roamer programs/*
       # The user of this job is an administrator, so Windows does not ask.
       - name: Set it up twice, and undo it
         shell: pwsh

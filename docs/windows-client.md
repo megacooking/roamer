@@ -31,16 +31,25 @@ commands are the same.
 
 ## By hand
 
-`roamer.exe` and `roamer-viewer.exe` can be built on Linux. That needs a container of
-about 4 GB. The programs end up in `target/windows/x86_64-pc-windows-gnu/release`:
+All programs can be built on Linux. That needs a container of about 4 GB. They end up in
+`target/windows/x86_64-pc-windows-gnu/release`:
 
 ```sh
 dev/container/build-rootfs.sh windows
 dev/windows/build.sh build --release -p roamer-cli -p roamer-viewer
 ```
 
-The window can only be built on Windows, because that needs `fxc.exe` from the Windows
-SDK. With Rust and the C++ tools of Visual Studio:
+The window also needs its shaders. Only `fxc.exe` from the Windows SDK can compile them,
+so run `python dev/windows/shaders.py` on Windows once. Copy the folder `target/shaders`
+from there to the same place on Linux, or take it from the artifact `window-shaders` of
+the CI:
+
+```sh
+dev/windows/build.sh build --release -p roamer-gui
+```
+
+The window can also be built on Windows alone, with Rust and the C++ tools of Visual
+Studio. That takes much longer:
 
 ```powershell
 $env:AWS_LC_SYS_PREBUILT_NASM = 1
