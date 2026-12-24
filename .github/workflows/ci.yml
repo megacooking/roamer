@@ -65,13 +65,13 @@ jobs:
           check crates/gui/Cargo.toml -p roamer-gui
       - name: Build the programs for Linux
         run: |
-          cargo build --locked --release -p roamer-cli -p roamer-agent -p roamer-gui
+          cargo build --locked --release -p roamer-cli -p roamer-agent -p roamer-gui -p roamer-viewer
           # A zip would lose that they can be executed.
-          tar -czf roamer-linux-x86_64.tar.gz LICENSE -C target/release roamer
+          tar -czf roamer-linux-x86_64.tar.gz LICENSE -C target/release roamer roamer-viewer
           tar -czf roamer-agent-linux-x86_64.tar.gz LICENSE dist/roamer-agent.service \
             -C target/release roamer-agent
           tar -czf roamer-gui-linux-x86_64.tar.gz LICENSE dist/roamer.desktop dist/roamer.svg \
-            crates/gui/fonts/OFL.txt -C target/release roamer-gui
+            crates/gui/fonts/OFL.txt -C target/release roamer-gui roamer-viewer
       - uses: actions/upload-artifact@v7
         with:
           path: roamer-linux-x86_64.tar.gz
@@ -152,13 +152,14 @@ jobs:
             target
           key: end-to-end-${{ env.WEEK }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: end-to-end-
-      - run: cargo build --locked -p roamer-agent -p roamer-cli -p roamer-gui --features roamer-gui/driver
+      - run: cargo build --locked -p roamer-agent -p roamer-cli -p roamer-viewer -p roamer-gui --features roamer-gui/driver
       - run: dev/compositor/build.sh build --locked -p roamer-compositor
       # At the same time they would be too slow for the few cores here.
       - name: Test the parts one by one
         run: |
           status=0
-          for part in use background window owner cut share sound play snap; do
+          for part in use background window owner cut share sound play snap \
+            stream-{use,background,cut,share,sound,play,snap,desk}; do
             dev/e2e/run.sh "$part" || status=1
           done
           exit $status

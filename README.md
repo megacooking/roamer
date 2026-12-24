@@ -13,7 +13,7 @@ See [docs/architecture.md](docs/architecture.md) for how it works and for its li
 
 | | |
 |---|---|
-| Linux client | X11 or Wayland (through Xwayland), and FreeRDP 3 as `xfreerdp3` |
+| Linux client | Wayland or X11. FreeRDP 3 as `xfreerdp3` for Windows hosts, and for all hosts on X11 |
 | Windows client | Windows 10 or 11. See [docs/windows-client.md](docs/windows-client.md) |
 | Linux host | See [docs/linux-host.md](docs/linux-host.md). A GPU is optional, but helps with video and games |
 | Windows host | Windows Pro with Remote Desktop |
@@ -28,7 +28,18 @@ See [docs/architecture.md](docs/architecture.md) for how it works and for its li
 
 **On a Linux client:**
 
-1. Install FreeRDP 3. On Debian:
+1. In a copy of this repository, build and install the command, and the viewer
+   that it starts:
+
+   ```sh
+   cargo build --release -p roamer-cli -p roamer-viewer
+   install -D -t ~/.local/bin target/release/roamer target/release/roamer-viewer
+   ```
+
+   `~/.local/bin` has to be in your `PATH`.
+
+2. Install FreeRDP 3. You can skip this if you use Wayland and have no Windows
+   host. On Debian:
 
    ```sh
    sudo apt install freerdp3-x11
@@ -36,15 +47,6 @@ See [docs/architecture.md](docs/architecture.md) for how it works and for its li
 
    On other distributions, check that `xfreerdp3 --version` works afterwards. If
    the program is called `xfreerdp` there, add a link named `xfreerdp3`.
-
-2. In a copy of this repository, build and install the command:
-
-   ```sh
-   cargo build --release -p roamer-cli
-   install -D target/release/roamer ~/.local/bin/roamer
-   ```
-
-   `~/.local/bin` has to be in your `PATH`.
 
 3. **Optional:** install [the window](#the-window).
 
@@ -96,6 +98,28 @@ Windows Credential Manager.
 To change them, run `roamer login HOST`. All apps of a Windows host share one
 session, so `roamer close` ends all of them.
 
+### Two ways to show apps
+
+| | Roamer's own viewer | FreeRDP |
+|---|---|---|
+| Used for | Linux hosts, if this computer runs Linux with Wayland | everything else |
+| Windows | are those of your desktop: title bar, moving, snapping | are drawn and moved by the host in part |
+| A bad network | keeps video fluent | video slows down |
+
+Roamer takes the better one that works. If you prefer another, say so for a host,
+or for one time:
+
+```sh
+roamer backend HOST            # shows what it uses
+roamer backend HOST rdp        # always FreeRDP. "stream" is Roamer's own, "auto" goes back
+roamer launch --backend rdp HOST APP
+```
+
+In the window, it is in the menu **More** of a host.
+
+Roamer's own viewer shows video with the FFmpeg of your system, version 5 to 9.
+Without it apps work too, but video needs a faster network.
+
 ## The window
 
 `roamer-gui` uses the same files as the two commands, so you can mix them.
@@ -116,8 +140,8 @@ To build it on Debian:
 
 ```sh
 sudo apt install build-essential pkgconf libfontconfig-dev libfreetype-dev libxkbcommon-x11-dev
-cargo build --release -p roamer-gui
-install -D -t ~/.local/bin target/release/roamer-gui
+cargo build --release -p roamer-gui -p roamer-viewer
+install -D -t ~/.local/bin target/release/roamer-gui target/release/roamer-viewer
 install -D -m 644 -t ~/.local/share/applications dist/roamer.desktop
 install -D -m 644 -t ~/.local/share/icons/hicolor/scalable/apps dist/roamer.svg
 ```
@@ -145,7 +169,7 @@ roamer-agent unpair FINGERPRINT        # on the host
 To remove a Linux client:
 
 ```sh
-rm ~/.local/bin/roamer
+rm ~/.local/bin/roamer ~/.local/bin/roamer-viewer
 rm -r "${XDG_STATE_HOME:-$HOME/.local/state}/roamer/client"
 ```
 
@@ -194,7 +218,8 @@ on Windows Server, and keeps pictures of the window as `window-on-windows`.
 
 Every run that passes keeps its programs for download, at the bottom of its page
 on GitHub: `roamer`, `roamer-agent` and `roamer-gui` for Linux and Windows, and
-`roamer-compositor` for Linux hosts. The Linux programs need glibc 2.39 or newer,
+`roamer-compositor` for Linux hosts. Keep `roamer-viewer` in the same folder as
+the program that it came with. The Linux programs need glibc 2.39 or newer,
 as in Debian 13 or Ubuntu 24.04. The compositor also needs the packages in
 [docs/linux-host.md](docs/linux-host.md) and version 61 of libavcodec, as in
 Debian 13.
