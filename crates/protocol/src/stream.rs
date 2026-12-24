@@ -35,6 +35,9 @@ pub const CLIPBOARD: u32 = u32::MAX - 2;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Details {
     pub version: u32,
+    /// The host has a better way, so this is only for users who ask for it.
+    #[serde(default)]
+    pub on_request: bool,
 }
 
 impl Details {

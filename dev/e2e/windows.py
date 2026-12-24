@@ -4,11 +4,11 @@ With WINDOWS set, the client is roamer.exe, in the same Wine as the agent.
 """
 import faulthandler, hashlib, os, pty, re, select, shutil, struct, subprocess, time
 
+import wine_host
+from wine_host import HOME, LOG, SERVER, agent, passed, quiet, shortcut, signed_in, until, who, wine
+
 PASSWORD = "pa ss,1"
-SERVER = r"SYSTEM\CurrentControlSet\Control\Terminal Server"
 APPS = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Terminal Server\TSAppAllowList\Applications"
-MENU = "/tmp/wine/drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs"
-HOME = "/tmp/wine/drive_c/Program Files/Roamer"
 os.environ.update(DISPLAY=":0", WINEPREFIX="/tmp/wine", WINEDEBUG="-all", XDG_STATE_HOME="/tmp/state")
 # Says where it hangs before windows.sh ends it.
 faulthandler.dump_traceback_later(85, exit=True)
@@ -16,33 +16,6 @@ WINDOWS = "WINDOWS" in os.environ
 CLI = ["wine", "/bin-win/roamer.exe"] if WINDOWS else ["/bin-debug/roamer"]
 STATE = "/tmp/wine/drive_c/users/root/AppData/Local/roamer" if WINDOWS else "/tmp/state"
 VIEWER = "sdl-freerdp.exe" if WINDOWS else "xfreerdp3"
-quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-
-
-def passed(what):
-    print(f"PASS {what}\n", flush=True)
-
-
-def until(what, check, seconds=15):
-    end = time.time() + seconds
-    while not (result := check()):
-        assert time.time() < end, f"timed out: {what}"
-        time.sleep(0.1)
-    return result
-
-
-def wine(*arguments):
-    # Not a pipe. Programs that Wine leaves in the background would keep it open.
-    with open("/tmp/output", "w+", errors="replace") as output:
-        subprocess.run(["wine", *arguments], stdin=subprocess.DEVNULL, stdout=output, stderr=output, timeout=30)
-        output.seek(0)
-        return "".join(line for line in output.read().replace("\r", "").splitlines(True) if "wine32" not in line)
-
-
-def agent(*arguments):
-    text = wine("/bin-win/roamer-agent.exe", *arguments)
-    print(f"> roamer-agent {' '.join(arguments)}\n{text}", flush=True)
-    return text
 
 
 class Roamer:
@@ -84,15 +57,6 @@ class Roamer:
         return self.text
 
 
-def signed_in(*accounts):
-    with open("/tmp/wine/drive_c/signed-in", "w") as file:
-        file.write("\n".join(f"{number} PC\\{name}" for number, name in enumerate(accounts, 1)))
-
-
-def who():
-    return re.findall(r"\\(\w+)", open("/tmp/wine/drive_c/signed-in").read())
-
-
 def viewer():
     found = subprocess.run(["pgrep", "-x", VIEWER], capture_output=True, text=True).stdout.split()
     return found[0] if found else None
@@ -131,13 +95,7 @@ until("certificate", lambda: os.path.exists(certificate) and os.path.getsize(cer
 time.sleep(0.5)
 
 # Windows: a certificate and settings as Remote Desktop has them, and shortcuts.
-# Starting something while Wine still shuts down gives two service managers, so
-# wait for that. With a screen it would never end.
-subprocess.run(["wineboot", "-i"], env=os.environ | {"DISPLAY": ""}, **quiet)
-subprocess.run(["wineserver", "-w"], timeout=30, **quiet)
-# Wine shuts down when no ordinary program runs, and services do not count.
-keeps_wine_up = subprocess.Popen(["wine", "cmd"], stdin=subprocess.PIPE, **quiet)
-until("Wine", lambda: "ready" in wine("cmd", "/c", "echo ready"))
+wine_host.start()
 der = subprocess.run(["openssl", "x509", "-in", certificate, "-outform", "der"], capture_output=True).stdout
 blob = struct.pack("<III", 32, 1, len(der)) + der
 store = r"SOFTWARE\Microsoft\SystemCertificates\Remote Desktop\Certificates" + "\\" + hashlib.sha1(der).hexdigest().upper()
@@ -154,20 +112,13 @@ with open("/tmp/setup.reg", "w") as setup:
 "PortNumber"=dword:{3390:08x}
 """)
 wine("regedit", "/S", "Z:\\tmp\\setup.reg")
-os.makedirs(MENU + "/Tools", exist_ok=True)
 for name, target, arguments in [
     ("Notepad", r"C:\windows\notepad.exe", ""),
     (r"Tools\Safe Editor", r"C:\windows\notepad.exe", "/p x.txt"),
     ("Gone", r"C:\no\gone.exe", ""),
     ("A Folder", r"C:\windows", ""),
 ]:
-    with open("/tmp/link.vbs", "w") as script:
-        script.write(f"""Set s = CreateObject("WScript.Shell").CreateShortcut("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\{name}.lnk")
-s.TargetPath = "{target}"
-s.Arguments = "{arguments}"
-s.Save
-""")
-    wine("cscript", "//nologo", "Z:\\tmp\\link.vbs")
+    shortcut(name, target, arguments)
 
 listed = agent("apps")
 assert re.findall(r"^[* ] (\S+)  ", listed, re.M) == ["notepad", "safe-editor"], listed
@@ -181,12 +132,7 @@ keys = wine("reg", "query", "HKLM\\" + APPS, "/s")
 assert "roamer-notepad" in keys and "safe-editor" not in keys
 passed("shortcuts are found, and publishing changes only the app's own registry key")
 
-shutil.copy("/bin-win/roamer-agent.exe", HOME)
-wine("sc", "create", "RoamerAgent", "binPath=", '"C:\\Program Files\\Roamer\\roamer-agent.exe" service')
-time.sleep(1)
-wine("sc", "start", "RoamerAgent")
-log = HOME + "/state/agent.log"
-until("the service", lambda: os.path.exists(log) and "listening" in open(log).read())
+wine_host.start_service()
 passed("the agent runs as a service")
 
 code = re.search(r"code: (\S+)", agent("pair")).group(1)
@@ -326,6 +272,6 @@ assert not is_saved()
 passed("forgetting the host removes the password")
 
 wine("sc", "stop", "RoamerAgent")
-until("the service to stop", lambda: "stopping" in open(log).read())
-print(open(log).read())
+until("the service to stop", lambda: "stopping" in open(LOG).read())
+print(open(LOG).read())
 passed("the service stops")

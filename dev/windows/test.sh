@@ -8,7 +8,7 @@
 # from build.sh never contains that change.
 #
 # Wine also cannot say who is signed in. In the copy, that is the list in the file
-# C:\signed-in instead, with lines such as: 2 PC\name
+# C:\signed-in instead, with lines such as: 2 PC\name. Their token is that of the agent.
 #
 # Wine is not Windows. It has no Remote Desktop server, no sessions and no real
 # access control, so none of that is tested here.
@@ -53,7 +53,7 @@ python3 -I - "$copy/crates/agent/src/windows/system.rs" <<-'PY'
 	    let list = std::fs::read_to_string(SIGNED_IN).unwrap_or_default();
 	    let entry = |line: &str| {
 	        let (session, account) = line.split_once(' ').unwrap();
-	        SignedIn { session: session.parse().unwrap(), account: account.parse().unwrap() }
+	        SignedIn { session: session.parse().unwrap(), account: account.parse().unwrap(), active: true }
 	    };
 	    Ok(list.lines().map(entry).collect())
 	}
@@ -62,6 +62,39 @@ python3 -I - "$copy/crates/agent/src/windows/system.rs" <<-'PY'
 	    let list = std::fs::read_to_string(SIGNED_IN)?;
 	    let stays = |line: &&str| !line.starts_with(&format!("{session} "));
 	    std::fs::write(SIGNED_IN, list.lines().filter(stays).collect::<Vec<_>>().join("\n"))
+	}
+	"""
+	open(path, "w").write(text)
+PY
+python3 -I - "$copy/crates/agent/src/windows/process.rs" <<-'PY'
+	import sys
+	path = sys.argv[1]
+	text = open(path).read()
+	old = "match unsafe { WTSQueryUserToken(session, &mut token) } {"
+	assert text.count(old) == 1, "process.rs has changed. Look at this script again"
+	# Everything in Wine runs as the same user.
+	text = text.replace(old, "let _ = WTSQueryUserToken;\n    match unsafe { OpenProcessToken(GetCurrentProcess(), windows::Win32::Security::TOKEN_ALL_ACCESS, &mut token) } {")
+	open(path, "w").write(text)
+PY
+python3 -I - "$copy/crates/windows-host/src/window.rs" <<-'PY'
+	import sys
+	path = sys.argv[1]
+	text = open(path).read()
+	old = "PrintWindow(window, canvas.context, WITH_GPU).as_bool()"
+	assert text.count(old) == 1, "window.rs has changed. Look at this script again"
+	# In Wine, only the program that has the window can do that. What shows on the screen
+	# is good enough here.
+	text = text.replace(old, "copy_from_screen(window, canvas.context, outside)")
+	text += """
+	unsafe fn copy_from_screen(window: HWND, to: HDC, place: Rectangle) -> bool {
+	    use windows::Win32::Graphics::Gdi::{BitBlt, GetDC, ReleaseDC, SRCCOPY};
+	    let _ = (window, PrintWindow, WITH_GPU);
+	    unsafe {
+	        let screen = GetDC(None);
+	        let copied = BitBlt(to, 0, 0, place.width, place.height, Some(screen), place.x, place.y, SRCCOPY);
+	        ReleaseDC(None, screen);
+	        copied.is_ok()
+	    }
 	}
 	"""
 	open(path, "w").write(text)

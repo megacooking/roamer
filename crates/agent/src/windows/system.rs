@@ -17,8 +17,8 @@ use windows::{
                 CoUninitialize, IPersistFile, STGM_READ,
             },
             RemoteDesktop::{
-                WTS_SESSION_INFO_1W, WTSEnumerateSessionsExW, WTSFreeMemoryExW, WTSLogoffSession,
-                WTSTypeSessionInfoLevel1,
+                WTS_SESSION_INFO_1W, WTSActive, WTSEnumerateSessionsExW, WTSFreeMemoryExW,
+                WTSLogoffSession, WTSTypeSessionInfoLevel1,
             },
         },
         UI::Shell::{IShellLinkDataList, IShellLinkW, SLDF_HAS_DARWINID, ShellLink},
@@ -33,6 +33,8 @@ use super::account::Account;
 pub struct SignedIn {
     pub session: u32,
     pub account: Account,
+    /// It has the screen, here or over Remote Desktop.
+    pub active: bool,
 }
 
 pub fn signed_in() -> io::Result<Vec<SignedIn>> {
@@ -51,6 +53,7 @@ pub fn signed_in() -> io::Result<Vec<SignedIn>> {
         (!user.is_empty()).then_some(SignedIn {
             session: session.SessionId,
             account: Account { domain, user },
+            active: session.State == WTSActive,
         })
     });
     let people = people.collect();

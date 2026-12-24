@@ -32,7 +32,10 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
-pub struct Streaming;
+pub struct Streaming {
+    /// The user has chosen this.
+    pub is_asked_for: bool,
+}
 
 /// It comes with this program, so it is first looked for in the same place.
 fn program() -> PathBuf {
@@ -77,6 +80,10 @@ impl Viewer for Streaming {
             let (theirs, ours) = (details.version, stream::VERSION);
             let text = format!("it has version {theirs} of the messages, and this has {ours}");
             return Err(ViewError::BadDetails(text));
+        }
+        if details.on_request && !self.is_asked_for {
+            let text = "this host uses Roamer's own viewer only if you choose \"stream\"";
+            return Err(ViewError::Viewer(text.to_owned()));
         }
         let mut check = Command::new(program());
         check.arg("check").stdin(Stdio::null()).kill_on_drop(true);

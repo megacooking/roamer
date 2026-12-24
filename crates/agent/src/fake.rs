@@ -75,7 +75,13 @@ impl Backend for FakeBackend {
             id: id.clone(),
             app,
             connection,
-            also: vec![stream::Details { version: 0 }.into_connection()],
+            also: vec![
+                stream::Details {
+                    version: 0,
+                    on_request: false,
+                }
+                .into_connection(),
+            ],
         };
         let new = Running {
             session: session.clone(),

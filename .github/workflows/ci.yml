@@ -206,8 +206,8 @@ jobs:
         with:
           name: windows
           path: |
-            target/e2e/windows/log
-            target/e2e/windows/*.png
+            target/e2e/windows*/log
+            target/e2e/windows*/*.png
       - name: Build the tests for a real Windows
         run: |
           mkdir tests
@@ -297,6 +297,13 @@ jobs:
             & $test.FullName
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
+      - name: Take a picture of a window as a host does
+        shell: pwsh
+        run: |
+          $test = Get-ChildItem roamer_windows_host-*.exe
+          $said = & $test.FullName a_picture_has --nocapture
+          $said
+          if ($LASTEXITCODE -ne 0 -or $said -match "no screen") { exit 1 }
       - uses: actions/download-artifact@v8
         with:
           name: roamer-windows-x86_64

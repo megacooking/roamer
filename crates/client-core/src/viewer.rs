@@ -53,7 +53,7 @@ pub enum ViewError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Backend {
-    /// Roamer's own, for Linux hosts and Wayland desktops.
+    /// Roamer's own. Windows hosts have it only if their owner allows it.
     Stream,
     /// FreeRDP, for all.
     Rdp,
@@ -102,7 +102,9 @@ pub trait Viewer: Send + Sync {
 pub fn viewers(host: Fingerprint, only: Option<Backend>) -> Vec<Box<dyn Viewer>> {
     let mut viewers: Vec<Box<dyn Viewer>> = Vec::new();
     #[cfg(any(target_os = "linux", windows))]
-    viewers.push(Box::new(crate::streaming::Streaming));
+    viewers.push(Box::new(crate::streaming::Streaming {
+        is_asked_for: only.is_some(),
+    }));
     viewers.push(Box::new(FreeRdp::new(host)));
     viewers.retain(|viewer| only.is_none_or(|only| only.name() == viewer.backend()));
     viewers

@@ -12,7 +12,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[cfg(target_os = "linux")]
 use roamer_agent::linux::{LinuxBackend, Options, compositor};
 #[cfg(windows)]
-use roamer_agent::windows::{WindowsBackend, account::Account};
+use roamer_agent::windows::{WindowsBackend, account::Account, streaming};
 use roamer_agent::{backend::Backend, directory, fake::FakeBackend, server::Agent, store::Store};
 use roamer_protocol::{
     computer_name,
@@ -72,6 +72,13 @@ enum BackendKind {
     Windows,
 }
 
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+enum Switch {
+    On,
+    Off,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Run the service. It needs no window and no desktop
@@ -93,6 +100,17 @@ enum Command {
         /// For example COMPUTER\\name [default: yours, if none is chosen yet]
         account: Option<Account>,
     },
+    /// Show or choose whether clients can use apps here without the Windows password.
+    /// They see and control the apps on your screen, while you are signed in
+    #[cfg(windows)]
+    Stream {
+        /// It is off until you turn it on
+        allow: Option<Switch>,
+    },
+    /// Show the windows of apps to a client. Only the agent starts this
+    #[cfg(windows)]
+    #[command(name = streaming::COMMAND, hide = true)]
+    ShowApps { pipes: String, apps: Vec<String> },
     /// Show or choose what encodes the video of apps: a GPU or the CPU
     #[cfg(target_os = "linux")]
     Encoder {
@@ -133,6 +151,11 @@ fn main() -> Result<()> {
     if let Command::Service { listen } = arguments.command {
         return run_service(arguments, state, listen);
     }
+    // It runs as the user, who may not read the files of the agent.
+    #[cfg(windows)]
+    if let Command::ShowApps { pipes, apps } = &arguments.command {
+        return Ok(streaming::show_apps(pipes, apps)?);
+    }
     #[cfg(windows)]
     directory::prepare(&state, arguments.state.is_some())?;
     let log = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
@@ -169,7 +192,11 @@ async fn run(command: Command, store: Store, backend: Arc<dyn Backend>) -> Resul
     match command {
         Command::Serve { listen } => serve(store, backend, listen, stop_signal()).await,
         #[cfg(windows)]
-        Command::Service { .. } => unreachable!("main has handled this one"),
+        Command::Service { .. } | Command::ShowApps { .. } => {
+            unreachable!("main has handled these")
+        }
+        #[cfg(windows)]
+        Command::Stream { allow } => allow_streaming(&store, allow),
         #[cfg(windows)]
         Command::Account { account } => choose_account(&store, account),
         #[cfg(target_os = "linux")]
@@ -231,6 +258,28 @@ fn choose_account(store: &Store, account: Option<Account>) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn allow_streaming(store: &Store, allow: Option<Switch>) -> Result<()> {
+    if let Some(allow) = allow {
+        store.set_streaming(allow == Switch::On)?;
+    }
+    if store.streaming()? {
+        println!(
+            "Paired clients can use the published apps without the Windows password, while \
+             your account is signed in and the screen is unlocked. The apps open on this \
+             screen, so whoever sits here sees them and what the client does in them.\n\n\
+             The clients choose it with: roamer launch HOST APP --backend stream\n\
+             Turn it off with: roamer-agent stream off"
+        );
+    } else {
+        println!(
+            "Clients need the Windows password to use apps here. Turn on the way without it \
+             with: roamer-agent stream on"
+        );
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 async fn choose_encoder(store: &Store, backend: &dyn Backend, name: Option<String>) -> Result<()> {
     let encoders = backend.encoders().await?;
@@ -281,7 +330,7 @@ async fn serve(
     stop: impl Future<Output = Result<()>>,
 ) -> Result<()> {
     #[cfg(windows)]
-    roamer_agent::windows::check_settings();
+    roamer_agent::windows::check_settings(&store);
     #[cfg(target_os = "linux")]
     if rustix::process::geteuid().is_root() {
         bail!("do not run the agent as root. Apps would run as root too");

@@ -159,6 +159,7 @@ impl Running {
                 also: vec![
                     stream::Details {
                         version: stream::VERSION,
+                        on_request: false,
                     }
                     .into_connection(),
                 ],

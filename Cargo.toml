@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli", "crates/viewer", "crates/windows-desktop", "crates/compositor", "crates/gui"]
+members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli", "crates/viewer", "crates/windows-desktop", "crates/windows-host", "crates/compositor", "crates/gui"]
 # The compositor needs development packages that most machines lack. It is built
 # with dev/compositor/build.sh, or with -p roamer-compositor.
-default-members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli", "crates/viewer", "crates/windows-desktop"]
+default-members = ["crates/protocol", "crates/agent", "crates/client-core", "crates/cli", "crates/viewer", "crates/windows-desktop", "crates/windows-host"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,6 +20,7 @@ unsafe_code = "deny"
 roamer-protocol = { path = "crates/protocol" }
 roamer-client-core = { path = "crates/client-core" }
 roamer-windows-desktop = { path = "crates/windows-desktop" }
+roamer-windows-host = { path = "crates/windows-host" }
 
 anyhow = "1"
 async-trait = "0.1"

@@ -43,6 +43,8 @@ const PUBLISHED: &str = "published.json";
 const OFFER: &str = "pairing.json";
 #[cfg(windows)]
 const ACCOUNT: &str = "account.json";
+#[cfg(windows)]
+const STREAMING: &str = "streaming.json";
 const ENCODER: &str = "encoder.json";
 
 #[derive(Debug, Clone)]
@@ -83,6 +85,18 @@ impl Store {
     pub fn set_account(&self, account: Account) -> Result<(), StoreError> {
         let set = |stored: &mut Option<Account>| *stored = Some(account);
         Ok(self.0.update(ACCOUNT, set)?)
+    }
+
+    /// Whether the owner lets clients use apps without the Windows password.
+    #[cfg(windows)]
+    pub fn streaming(&self) -> Result<bool, StoreError> {
+        Ok(self.0.read(STREAMING)?)
+    }
+
+    #[cfg(windows)]
+    pub fn set_streaming(&self, allowed: bool) -> Result<(), StoreError> {
+        let set = |stored: &mut bool| *stored = allowed;
+        Ok(self.0.update(STREAMING, set)?)
     }
 
     /// The encoder for video that the owner has chosen. Without one, the first

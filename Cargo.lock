@@ -8112,6 +8112,7 @@ dependencies = [
  "rcgen",
  "roamer-client-core",
  "roamer-protocol",
+ "roamer-windows-host",
  "rustix 1.1.7",
  "rustls",
  "schannel",
@@ -8273,6 +8274,22 @@ dependencies = [
  "roamer-protocol",
  "tracing",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "roamer-windows-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rayon",
+ "roamer-protocol",
+ "roamer-windows-desktop",
+ "serde_json",
+ "tracing",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
+ "yuv",
+ "zstd",
 ]
 
 [[package]]
