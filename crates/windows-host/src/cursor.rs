@@ -12,7 +12,8 @@ use windows::Win32::{
     },
     UI::WindowsAndMessaging::{
         CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetClipCursor, GetCursorInfo,
-        GetIconInfo, HCURSOR, HICON, ICONINFO, IDC_ARROW, LoadCursorW,
+        GetIconInfo, HCURSOR, HICON, ICONINFO, IDC_ARROW, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
+        IDC_SIZEWE, LoadCursorW,
     },
 };
 
@@ -47,6 +48,14 @@ pub fn is_taken() -> bool {
     let screen = screen();
     let is_held = area.right - area.left < screen.width || area.bottom - area.top < screen.height;
     asked.is_ok() && is_held && current().is_some_and(|(_, is_shown)| !is_shown)
+}
+
+/// Whether the pointer shows that a drag changes the size of a window.
+pub fn is_for_size() -> bool {
+    let all = [IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE];
+    // SAFETY: they are Windows' own.
+    let mut all = all.into_iter().map(|it| unsafe { LoadCursorW(None, it) });
+    current().is_some_and(|(cursor, _)| all.any(|it| it.is_ok_and(|it| it == cursor)))
 }
 
 impl Cursor {

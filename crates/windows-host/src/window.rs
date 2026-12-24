@@ -376,26 +376,43 @@ impl Found {
 
     /// What the app has at a place of the screen: one of Windows' `HT` numbers.
     pub fn part_at(&self, (x, y): (i32, i32)) -> u32 {
-        const AT_MOST: u32 = 200;
-        let place = LPARAM(((y as u16 as isize) << 16) | x as u16 as isize);
-        let mut part = 0;
-        // SAFETY: the number is written here.
-        unsafe {
-            let how = SMTO_ABORTIFHUNG;
-            let nothing = WPARAM(0);
-            let into = Some(&raw mut part);
-            SendMessageTimeoutW(
-                self.window,
-                WM_NCHITTEST,
-                nothing,
-                place,
-                how,
-                AT_MOST,
-                into,
-            );
+        // Newer apps have their title bar in a window of its own inside of this one.
+        // SAFETY: takes no pointers. A window can go at any time, and then these fail.
+        let mut window = unsafe { WindowFromPoint(POINT { x, y }) };
+        while window != self.window {
+            // SAFETY: as above.
+            let (style, above) = unsafe {
+                let style = GetWindowLongPtrW(window, GWL_STYLE) as u32;
+                (WINDOW_STYLE(style), GetAncestor(window, GA_PARENT))
+            };
+            if above.is_invalid() || above == unsafe { GetDesktopWindow() } {
+                break;
+            }
+            match part_of(window, (x, y)) {
+                HTTRANSPARENT => window = above,
+                // This one moves inside of the app, as a document does.
+                _ if style.contains(WS_CAPTION) || style.contains(WS_THICKFRAME) => {
+                    return HTCLIENT;
+                }
+                part => return part as u32,
+            }
         }
-        part as u32
+        part_of(self.window, (x, y)) as u32
     }
+}
+
+fn part_of(window: HWND, (x, y): (i32, i32)) -> i32 {
+    const AT_MOST: u32 = 200;
+    let place = LPARAM(((y as u16 as isize) << 16) | x as u16 as isize);
+    let mut part = 0;
+    // SAFETY: the number is written here.
+    unsafe {
+        let how = SMTO_ABORTIFHUNG;
+        let nothing = WPARAM(0);
+        let into = Some(&raw mut part);
+        SendMessageTimeoutW(window, WM_NCHITTEST, nothing, place, how, AT_MOST, into);
+    }
+    part as i32
 }
 
 /// Whether a window of this process is a part of the desktop itself. The program that shows
@@ -551,5 +568,56 @@ mod tests {
         let other = frame.pixels.as_chunks::<BYTES>().0.iter();
         let other = other.filter(|pixel| **pixel != [0x20, 0x40, 0xC0, 255]);
         assert_eq!(other.count(), 0, "the edges are not where they should be");
+    }
+
+    unsafe extern "system" fn bar(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match message {
+            WM_NCHITTEST => LRESULT(HTCAPTION as isize),
+            // SAFETY: it goes back to Windows as it came.
+            _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        }
+    }
+
+    #[test]
+    fn a_title_bar_can_be_a_window_inside_of_the_app() {
+        let create = |name, procedure, (style, more), (x, y), above| {
+            // SAFETY: the class and its procedure live as long as the program.
+            unsafe {
+                let class = WNDCLASSW {
+                    lpfnWndProc: procedure,
+                    lpszClassName: name,
+                    ..WNDCLASSW::default()
+                };
+                RegisterClassW(&class);
+                CreateWindowExW(
+                    more, name, None, style, x, y, 300, 100, above, None, None, None,
+                )
+            }
+        };
+        let (child, plain) = (WS_CHILD | WS_VISIBLE, WINDOW_EX_STYLE(0));
+        let style = (WS_POPUP | WS_VISIBLE, WS_EX_TOPMOST);
+        let window = create(w!("RoamerApp"), Some(procedure), style, (500, 50), None);
+        let Ok(window) = window else {
+            return println!("there is no screen here");
+        };
+        let inside = |style| {
+            let at = (0, 0);
+            create(w!("RoamerBar"), Some(bar), (style, plain), at, Some(window)).unwrap()
+        };
+        let found = describe(window, true).unwrap();
+        let place = (550, 80);
+        assert_eq!(found.part_at(place), HTCLIENT);
+        let in_app = inside(child);
+        assert_eq!(found.part_at(place), HTCAPTION);
+        // SAFETY: takes no pointers.
+        unsafe { DestroyWindow(in_app) }.unwrap();
+        // A document has a title bar, but not that of the app.
+        inside(child | WS_CAPTION);
+        assert_eq!(found.part_at(place), HTCLIENT);
     }
 }

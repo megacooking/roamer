@@ -237,6 +237,9 @@ Turn on **Without a password** in the setup, click **Set up**, and run
    client.**
 10. If a published app is a folder or File Explorer, show it. **Neither the taskbar nor the
     desktop shows on the client.**
+11. Drag an app that draws its own title bar, such as Windows Terminal, to the edge of the
+    client's screen. **It snaps as the client's own windows do, and does not move on the
+    PC.**
 
 ### With Remote Desktop
 

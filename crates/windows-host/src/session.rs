@@ -3,7 +3,7 @@
 #![expect(unsafe_code, reason = "Windows has a C interface")]
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     fs::File,
     time::{Duration, Instant},
@@ -31,6 +31,7 @@ use windows::{
             },
         },
         UI::{
+            Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
             WindowsAndMessaging::*,
         },
@@ -53,6 +54,8 @@ const CLASS: PCWSTR = w!("RoamerSession");
 const WAKE: u32 = WM_APP;
 /// The clipboard has changed while something else was going on.
 const COPIED: u32 = WM_APP + 1;
+/// Windows has begun to drag a window.
+const DRAGS: u32 = WM_APP + 2;
 /// How often to look at the windows, in milliseconds.
 const EVERY: u32 = 15;
 /// How long an app may wait here for what it pastes.
@@ -102,6 +105,8 @@ struct Session {
 
 thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    /// The window from [`helper`].
+    static HELPER: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
 
 /// Serves the client until it leaves. Calls `ready` before it waits for the client.
@@ -148,6 +153,8 @@ pub fn run(apps: Apps, from: File, to: File, ready: impl FnOnce()) -> anyhow::Re
     };
     session.look();
     SESSION.set(Some(session));
+    HELPER.set(window);
+    let drags = watch_drags();
     // SAFETY: takes no pointers. The screen does not go dark while somebody uses it from
     // elsewhere. This ends with the program.
     unsafe {
@@ -161,6 +168,8 @@ pub fn run(apps: Apps, from: File, to: File, ready: impl FnOnce()) -> anyhow::Re
         // SAFETY: as above.
         unsafe { DispatchMessageW(&message) };
     }
+    // SAFETY: it comes from this thread.
+    let _ = unsafe { UnhookWinEvent(drags) };
     drop(SESSION.take());
     Ok(())
 }
@@ -214,17 +223,43 @@ fn helper() -> windows::core::Result<HWND> {
     }
 }
 
+/// Windows tells this thread about drags while it waits for messages.
+fn watch_drags() -> HWINEVENTHOOK {
+    unsafe extern "system" fn tell(
+        _: HWINEVENTHOOK,
+        _: u32,
+        window: HWND,
+        _: i32,
+        _: i32,
+        _: u32,
+        _: u32,
+    ) {
+        let window = WPARAM(window.0 as usize);
+        // SAFETY: takes no pointers.
+        let _ = unsafe { PostMessageW(Some(HELPER.get()), DRAGS, window, LPARAM(0)) };
+    }
+    let start = EVENT_SYSTEM_MOVESIZESTART;
+    let how = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+    // SAFETY: the function lives as long as the program.
+    let hook = unsafe { SetWinEventHook(start, start, None, Some(tell), 0, 0, how) };
+    if hook.is_invalid() {
+        warn!("Windows does not say when it drags a window");
+    }
+    hook
+}
+
 unsafe extern "system" fn procedure(
     window: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let work: fn(&mut Session, u32) = match message {
+    let work: fn(&mut Session, usize) = match message {
         WAKE => |session, _| session.listen(),
         WM_TIMER => |session, _| session.look(),
         WM_CLIPBOARDUPDATE | COPIED => |session, _| session.tell_copied(),
-        WM_RENDERFORMAT => Session::render,
+        WM_RENDERFORMAT => |session, format| session.render(format as u32),
+        DRAGS => |session, window| session.take_drag(HWND(window as _)),
         // SAFETY: it goes back to Windows as it came.
         _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
     };
@@ -233,7 +268,7 @@ unsafe extern "system" fn procedure(
             return false;
         };
         if let Some(session) = session.as_mut() {
-            work(session, wparam.0 as u32);
+            work(session, wparam.0);
         }
         true
     });
@@ -241,11 +276,12 @@ unsafe extern "system" fn procedure(
     let again = match message {
         WAKE => Some(WAKE),
         WM_CLIPBOARDUPDATE | COPIED => Some(COPIED),
+        DRAGS => Some(DRAGS),
         _ => None,
     };
     if let Some(again) = again.filter(|_| !is_done) {
         // SAFETY: takes no pointers.
-        let _ = unsafe { PostMessageW(Some(window), again, WPARAM(0), LPARAM(0)) };
+        let _ = unsafe { PostMessageW(Some(window), again, wparam, LPARAM(0)) };
     }
     LRESULT(0)
 }
@@ -612,6 +648,20 @@ impl Session {
             at: (x, y),
             edge,
         })
+    }
+
+    /// Some apps begin a drag themselves, wherever the user has pressed. The client's
+    /// desktop takes that over, too. Otherwise Windows snaps the window on this screen.
+    fn take_drag(&mut self, window: HWND) {
+        let Some(id) = self.id_of(window) else { return };
+        // Without a button, somebody at the PC drags it. For a change of its size,
+        // nobody says which edge it is, and that does not snap to the side.
+        if !self.input.has_button() || self.windows[&id].found.popup || cursor::is_for_size() {
+            return;
+        }
+        debug!(id, "takes a drag over from Windows");
+        self.input.button(LEFT, false);
+        self.out.tell(&ToClient::Move(id));
     }
 
     /// Two clicks make the window as large as the screen, or small again.
