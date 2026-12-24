@@ -4,7 +4,7 @@ Everything goes through `roamer`, as it would for a user. With WINDOWS set, that
 is roamer.exe in Wine. A part whose name begins with "stream-" does the same with
 Roamer's own viewer, in KWin.
 """
-import faulthandler, fcntl, json, os, pty, re, select, signal, struct, subprocess, sys, tempfile, termios, time
+import collections, faulthandler, fcntl, json, os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, termios, time
 
 os.environ["DISPLAY"] = ":0"
 # Says where it hangs before run.sh ends it.
@@ -436,6 +436,125 @@ def sound():
     passed("nothing of the sound is left when the session ends")
 
 
+def there(command):
+    """Runs it in the app runner, and returns what it prints."""
+    with open("/tmp/to-run", "w") as file:
+        file.write(command)
+    shutil.copy("/tmp/to-run", "/share/to-run.new")
+    os.rename("/share/to-run.new", "/share/to-run")
+    end = time.time() + 15
+    while not os.path.exists("/share/ran"):
+        assert time.time() < end, f"{command} takes too long"
+        time.sleep(0.05)
+    data = open("/share/ran", "rb").read()
+    os.unlink("/share/ran")
+    return data
+
+
+def desk():
+    """What only Roamer's own viewer does, and what depends on the desktop."""
+    run("pair", "127.0.0.1", "--name", "box", stdin=code)
+    app = Shown("launch", "box", "runner")
+    _, x, y, w, h = screen.wait_for(titled("Runner"), "the terminal shows")[0]
+    screen.click(x + w // 2, y + h // 2)
+
+    subprocess.run(["convert", "-size", "640x480", "plasma:red-blue", "-depth", "8", "/tmp/picture.png"], check=True)
+    pixels = lambda png: subprocess.run(["convert", "png:-", "-depth", "8", "rgb:-"], input=png, capture_output=True, check=True).stdout
+    same = lambda one, other: one == other
+    subprocess.run(["convert", "/tmp/picture.png", "-flop", "/tmp/other.png"], check=True)
+    pictures = [open(f"/tmp/{name}.png", "rb").read() for name in ("picture", "other")]
+    texts = ["Grüße, 你好 €\n".encode(), "Ça va? さようなら\n".encode()]
+    pages = [b"<p>Some <b>bold</b> text</p>", b"<p>An <i>answer</i></p>"]
+    for name, kind, target, (data, back), equal in (
+        ("text", "text/plain;charset=utf-8", "UTF8_STRING", texts, same),
+        ("a long text", "text/plain;charset=utf-8", "UTF8_STRING", [text * 200_000 for text in texts], same),
+        ("HTML", "text/html", "text/html", pages, same),
+        ("a picture", "image/png", "image/png", pictures, lambda one, other: pixels(one) == pixels(other)),
+    ):
+        subprocess.run(["wl-copy", "-t", kind], input=data, timeout=10, check=True)
+        time.sleep(0.5)
+        got = there(f"timeout 10 xclip -o -selection clipboard -t {target}")
+        assert equal(got, data), f"{name} to the host: {len(got)} of {len(data)} bytes, {got[:60]}"
+        with open("/share/data", "wb") as file:
+            file.write(back)
+        # Wayland gives the clipboard only to who has had a click or a key since then.
+        screen.keys("Shift_L")
+        if equal is same and "text" in name:
+            there(f"xclip -selection clipboard -t {target} -i /share/data > /dev/null 2>&1")
+        else:  # Smithay 0.7.1 never gets these from X11 apps. docs/architecture.md says so.
+            there(f"wl-copy -t {kind} < /share/data > /dev/null 2>&1")
+        time.sleep(0.5)
+        got = subprocess.run(["wl-paste", "-n", "-t", kind], capture_output=True, timeout=10).stdout
+        assert equal(got, back), f"{name} from the host: {len(got)} bytes, {got[:60]}"
+        passed(f"{name} can be copied both ways")
+
+    # The grip of KWin is just outside of the window.
+    screen.drag(x + w + 2, y + h // 2, x + w + 122, y + h // 2)
+    wide = screen.wait_for(lambda one: one[0][3] > w + 90, "the terminal is wider")[0]
+    time.sleep(1)
+    assert screen.shape()[0] >= wide[3] - 2, f"{screen.shape()} of {wide} shows"
+    passed("a window is resized at its edge")
+    run("close", "box", app.id, "--yes")
+    app.end()
+
+    app = Shown("launch", "box", "org.gnome.TextEditor")
+    _, x, y, w, h = screen.wait_for(lambda one: len(one) == 1, "the text editor shows")[0]
+    time.sleep(1)
+    screen.drag(x + w // 4, y + 24, x + w // 4 + 150, y + 24 + 90)
+    moved = screen.windows()[0]
+    # A drag starts one way to the host and back late.
+    assert abs(moved[1] - x - 150) < 35 and abs(moved[2] - y - 90) < 35, f"moved from {x, y} to {moved}"
+    screen.shot("0-moved")
+    screen.drag(moved[1] + w // 4, moved[2] + 24, 0, 450)
+    screen.wait_for(lambda one: one[0][1:] == (0, 0, 700, 900), "the text editor is on the left half")
+    screen.shot("1-snapped")
+    passed("a window is dragged and snapped by the header bar of its app")
+    run("close", "box", app.id, "--yes")
+    app.end()
+
+    app = Shown("launch", "box", "game-wayland")
+    _, x, y, w, h = screen.wait_for(titled("Game"), "the game shows")[0]
+    screen.click(x + w // 2, y + h // 2)
+    for step in range(200):
+        mouse.push(6 if step < 190 else 0, 0)
+        time.sleep(0.01)
+    screen.shot("2-moving")
+    screen.keys("p")
+    time.sleep(1.5)
+    screen.shot("3-resting")
+    if picture := screen.picture():
+        width, data = picture
+        top, bottom = y + h // 2 - 100, y + h // 2 + 100
+        colors = collections.Counter()
+        for row in range(top, bottom):
+            line = data[(row * width + x + 20) * 4 : (row * width + x + w - 20) * 4]
+            colors.update(zip(line[2::4], line[1::4], line[0::4]))
+        assert set(colors) <= {(30, 60, 30), (250, 220, 60)}, colors.most_common(8)
+        passed("video becomes exactly the picture of the app once it stops")
+    run("close", "box", app.id, "--yes")
+    app.end()
+
+    subprocess.Popen([sys.executable, "/e2e/plain.py", "wayland-plain", "wayland-7"])
+    while not os.path.exists(os.environ["XDG_RUNTIME_DIR"] + "/wayland-plain"):
+        time.sleep(0.05)
+    os.environ["WAYLAND_DISPLAY"] = "wayland-plain"
+    app = Shown("launch", "box", "debian-xterm")
+    _, x, y, w, h = screen.wait_for(lambda one: len(one) == 1, "the terminal shows")[0]
+    time.sleep(1)
+    screen.shot("4-own-title-bar")
+    screen.drag(x + w // 3, y + 15, x + w // 3 + 150, y + 15 + 90)
+    moved = screen.windows()[0]
+    # A drag starts one way to the host and back late.
+    assert abs(moved[1] - x - 150) < 35 and abs(moved[2] - y - 90) < 35, f"moved from {x, y} to {moved}"
+    screen.drag(moved[1] + w // 3, moved[2] + 15, 0, 450)
+    screen.wait_for(lambda one: one[0][1:] == (0, 0, 700, 900), "the terminal is on the left half")
+    screen.shot("5-own-title-bar-snapped")
+    passed("without title bars of the desktop, those of Roamer work")
+    screen.click(700 - 20, 15)
+    assert "has ended" in app.end()
+    passed("the button of such a title bar closes the window")
+
+
 def turned(name, key):
     """Presses a key, and returns how far the game has turned by then."""
     path = f"/share/turned-{name}"
@@ -754,7 +873,7 @@ def owner():
 
 
 try:
-    {"background": background, "window": window, "owner": owner, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap}[PART]()
+    {"background": background, "window": window, "owner": owner, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap, "desk": desk}[PART]()
 except BaseException:
     if STREAM or PART != "snap":  # Screen cannot see what is in KWin.
         screen.shot("failed")

@@ -3,7 +3,7 @@
 # xfreerdp3. Needs both images from dev/container/build-rootfs.sh. The parts run at the same time, each with its own containers.
 #
 #   dev/e2e/run.sh [use] [background] [window] [owner] [cut] [share] [sound] [play] [snap]
-#                  [stream-use] [stream-background] ...
+#                  [stream-use] [stream-background] ... [stream-desk]
 #
 # The parts with stream- show the apps with roamer-viewer in KWin, the others with
 # xfreerdp3. Pictures of KWin need a GPU.
@@ -21,7 +21,7 @@ if [ $# -eq 0 ]; then
 	set -- use background cut share sound play
 	# Wine cannot draw the window, and does not snap others.
 	[ -n "${WINDOWS:-}" ] || set -- "$@" window owner snap \
-		stream-use stream-background stream-cut stream-share stream-sound stream-play stream-snap
+		stream-use stream-background stream-cut stream-share stream-sound stream-play stream-snap stream-desk
 fi
 [ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
 cargo build -q -p roamer-agent -p roamer-cli -p roamer-viewer "${gui[@]}"
