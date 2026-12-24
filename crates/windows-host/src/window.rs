@@ -398,6 +398,25 @@ impl Found {
     }
 }
 
+/// Whether a window of this process is a part of the desktop itself. The program that shows
+/// folders also has the taskbar and the desktop, and from there everything can be started.
+/// So only its folders count as an app, with their dialogs and menus.
+pub fn is_of_desktop(window: HWND, process: u32) -> bool {
+    let mut desktop = 0;
+    // SAFETY: the number is written here. Without a desktop, it stays 0.
+    unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut desktop)) };
+    if process != desktop {
+        return false;
+    }
+    let is_folder = |window: HWND| {
+        // SAFETY: a window can go at any time, and then these fail.
+        let above = |window: &HWND| unsafe { GetWindow(*window, GW_OWNER) }.ok();
+        std::iter::successors(Some(window), above)
+            .any(|window| text(|text| unsafe { GetClassNameW(window, text) }) == "CabinetWClass")
+    };
+    !is_folder(window) && !owner_of_menu(window).is_some_and(is_folder)
+}
+
 /// The window that belongs to nobody, and has the one at this place in it.
 pub fn at((x, y): (i32, i32)) -> HWND {
     // SAFETY: takes no pointers.
@@ -479,6 +498,19 @@ mod tests {
     ) -> LRESULT {
         // SAFETY: it goes back to Windows as it came.
         unsafe { DefWindowProcW(window, message, wparam, lparam) }
+    }
+
+    #[test]
+    fn the_desktop_belongs_to_no_app() {
+        // SAFETY: takes no pointers.
+        let shell = unsafe { GetShellWindow() };
+        let mut process = 0;
+        // SAFETY: the number is written here.
+        if unsafe { GetWindowThreadProcessId(shell, Some(&mut process)) } == 0 {
+            return println!("there is no desktop here");
+        }
+        assert!(is_of_desktop(shell, process));
+        assert!(!is_of_desktop(shell, std::process::id()));
     }
 
     /// Also shows whether Windows gives other programs what it gives this one, because

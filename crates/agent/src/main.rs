@@ -387,7 +387,8 @@ fn allow_streaming(store: &Store, allow: Option<Switch>) -> Result<()> {
         println!(
             "Paired clients can use the published apps without the Windows password, while \
              your account is signed in and the screen is unlocked. The apps open on this \
-             screen, so whoever sits here sees them and what the client does in them.\n\n\
+             screen, so whoever sits here sees them and what the client does in them. The \
+             client also sees windows of these apps that you have opened here yourself.\n\n\
              The clients choose it with: roamer launch HOST APP --backend stream\n\
              Turn it off with: roamer-agent stream off"
         );

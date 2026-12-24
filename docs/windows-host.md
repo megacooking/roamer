@@ -21,9 +21,11 @@ through [Check it](#check-it) once before you rely on it.
 | Clients use it | unless they choose the other | if they choose `stream`, or if Remote Desktop is off |
 
 **What "without a password" means.** Whoever holds a paired client can see and control
-the apps that you have published, as if they sat at the PC. They have no other windows,
-but [an app may start others](#set-up). You and the client share one pointer and one
-keyboard. The PC is not locked for whoever sits there.
+the apps that you have published, as if they sat at the PC. **That includes windows of
+these apps that you have opened yourself.** If you publish a browser, the client also sees
+the browser that you use at the PC. Windows of other programs, the taskbar and the desktop
+stay private, but [an app may start others](#set-up). You and the client share one pointer
+and one keyboard. The PC is not locked for whoever sits there.
 
 It is new. It asks each window for its picture again and again, so videos and games are
 less fluent than with a Linux host. Windows does not let it control programs that run as
@@ -230,6 +232,8 @@ Turn on **Without a password** in the setup, click **Set up**, and run
    on**, and nobody is signed out.
 9. Run the command with `stream off` from above while an app shows. **It goes away on the
    client.**
+10. If a published app is a folder or File Explorer, show it. **Neither the taskbar nor the
+    desktop shows on the client.**
 
 ### With Remote Desktop
 

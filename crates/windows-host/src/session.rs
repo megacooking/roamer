@@ -250,6 +250,12 @@ unsafe extern "system" fn procedure(
     LRESULT(0)
 }
 
+/// Where a point of a window is on the screen, in one direction. A window that has only
+/// been minimized has no length.
+fn place_in(start: i32, way: f64, length: i32) -> i32 {
+    start.saturating_add((way.floor() as i32).clamp(0, (length - 1).max(0)))
+}
+
 impl Session {
     // ---- What the apps do ----
 
@@ -493,12 +499,9 @@ impl Session {
     /// Where a point of a window is on the screen.
     fn on_screen(&self, (id, x, y): (u32, f64, f64)) -> Option<(i32, i32)> {
         let inside = self.windows.get(&id)?.found.inside;
-        let at = |start: i32, way: f64, length: i32| {
-            start.saturating_add((way.floor() as i32).clamp(0, length - 1))
-        };
         Some((
-            at(inside.x, x, inside.width),
-            at(inside.y, y, inside.height),
+            place_in(inside.x, x, inside.width),
+            place_in(inside.y, y, inside.height),
         ))
     }
 
@@ -658,5 +661,19 @@ impl Session {
             Some(data) => Clipboard::render(format, &data),
             None => debug!("the client has nothing to paste"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_point_stays_in_its_window() {
+        assert_eq!(place_in(100, 5.7, 50), 105);
+        assert_eq!(place_in(100, -3.0, 50), 100);
+        assert_eq!(place_in(100, 1e300, 50), 149);
+        // Minimized, and never seen before.
+        assert_eq!(place_in(-32_000, 5.0, 0), -32_000);
     }
 }

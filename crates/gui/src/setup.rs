@@ -389,9 +389,10 @@ impl Setup {
                 "without-password",
                 "Without a password",
                 "Paired computers can see and control the apps that you choose, without your \
-                 Windows password. It only works while you are signed in here and the screen is \
-                 unlocked. The apps also show on this screen. This is new, and has hardly been \
-                 tried on real PCs.",
+                 Windows password. That includes windows of these apps that you have opened \
+                 here yourself. It only works while you are signed in here and the screen is \
+                 unlocked. The apps also show on this screen. This is new, and has not been \
+                 tried on real PCs yet.",
                 self.choices.stream,
                 true,
                 |choices, on| choices.stream = on,

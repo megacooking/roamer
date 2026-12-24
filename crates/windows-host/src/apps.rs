@@ -24,6 +24,8 @@ use windows::{
     core::{BOOL, PWSTR},
 };
 
+use crate::window;
+
 /// Windows gives the number of a process to another one later.
 const REMEMBER: Duration = Duration::from_secs(1);
 
@@ -57,14 +59,15 @@ impl Apps {
             return false;
         }
         let now = Instant::now();
-        match self.known.get(&process) {
+        let is_app = match self.known.get(&process) {
             Some((is_app, at)) if now - *at < REMEMBER => *is_app,
             _ => {
                 let is_app = self.have_process(process);
                 self.known.insert(process, (is_app, now));
                 is_app
             }
-        }
+        };
+        is_app && !window::is_of_desktop(window, process)
     }
 
     fn have_process(&self, process: u32) -> bool {

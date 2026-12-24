@@ -97,7 +97,8 @@ impl Camera {
         if waiting.load(Ordering::Relaxed) > 0 {
             waiting.fetch_sub(1, Ordering::Relaxed);
         }
-        self.shared.changed.notify_one();
+        // With the lock, this cannot come between the look at the number and the wait.
+        self.shared.change(|_| {});
     }
 }
 
