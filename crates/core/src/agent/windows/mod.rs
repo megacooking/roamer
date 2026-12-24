@@ -21,7 +21,6 @@ use roamer_protocol::{
     rdp, stream,
 };
 use rustls::pki_types::CertificateDer;
-use schannel::{cert_context::HashAlgorithm, cert_store::CertStore};
 use tokio::net::TcpStream;
 use tracing::warn;
 
@@ -185,15 +184,10 @@ fn certificates() -> Result<Vec<Fingerprint>, BackendError> {
     } else {
         "Remote Desktop"
     };
-    let store = CertStore::open_local_machine(store).map_err(&could_not)?;
-    let is_chosen = |certificate: &schannel::cert_context::CertContext| {
-        let hash = certificate.fingerprint(HashAlgorithm::sha1()).ok();
-        chosen.is_none() || chosen == hash
-    };
-    let fingerprints: Vec<_> = store
-        .certs()
-        .filter(is_chosen)
-        .map(|certificate| Fingerprint::of(&CertificateDer::from(certificate.to_der())))
+    let found = system::certificates(store, chosen.as_deref()).map_err(&could_not)?;
+    let fingerprints: Vec<_> = found
+        .into_iter()
+        .map(|certificate| Fingerprint::of(&CertificateDer::from(certificate)))
         .collect();
     if fingerprints.is_empty() {
         return Err(could_not(io::Error::other("there is none")));

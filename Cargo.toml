@@ -41,7 +41,6 @@ rand = { version = "0.8", features = ["getrandom"] }
 reed-solomon-simd = "3.1"
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
-schannel = "0.1.31"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 rpassword = "7.5"

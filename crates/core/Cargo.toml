@@ -37,13 +37,13 @@ hex.workspace = true
 roamer-windows-host.workspace = true
 rustls.workspace = true
 ruzstd.workspace = true
-schannel.workspace = true
 sha2.workspace = true
 tar.workspace = true
 tracing-subscriber.workspace = true
 ureq.workspace = true
 windows = { workspace = true, features = [
     "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Environment",
     "Win32_System_JobObjects",

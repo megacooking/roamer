@@ -8183,7 +8183,6 @@ dependencies = [
  "rustix 1.1.7",
  "rustls",
  "ruzstd",
- "schannel",
  "serde",
  "serde_json",
  "sha2 0.10.9",

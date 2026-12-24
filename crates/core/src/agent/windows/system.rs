@@ -11,6 +11,11 @@ use std::{
 
 use windows::{
     Win32::{
+        Security::Cryptography::{
+            CERT_OPEN_STORE_FLAGS, CERT_QUERY_ENCODING_TYPE, CERT_SHA1_HASH_PROP_ID,
+            CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_LOCAL_MACHINE, CertCloseStore,
+            CertEnumCertificatesInStore, CertGetCertificateContextProperty, CertOpenStore,
+        },
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -26,7 +31,7 @@ use windows::{
             KF_FLAG_DEFAULT, SHGetKnownFolderPath, SLDF_HAS_DARWINID, ShellLink,
         },
     },
-    core::{GUID, Interface, PCWSTR, PWSTR},
+    core::{GUID, HSTRING, Interface, PCWSTR, PWSTR},
 };
 
 use super::account::Account;
@@ -63,6 +68,50 @@ pub fn signed_in() -> io::Result<Vec<SignedIn>> {
     // SAFETY: nothing points into the entries any more.
     unsafe { WTSFreeMemoryExW(WTSTypeSessionInfoLevel1, first.cast(), count) }?;
     Ok(people)
+}
+
+/// The certificates in a store of this computer, or only the one with this SHA-1 hash.
+pub fn certificates(store: &str, chosen: Option<&[u8]>) -> io::Result<Vec<Vec<u8>>> {
+    let store = HSTRING::from(store);
+    let flags = CERT_OPEN_STORE_FLAGS(CERT_SYSTEM_STORE_LOCAL_MACHINE);
+    // SAFETY: this kind of store has a name that ends with a zero, which lives long enough.
+    let store = unsafe {
+        let name = Some(store.as_ptr().cast());
+        CertOpenStore(
+            CERT_STORE_PROV_SYSTEM_W,
+            CERT_QUERY_ENCODING_TYPE(0),
+            None,
+            flags,
+            name,
+        )
+    }?;
+    let mut found = Vec::new();
+    let mut last = None;
+    loop {
+        // SAFETY: the store is open. The call frees the last certificate, which nothing
+        // uses any more.
+        let next = unsafe { CertEnumCertificatesInStore(store, last) };
+        // SAFETY: it is null at the end, and valid until the next call otherwise.
+        let Some(certificate) = (unsafe { next.as_ref() }) else {
+            break;
+        };
+        let (mut hash, mut length) = ([0; 20], 20);
+        // SAFETY: the pointers are valid for the call, and `length` is that of `hash`.
+        let has_hash = unsafe {
+            let to = Some(hash.as_mut_ptr().cast());
+            CertGetCertificateContextProperty(certificate, CERT_SHA1_HASH_PROP_ID, to, &mut length)
+        };
+        if chosen.is_none_or(|chosen| has_hash.is_ok() && chosen == hash) {
+            let length = certificate.cbCertEncoded as usize;
+            // SAFETY: the certificate is that long.
+            let content = unsafe { slice::from_raw_parts(certificate.pbCertEncoded, length) };
+            found.push(content.to_vec());
+        }
+        last = Some(next.cast_const());
+    }
+    // SAFETY: nothing uses the store any more.
+    unsafe { CertCloseStore(Some(store), 0) }?;
+    Ok(found)
 }
 
 /// # Safety
