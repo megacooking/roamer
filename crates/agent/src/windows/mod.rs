@@ -101,6 +101,7 @@ impl WindowsBackend {
                 name: names.join(", "),
             },
             connection: details.into_connection(),
+            also: Vec::new(),
         })
     }
 }

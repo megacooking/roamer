@@ -67,6 +67,13 @@ pub trait Backend: Send + Sync {
     /// keeps running. A new stream may replace an earlier one.
     async fn attach(&self, session: &SessionId) -> Result<Box<dyn Stream>, BackendError>;
 
+    /// Like [`Backend::attach`], but for the messages of
+    /// [`stream`](roamer_protocol::stream). Only for sessions that offer them.
+    async fn stream(&self, session: &SessionId) -> Result<Box<dyn Stream>, BackendError> {
+        let detail = format!("{session} can only be shown over RDP");
+        Err(BackendError::Failed(detail))
+    }
+
     /// Ends a session and its app. Unsaved work is lost.
     async fn close(&self, session: &SessionId) -> Result<(), BackendError>;
 

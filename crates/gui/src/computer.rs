@@ -17,6 +17,8 @@ use gpui_kit::{
 };
 use roamer_client_core::{Client, ClientError, hosts::Host, logins::SavedLogin, viewer::ViewError};
 use roamer_protocol::message::{App as RemoteApp, AppId, Refusal, Session, SessionId};
+#[cfg(target_os = "linux")]
+use {gpui_kit::component::menu::PopupMenu, roamer_client_core::viewer::Backend};
 
 use crate::{
     client::{Me, Offered, offered},
@@ -419,14 +421,52 @@ impl Computer {
         );
     }
 
+    /// What draws the windows. On Windows there is only FreeRDP.
+    #[cfg(target_os = "linux")]
+    fn add_backends(this: &Entity<Self>, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let chosen = this.read(cx).host.backend;
+        let choices = [
+            ("Automatic", None),
+            ("Roamer", Some(Backend::Stream)),
+            ("FreeRDP", Some(Backend::Rdp)),
+        ];
+        let menu = menu.label("Show apps with");
+        let menu = choices.into_iter().fold(menu, |menu, (label, backend)| {
+            let this = this.clone();
+            let item = PopupMenuItem::new(label).checked(chosen == backend);
+            menu.item(item.on_click(move |_, window, cx| {
+                this.update(cx, |this, cx| this.set_backend(backend, window, cx));
+            }))
+        });
+        menu.separator()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_backend(
+        &mut self,
+        backend: Option<Backend>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut host = self.host.clone();
+        host.backend = backend;
+        match self.me.hosts.save(&self.name, host.clone()) {
+            Ok(()) => self.host = host,
+            Err(error) => window.push_notification(Notification::error(sentence(error)), cx),
+        }
+        cx.notify();
+    }
+
     fn render_title(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let more = Button::new("more")
             .icon(IconName::Ellipsis)
             .ghost()
             .tooltip("More")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _cx| {
                 let (login, forget) = (this.clone(), this.clone());
+                #[cfg(target_os = "linux")]
+                let menu = Self::add_backends(&this, menu, _cx);
                 menu.item(
                     PopupMenuItem::new("Windows sign-in…").on_click(move |_, window, cx| {
                         login.update(cx, |this, cx| {

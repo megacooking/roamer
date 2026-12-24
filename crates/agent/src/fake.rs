@@ -6,7 +6,10 @@ use std::{
 };
 
 use async_trait::async_trait;
-use roamer_protocol::message::{App, AppId, Connection, Session, SessionId};
+use roamer_protocol::{
+    message::{App, AppId, Connection, Session, SessionId},
+    stream,
+};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
@@ -72,6 +75,7 @@ impl Backend for FakeBackend {
             id: id.clone(),
             app,
             connection,
+            also: vec![stream::Details { version: 0 }.into_connection()],
         };
         let new = Running {
             session: session.clone(),
@@ -101,6 +105,19 @@ impl Backend for FakeBackend {
                 .await?;
             tokio::io::copy(&mut read, &mut write).await?;
             write.shutdown().await
+        });
+        Ok(Box::new(theirs))
+    }
+
+    /// Repeats every message.
+    async fn stream(&self, session: &SessionId) -> Result<Box<dyn Stream>, BackendError> {
+        if !self.running().contains_key(session) {
+            return Err(BackendError::UnknownSession);
+        }
+        let (ours, theirs) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            let (mut read, mut write) = tokio::io::split(ours);
+            tokio::io::copy(&mut read, &mut write).await
         });
         Ok(Box::new(theirs))
     }

@@ -1,6 +1,14 @@
 //! Answers clients. Every check that protects the host is in this file.
 
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use quinn::{
     Connection, Endpoint, EndpointConfig, Incoming, RecvStream, SendStream, ServerConfig,
@@ -9,6 +17,7 @@ use quinn::{
 use roamer_protocol::{
     frame::{self, FrameError, MAX_REQUEST},
     identity::Fingerprint,
+    lanes,
     message::{App, AppId, Open, PairChallenge, PairFinish, Paired, Refusal, Request, SessionId},
     pairing::Parties,
     transport::{self, TransportError},
@@ -120,11 +129,13 @@ impl Shared {
         let Some(client) = transport::peer_fingerprint(&connection) else {
             return connection.close(1_u8.into(), b"no certificate");
         };
+        let streams = Arc::new(AtomicBool::new(false));
         while let Ok((send, receive)) = connection.accept_bi().await {
             let stream = ClientStream {
                 shared: self.clone(),
                 connection: connection.clone(),
                 client,
+                streams: streams.clone(),
                 send,
                 receive,
             };
@@ -149,6 +160,8 @@ struct ClientStream {
     shared: Arc<Shared>,
     connection: Connection,
     client: Fingerprint,
+    /// The connection carries the messages of a session.
+    streams: Arc<AtomicBool>,
     send: SendStream,
     receive: RecvStream,
 }
@@ -178,6 +191,7 @@ impl ClientStream {
         match open {
             Open::Request(request) => self.answer(request).await,
             Open::Tunnel { session } => self.tunnel(session).await,
+            Open::Stream { session } => self.stream(session).await,
         }
     }
 
@@ -254,6 +268,42 @@ impl ClientStream {
                 info!(%client, %session, error, "disconnected");
             }
             () = until_unpaired(&shared.store, client) => {
+                info!(%client, %session, "disconnected because the client was unpaired");
+                self.connection.close(1_u8.into(), b"unpaired");
+            }
+        }
+        Ok(())
+    }
+
+    async fn stream(mut self, session: SessionId) -> Result<(), FrameError> {
+        if self.streams.swap(true, Ordering::Relaxed) {
+            let detail = "this connection already shows a session".to_owned();
+            return self.reply(&refused(Refusal::BadRequest { detail })).await;
+        }
+        let backend = match self.shared.backend.stream(&session).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                self.streams.store(false, Ordering::Relaxed);
+                let refusal = refuse_session(&session)(error);
+                return self.reply(&refused(refusal)).await;
+            }
+        };
+        self.reply_and_continue(&Ok::<_, Refusal>(())).await?;
+        info!(client = %self.client, %session, "connected without RDP");
+        let end = (self.send, self.receive);
+        let carried = lanes::carry(
+            self.connection.clone(),
+            end,
+            backend,
+            lanes::LARGEST_FROM_CLIENT,
+        );
+        let client = self.client;
+        tokio::select! {
+            result = carried => {
+                let error = result.err().map(|error| error.to_string());
+                info!(%client, %session, error, "disconnected");
+            }
+            () = until_unpaired(&self.shared.store, client) => {
                 info!(%client, %session, "disconnected because the client was unpaired");
                 self.connection.close(1_u8.into(), b"unpaired");
             }

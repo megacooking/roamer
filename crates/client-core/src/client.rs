@@ -9,6 +9,7 @@ use quinn::{Connection, Endpoint, RecvStream, SendStream, VarInt};
 use roamer_protocol::{
     frame::{self, FrameError, MAX_REPLY},
     identity::{Fingerprint, Identity},
+    lanes,
     message::{
         App, AppId, Open, PairChallenge, PairFinish, Paired, Refusal, Request, Session, SessionId,
     },
@@ -16,10 +17,24 @@ use roamer_protocol::{
     transport::{self, Expect, SERVER_NAME, TransportError},
 };
 use serde::de::DeserializeOwned;
-use tokio::io::Join;
+use tokio::io::{AsyncRead, AsyncWrite, Join};
 
 /// A byte stream to a session.
 pub type Tunnel = Join<RecvStream, SendStream>;
+
+/// The messages of a session.
+pub struct Streaming {
+    connection: Connection,
+    end: (SendStream, RecvStream),
+}
+
+impl Streaming {
+    /// Carries the messages between the session and a pipe until either side ends.
+    /// Dropping this only disconnects.
+    pub async fn carry(self, pipe: impl AsyncRead + AsyncWrite) -> io::Result<()> {
+        lanes::carry(self.connection, self.end, pipe, lanes::LARGEST_FROM_HOST).await
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -137,6 +152,17 @@ impl Client {
         let (send, mut receive) = self.start(&Open::Tunnel { session }).await?;
         read_reply::<()>(&mut receive).await?;
         Ok(tokio::io::join(receive, send))
+    }
+
+    /// Connects to a session that offers [`stream`](roamer_protocol::stream). A client
+    /// can do this only once, but the other requests still work.
+    pub async fn stream(&self, session: SessionId) -> Result<Streaming, ClientError> {
+        let (send, mut receive) = self.start(&Open::Stream { session }).await?;
+        read_reply::<()>(&mut receive).await?;
+        Ok(Streaming {
+            connection: self.connection.clone(),
+            end: (send, receive),
+        })
     }
 
     /// Says goodbye, so that the host notices at once. Sessions keep running.

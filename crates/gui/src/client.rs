@@ -5,10 +5,9 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use anyhow::{Context, Result, bail};
 use roamer_client_core::{
     Client, ClientError,
-    freerdp::FreeRdp,
     hosts::{self, Host, Hosts, with_port},
     logins::SavedLogin,
-    viewer::{ViewError, Viewer, show},
+    viewer::{ViewError, show, viewers},
 };
 use roamer_protocol::{
     computer_name,
@@ -66,6 +65,7 @@ impl Me {
         let host = Host {
             address,
             fingerprint,
+            backend: None,
         };
         self.hosts.save(&name, host)?;
         Ok(name)
@@ -89,9 +89,8 @@ impl Me {
         stop: oneshot::Receiver<()>,
     ) -> Result<(), ViewError> {
         let client = self.connect(host).await?;
-        let viewer = FreeRdp::new(host.fingerprint);
-        let viewers: [&dyn Viewer; 1] = [&viewer];
-        let on_shown = || {
+        let viewers = viewers(host.fingerprint, host.backend);
+        let on_shown = move || {
             let _ = shown.send(());
         };
         let result = tokio::select! {
@@ -131,6 +130,7 @@ mod tests {
         let host = |identity: &Identity| Host {
             address: "box:47600".to_owned(),
             fingerprint: identity.fingerprint(),
+            backend: None,
         };
         let [first, second] = [(); 2].map(|()| Identity::generate().unwrap());
         let mut hosts = BTreeMap::new();

@@ -12,7 +12,10 @@ use std::{
     time::Duration,
 };
 
-use quinn::crypto::rustls::{NoInitialCipherSuite, QuicClientConfig, QuicServerConfig};
+use quinn::{
+    congestion::BbrConfig,
+    crypto::rustls::{NoInitialCipherSuite, QuicClientConfig, QuicServerConfig},
+};
 use rustls::{
     CertificateError, DigitallySignedStruct, DistinguishedName, Error, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -107,7 +110,13 @@ fn transport() -> quinn::TransportConfig {
         .max_idle_timeout(Some(idle))
         .keep_alive_interval(Some(KEEP_ALIVE))
         .max_concurrent_bidi_streams(64_u8.into())
-        .max_concurrent_uni_streams(0_u8.into());
+        .max_concurrent_uni_streams(crate::lanes::STREAMS.into())
+        // A picture can be larger than the default.
+        .datagram_send_buffer_size(4 << 20)
+        .datagram_receive_buffer_size(Some(4 << 20));
+    // The usual one takes every lost packet for a full network and slows down. On a
+    // wireless network, where packets are lost all the time, a video then stops.
+    transport.congestion_controller_factory(Arc::new(BbrConfig::default()));
     transport
 }
 

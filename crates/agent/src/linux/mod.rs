@@ -7,7 +7,11 @@ use std::{
 };
 
 use async_trait::async_trait;
-use roamer_protocol::message::{App, AppId, Session, SessionId};
+use roamer_protocol::{
+    message::{App, AppId, Session, SessionId},
+    stream::HELLO,
+};
+use tokio::io::AsyncWriteExt;
 
 use crate::{
     backend::{Backend, BackendError, Encoder, Stream},
@@ -96,6 +100,14 @@ impl Backend for LinuxBackend {
 
     async fn attach(&self, session: &SessionId) -> Result<Box<dyn Stream>, BackendError> {
         Ok(Box::new(self.get(session)?.attach().await?))
+    }
+
+    async fn stream(&self, session: &SessionId) -> Result<Box<dyn Stream>, BackendError> {
+        let mut stream = self.get(session)?.attach().await?;
+        // By this the compositor knows that no RDP follows.
+        let greeted = stream.write_all(&[HELLO]).await;
+        greeted.map_err(session::failed("connect to the session"))?;
+        Ok(Box::new(stream))
     }
 
     async fn close(&self, session: &SessionId) -> Result<(), BackendError> {

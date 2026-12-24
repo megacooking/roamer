@@ -17,6 +17,12 @@ pub enum Open {
     Tunnel {
         session: SessionId,
     },
+    /// Turns the connection into one for the messages of a session, on
+    /// [`lanes`](crate::lanes). Only for sessions that offer
+    /// [`stream`](crate::stream), and once for each connection.
+    Stream {
+        session: SessionId,
+    },
 }
 
 /// The five requests.
@@ -81,6 +87,9 @@ pub struct Session {
     pub id: SessionId,
     pub app: App,
     pub connection: Connection,
+    /// Other ways to show it, for clients that know them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<Connection>,
 }
 
 /// How to show a session.

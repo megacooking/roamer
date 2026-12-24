@@ -11,26 +11,29 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use clap::ValueEnum;
 use roamer_client_core::{
     hosts::Hosts,
-    viewer::{ViewError, Viewer, show},
+    viewer::{ViewError, show, viewers},
 };
 use roamer_protocol::message::{Session, SessionId};
 use tokio::{io::AsyncReadExt, process::Command, time::sleep};
 
-use crate::{find, find_session, login_refused, open, say_disconnected, viewers};
+use crate::{Choice, find, find_session, login_refused, open, say_disconnected};
 
 /// An app that still has sent almost nothing by then works, but shows little.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Starts `roamer show-detached`, and returns once that shows the app or fails.
-pub async fn start(state: &Path, host: &str, session: &Session) -> Result<()> {
+pub async fn start(state: &Path, host: &str, session: &Session, choice: Choice) -> Result<()> {
+    let choice = choice.to_possible_value().context("no such choice")?;
     let mut command = Command::new(std::env::current_exe()?);
     command
         .arg("--state")
         .arg(state)
         .args(["show-detached", "--", host])
         .arg(session.id.to_string())
+        .arg(choice.get_name())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -74,11 +77,15 @@ pub async fn start(state: &Path, host: &str, session: &Session) -> Result<()> {
 
 /// Shows a session until its connection ends. Says so on the standard output once
 /// the app is shown. Nobody reads what comes later.
-pub async fn show_detached(hosts: &Hosts, host: &str, id: &SessionId) -> Result<()> {
+pub async fn show_detached(
+    hosts: &Hosts,
+    host: &str,
+    id: &SessionId,
+    choice: Choice,
+) -> Result<()> {
     let client = open(hosts, host).await?;
     let session = find_session(&client, host, id).await?;
-    let viewers = viewers(find(hosts, host)?.fingerprint);
-    let viewers: Vec<&dyn Viewer> = viewers.iter().map(Box::as_ref).collect();
+    let viewers = viewers(find(hosts, host)?.fingerprint, choice.backend());
     let say_so = || {
         let mut stdout = std::io::stdout();
         let _ = stdout.write_all(b"\n").and_then(|()| stdout.flush());

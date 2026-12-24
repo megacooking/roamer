@@ -18,7 +18,7 @@ use command_fds::{CommandFdExt, FdMapping};
 use roamer_protocol::{
     identity::Fingerprint,
     message::{Session, SessionId},
-    rdp,
+    rdp, stream,
 };
 use rustix::process::{Pid, Signal, kill_process};
 use tokio::{
@@ -156,6 +156,12 @@ impl Running {
                 id: SessionId::try_from(id).expect("hexadecimal digits are valid"),
                 app: launcher.app,
                 connection: details.into_connection(),
+                also: vec![
+                    stream::Details {
+                        version: stream::VERSION,
+                    }
+                    .into_connection(),
+                ],
             },
             rdp_socket,
             current: Mutex::new(None),
@@ -457,7 +463,7 @@ fn show(status: io::Result<ExitStatus>) -> String {
     status.map_or_else(|error| error.to_string(), |status| status.to_string())
 }
 
-fn failed(what: &'static str) -> impl Fn(io::Error) -> BackendError {
+pub(super) fn failed(what: &'static str) -> impl Fn(io::Error) -> BackendError {
     move |error| BackendError::Failed(format!("could not {what}: {error}"))
 }
 

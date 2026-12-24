@@ -12,6 +12,8 @@ use roamer_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::viewer::Backend;
+
 /// The UDP port that agents listen on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 47600;
 
@@ -22,6 +24,9 @@ pub struct Host {
     pub address: String,
     /// The only certificate this host may show.
     pub fingerprint: Fingerprint,
+    /// What shows its apps, if the user has chosen that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<Backend>,
 }
 
 /// Paired hosts by the name the user gave them.

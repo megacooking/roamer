@@ -22,6 +22,7 @@ roamer-client-core = { path = "crates/client-core" }
 
 anyhow = "1"
 async-trait = "0.1"
+bytes = "1"
 command-fds = { version = "0.3.4", features = ["tokio"] }
 clap = { version = "4.6", features = ["derive"] }
 directories = "6"
@@ -33,6 +34,7 @@ quinn = { version = "0.11.12", default-features = false, features = ["runtime-to
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 # The version that opaque-ke uses
 rand = { version = "0.8", features = ["getrandom"] }
+reed-solomon-simd = "3.1"
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
 schannel = "0.1.31"

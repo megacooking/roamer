@@ -11,9 +11,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bytes.workspace = true
 hex.workspace = true
 opaque-ke.workspace = true
 quinn.workspace = true
+reed-solomon-simd.workspace = true
 rand.workspace = true
 rcgen.workspace = true
 rustls.workspace = true

@@ -6,6 +6,8 @@ pub mod freerdp;
 pub mod hosts;
 pub mod local;
 pub mod logins;
+#[cfg(target_os = "linux")]
+pub mod streaming;
 pub mod viewer;
 
 pub use client::{Client, ClientError};

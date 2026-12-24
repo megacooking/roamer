@@ -11,7 +11,11 @@ use std::{
 };
 
 use async_trait::async_trait;
-use roamer_protocol::{identity::Fingerprint, message::Session, rdp};
+use roamer_protocol::{
+    identity::Fingerprint,
+    message::{Connection, Session},
+    rdp,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -22,8 +26,9 @@ use tracing::debug;
 pub use install::{InstallError, install};
 
 use crate::{
+    Client,
     logins::{Login, SavedLogin},
-    viewer::{ViewError, Viewer},
+    viewer::{OnShown, ViewError, Viewer, through_local_port},
 };
 
 #[cfg(not(windows))]
@@ -80,9 +85,9 @@ impl FreeRdp {
     /// Returns all that is needed to show the session.
     async fn prepare(
         &self,
-        session: &Session,
+        connection: &Connection,
     ) -> Result<(Command, rdp::Details, Option<Login>), ViewError> {
-        let details = serde_json::from_value(session.connection.details.clone());
+        let details = serde_json::from_value(connection.details.clone());
         let details: rdp::Details =
             details.map_err(|error| ViewError::BadDetails(error.to_string()))?;
         let command = program()?;
@@ -97,20 +102,10 @@ impl FreeRdp {
         };
         Ok((command, details, login))
     }
-}
 
-#[async_trait]
-impl Viewer for FreeRdp {
-    fn backend(&self) -> &'static str {
-        rdp::BACKEND
-    }
-
-    async fn ready(&self, session: &Session) -> Result<(), ViewError> {
-        self.prepare(session).await.map(drop)
-    }
-
-    async fn view(&self, session: &Session, local: SocketAddr) -> Result<(), ViewError> {
-        let (mut command, details, login) = self.prepare(session).await?;
+    /// Connects to `local` and shows the session until the user leaves it.
+    async fn run(&self, connection: &Connection, local: SocketAddr) -> Result<(), ViewError> {
+        let (mut command, details, login) = self.prepare(connection).await?;
         command
             .arg("/args-from:stdin")
             .stdin(Stdio::piped())
@@ -152,6 +147,28 @@ impl Viewer for FreeRdp {
             return Err(ViewError::Viewer(text));
         }
         Ok(())
+    }
+}
+
+#[async_trait]
+impl Viewer for FreeRdp {
+    fn backend(&self) -> &str {
+        rdp::BACKEND
+    }
+
+    async fn ready(&self, connection: &Connection) -> Result<(), ViewError> {
+        self.prepare(connection).await.map(drop)
+    }
+
+    async fn view(
+        &self,
+        client: &Client,
+        session: &Session,
+        connection: &Connection,
+        shown: OnShown,
+    ) -> Result<(), ViewError> {
+        let run = |local| self.run(connection, local);
+        through_local_port(client, session, shown, run).await
     }
 }
 

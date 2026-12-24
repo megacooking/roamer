@@ -2,7 +2,10 @@
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -10,12 +13,13 @@ use async_trait::async_trait;
 use roamer_agent::{fake::FakeBackend, server::Agent, store::Store};
 use roamer_client_core::{
     Client, ClientError,
-    viewer::{ViewError, Viewer, show},
+    viewer::{Backend, OnShown, ViewError, Viewer, show, through_local_port, viewers},
 };
 use roamer_protocol::{
     frame::{self, FrameError, MAX_REPLY},
     identity::{Fingerprint, Identity},
-    message::{Open, Refusal, Request, Session},
+    lanes::{read_message, write_message},
+    message::{Connection, Open, Refusal, Request, Session, SessionId},
     pairing::{Code, MAX_ATTEMPTS, Rejected},
     transport::{self, Expect, IDLE_TIMEOUT, SERVER_NAME},
 };
@@ -454,17 +458,29 @@ struct EchoViewer(usize);
 
 #[async_trait]
 impl Viewer for EchoViewer {
-    fn backend(&self) -> &'static str {
+    fn backend(&self) -> &str {
         "fake"
     }
 
-    async fn ready(&self, _: &Session) -> Result<(), ViewError> {
+    async fn ready(&self, _: &Connection) -> Result<(), ViewError> {
         Ok(())
     }
 
-    async fn view(&self, session: &Session, local: SocketAddr) -> Result<(), ViewError> {
+    async fn view(
+        &self,
+        client: &Client,
+        session: &Session,
+        connection: &Connection,
+        shown: OnShown,
+    ) -> Result<(), ViewError> {
+        assert_eq!(connection.details["greeting"], "Editor");
+        through_local_port(client, session, shown, |local| self.echo(local)).await
+    }
+}
+
+impl EchoViewer {
+    async fn echo(&self, local: SocketAddr) -> Result<(), ViewError> {
         assert!(local.ip().is_loopback());
-        assert_eq!(session.connection.details["greeting"], "Editor");
         let mut stream = BufReader::new(TcpStream::connect(local).await.unwrap());
         let mut line = String::new();
         stream.read_line(&mut line).await.unwrap();
@@ -487,11 +503,14 @@ async fn a_viewer_reaches_the_session_through_a_local_port() {
         .await
         .unwrap();
     for (bytes, expected) in [(5_000, false), (50_000, true)] {
-        let mut shown = false;
-        let viewer = EchoViewer(bytes);
-        show(&client, &session, &[&viewer], || shown = true)
-            .await
-            .unwrap();
+        let shown = Arc::new(AtomicBool::new(false));
+        let (viewer, told) = (Box::new(EchoViewer(bytes)), shown.clone());
+        show(&client, &session, &[viewer], move || {
+            told.store(true, Ordering::Relaxed);
+        })
+        .await
+        .unwrap();
+        let shown = shown.load(Ordering::Relaxed);
         assert_eq!(shown, expected, "after {bytes} bytes");
     }
     assert_eq!(
@@ -500,8 +519,97 @@ async fn a_viewer_reaches_the_session_through_a_local_port() {
         "leaving only disconnects"
     );
 
-    let unsupported = show(&client, &session, &[], || ()).await;
-    assert!(matches!(unsupported, Err(ViewError::UnsupportedBackend(name)) if name == "fake"));
+    let rdp = viewers(host.fingerprint(), Some(Backend::Rdp));
+    let refused = show(&client, &session, &rdp, || ()).await;
+    assert!(
+        matches!(refused, Err(ViewError::NotOffered(Backend::Rdp))),
+        "{refused:?}"
+    );
+}
+
+async fn editor(client: &Client) -> SessionId {
+    let launched = client.launch("editor".parse().unwrap(), false).await;
+    launched.unwrap().id
+}
+
+/// Sends messages on some lanes through a session that repeats them, and checks what
+/// comes back.
+async fn repeat_messages(client: &Client, session: SessionId) {
+    let streaming = client.stream(session).await.unwrap();
+    let (ours, theirs) = tokio::io::duplex(1 << 16);
+    let carrying = tokio::spawn(streaming.carry(theirs));
+    let (mut from_host, mut to_host) = tokio::io::split(ours);
+    let message = |lane: u32, number: usize| -> Vec<u8> {
+        let length = [0, 90, 3_000, 40_000, 300_000][(number + lane as usize) % 5];
+        (0..length).map(|at| (at * 31 + number) as u8).collect()
+    };
+    let (lanes, count) = ([0, 7, u32::MAX], 60);
+    let sending = async {
+        for number in 0..count {
+            for lane in lanes {
+                let message = message(lane, number);
+                write_message(&mut to_host, lane, &message).await.unwrap();
+            }
+        }
+    };
+    let receiving = async {
+        let mut next = lanes.map(|lane| (lane, 0));
+        for _ in 0..count * lanes.len() {
+            let received = read_message(&mut from_host).await.unwrap();
+            let (lane, payload) = received.unwrap();
+            let next = next.iter_mut().find(|it| it.0 == lane).unwrap();
+            assert!(payload == message(lane, next.1), "{next:?}");
+            next.1 += 1;
+        }
+    };
+    let both = async { tokio::join!(sending, receiving) };
+    let done = tokio::time::timeout(Duration::from_secs(60), both).await;
+    done.expect("nothing is lost forever");
+    drop((from_host, to_host));
+    carrying.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn messages_arrive_whole_and_in_order() {
+    let host = Host::start();
+    let (_, client) = host.paired_client().await;
+    let session = editor(&client).await;
+    repeat_messages(&client, session.clone()).await;
+    // A second time would mix up the lanes.
+    let again = client.stream(session).await;
+    assert!(matches!(
+        again,
+        Err(ClientError::Refused(Refusal::BadRequest { .. }))
+    ));
+    assert_eq!(client.sessions().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn messages_arrive_over_a_network_that_loses_packets() {
+    let host = Host::start();
+    let (me, _) = host.paired_client().await;
+    let (_cable, address) = Cable::plug_in_bad(&host.address, 20).await;
+    let client = Client::connect(&me, &address, host.fingerprint()).await;
+    let client = client.unwrap();
+    let session = editor(&client).await;
+    repeat_messages(&client, session).await;
+}
+
+#[tokio::test]
+async fn unpairing_also_ends_the_messages() {
+    let host = Host::start();
+    let (me, client) = host.paired_client().await;
+    let session = editor(&client).await;
+    let unknown = client.stream("nobody-1".parse().unwrap()).await;
+    assert!(matches!(
+        unknown,
+        Err(ClientError::Refused(Refusal::UnknownSession { .. }))
+    ));
+    let streaming = client.stream(session).await.unwrap();
+    let (_ours, theirs) = tokio::io::duplex(1024);
+    assert!(host.store.unpair(&me.fingerprint().to_string()).unwrap());
+    let ended = tokio::time::timeout(Duration::from_secs(5), streaming.carry(theirs)).await;
+    assert!(ended.is_ok(), "the messages still flow");
 }
 
 async fn raw_connection(me: &Identity, address: &str) -> (quinn::Endpoint, quinn::Connection) {
@@ -517,13 +625,18 @@ struct Cable(tokio::task::JoinHandle<()>);
 
 impl Cable {
     async fn plug_in(host: &str) -> (Self, String) {
+        Self::plug_in_bad(host, u32::MAX).await
+    }
+
+    /// Loses one of so many packets on the way back, once the connection stands.
+    async fn plug_in_bad(host: &str, loses: u32) -> (Self, String) {
         let near = UdpSocket::bind(LOCAL).await.unwrap();
         let far = UdpSocket::bind(LOCAL).await.unwrap();
         far.connect(host).await.unwrap();
         let address = near.local_addr().unwrap().to_string();
         let task = tokio::spawn(async move {
             let (mut out, mut back) = (vec![0; 65536], vec![0; 65536]);
-            let mut client = None;
+            let (mut client, mut count) = (None, 0_u32);
             loop {
                 tokio::select! {
                     Ok((size, from)) = near.recv_from(&mut out) => {
@@ -531,7 +644,10 @@ impl Cable {
                         let _ = far.send(&out[..size]).await;
                     }
                     Ok(size) = far.recv(&mut back) => if let Some(client) = client {
-                        let _ = near.send_to(&back[..size], client).await;
+                        count += 1;
+                        if count < 20 || !count.is_multiple_of(loses) {
+                            let _ = near.send_to(&back[..size], client).await;
+                        }
                     }
                 }
             }

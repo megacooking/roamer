@@ -11,9 +11,11 @@
 pub mod files;
 pub mod frame;
 pub mod identity;
+pub mod lanes;
 pub mod message;
 pub mod pairing;
 pub mod rdp;
+pub mod stream;
 pub mod transport;
 
 /// The protocol version this build speaks.

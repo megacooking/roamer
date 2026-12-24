@@ -8,17 +8,15 @@ use std::{
 mod background;
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use roamer_client_core::{
     Client, ClientError,
-    freerdp::FreeRdp,
     hosts::{self, Host, Hosts, with_port},
     logins::{Login, SavedLogin},
-    viewer::{ViewError, Viewer, ready, show},
+    viewer::{Backend, ViewError, ready, show, viewers},
 };
 use roamer_protocol::{
     computer_name,
-    identity::Fingerprint,
     message::{AppId, Refusal, Session, SessionId},
     pairing::Code,
 };
@@ -54,6 +52,11 @@ enum Command {
     Login { host: String },
     /// List the apps that a host has published
     Apps { host: String },
+    /// Show or choose what draws the windows of a host's apps
+    Backend {
+        host: String,
+        backend: Option<Choice>,
+    },
     /// Start an app and show its windows here
     Launch {
         host: String,
@@ -61,6 +64,9 @@ enum Command {
         /// Do not ask before taking over from someone who is signed in on the host
         #[arg(long)]
         take_over: bool,
+        /// What draws the windows [default: what "roamer backend" says]
+        #[arg(long)]
+        backend: Option<Choice>,
         /// Return once the app is shown. It stays open without this terminal
         #[arg(short, long)]
         background: bool,
@@ -71,13 +77,20 @@ enum Command {
     Connect {
         host: String,
         session: SessionId,
+        /// What draws the windows [default: what "roamer backend" says]
+        #[arg(long)]
+        backend: Option<Choice>,
         /// Return once the app is shown. It stays open without this terminal
         #[arg(short, long)]
         background: bool,
     },
     /// What --background starts
     #[command(hide = true)]
-    ShowDetached { host: String, session: SessionId },
+    ShowDetached {
+        host: String,
+        session: SessionId,
+        backend: Choice,
+    },
     /// End a session and its app. Unsaved work is lost
     Close {
         host: String,
@@ -89,6 +102,43 @@ enum Command {
     /// Install FreeRDP, which draws the windows
     #[cfg(windows)]
     InstallFreerdp,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Choice {
+    /// Roamer's own viewer where it works, and FreeRDP everywhere else
+    Auto,
+    /// Roamer's own viewer. For apps of Linux hosts on a Wayland desktop
+    Stream,
+    /// FreeRDP
+    Rdp,
+}
+
+impl Choice {
+    fn backend(self) -> Option<Backend> {
+        match self {
+            Self::Auto => None,
+            Self::Stream => Some(Backend::Stream),
+            Self::Rdp => Some(Backend::Rdp),
+        }
+    }
+}
+
+impl From<Option<Backend>> for Choice {
+    fn from(backend: Option<Backend>) -> Self {
+        match backend {
+            None => Self::Auto,
+            Some(Backend::Stream) => Self::Stream,
+            Some(Backend::Rdp) => Self::Rdp,
+        }
+    }
+}
+
+/// How to show a session.
+struct Way<'a> {
+    backend: Option<Choice>,
+    /// Where the client keeps its state, if another process should show it.
+    background: Option<&'a Path>,
 }
 
 fn main() -> Result<()> {
@@ -118,35 +168,44 @@ async fn run() -> Result<()> {
         Command::Forget { host } => forget(&hosts, &host).await,
         Command::Login { host } => login(&hosts, &host).await,
         Command::Apps { host } => apps(&hosts, &host).await,
+        Command::Backend { host, backend } => choose_backend(&hosts, &host, backend),
         Command::Launch {
             host,
             app,
             take_over,
+            backend,
             background,
         } => {
-            let place = background.then_some(state.as_path());
-            launch(&hosts, &host, app, take_over, place).await
+            let background = background.then_some(state.as_path());
+            let way = Way {
+                backend,
+                background,
+            };
+            launch(&hosts, &host, app, take_over, way).await
         }
         Command::Sessions { host } => sessions(&hosts, &host).await,
         Command::Connect {
             host,
             session,
+            backend,
             background,
         } => {
-            let place = background.then_some(state.as_path());
-            connect(&hosts, &host, &session, place).await
+            let background = background.then_some(state.as_path());
+            let way = Way {
+                backend,
+                background,
+            };
+            connect(&hosts, &host, &session, way).await
         }
-        Command::ShowDetached { host, session } => {
-            background::show_detached(&hosts, &host, &session).await
-        }
+        Command::ShowDetached {
+            host,
+            session,
+            backend,
+        } => background::show_detached(&hosts, &host, &session, backend).await,
         Command::Close { host, session, yes } => close(&hosts, &host, session, yes).await,
         #[cfg(windows)]
         Command::InstallFreerdp => install_freerdp().await,
     }
-}
-
-fn viewers(host: Fingerprint) -> Vec<Box<dyn Viewer>> {
-    vec![Box::new(FreeRdp::new(host))]
 }
 
 fn find(hosts: &Hosts, name: &str) -> Result<Host> {
@@ -177,6 +236,7 @@ async fn pair(hosts: &Hosts, address: &str, name: Option<String>) -> Result<()> 
     let host = Host {
         address,
         fingerprint,
+        backend: None,
     };
     hosts.save(&name, host)?;
     println!("Paired. See its apps with: roamer apps {name}");
@@ -191,6 +251,19 @@ fn list_hosts(hosts: &Hosts) -> Result<()> {
     for (name, host) in all {
         println!("{name:<20} {}", host.address);
     }
+    Ok(())
+}
+
+fn choose_backend(hosts: &Hosts, name: &str, choice: Option<Choice>) -> Result<()> {
+    let mut host = find(hosts, name)?;
+    if let Some(choice) = choice {
+        host.backend = choice.backend();
+        hosts.save(name, host.clone())?;
+    }
+    let choice = Choice::from(host.backend).to_possible_value();
+    let choice = choice.expect("no choice is hidden");
+    let help = choice.get_help().map(ToString::to_string);
+    println!("{}: {}", choice.get_name(), help.unwrap_or_default());
     Ok(())
 }
 
@@ -247,7 +320,7 @@ async fn launch(
     host: &str,
     app: AppId,
     take_over: bool,
-    background: Option<&Path>,
+    way: Way<'_>,
 ) -> Result<()> {
     let client = open(hosts, host).await?;
     let session = match client.launch(app.clone(), take_over).await {
@@ -262,7 +335,7 @@ async fn launch(
         }
         result => result?,
     };
-    view(hosts, client, host, &session, background).await
+    view(hosts, client, host, &session, way).await
 }
 
 async fn sessions(hosts: &Hosts, host: &str) -> Result<()> {
@@ -278,15 +351,10 @@ async fn sessions(hosts: &Hosts, host: &str) -> Result<()> {
     Ok(())
 }
 
-async fn connect(
-    hosts: &Hosts,
-    host: &str,
-    id: &SessionId,
-    background: Option<&Path>,
-) -> Result<()> {
+async fn connect(hosts: &Hosts, host: &str, id: &SessionId, way: Way<'_>) -> Result<()> {
     let client = open(hosts, host).await?;
     let session = find_session(&client, host, id).await?;
-    view(hosts, client, host, &session, background).await
+    view(hosts, client, host, &session, way).await
 }
 
 async fn find_session(client: &Client, host: &str, id: &SessionId) -> Result<Session> {
@@ -301,22 +369,22 @@ fn login_refused(host: &str) -> anyhow::Error {
     )
 }
 
-/// Shows a session until the user leaves it. With `background`, which is where
-/// the client keeps its state, another process does that.
+/// Shows a session until the user leaves it.
 async fn view(
     hosts: &Hosts,
     client: Client,
     host: &str,
     session: &Session,
-    background: Option<&Path>,
+    way: Way<'_>,
 ) -> Result<()> {
     println!("{} runs in session {}", session.app.name, session.id);
-    let fingerprint = find(hosts, host)?.fingerprint;
-    let viewers = viewers(fingerprint);
-    let viewers: Vec<&dyn Viewer> = viewers.iter().map(Box::as_ref).collect();
+    let known = find(hosts, host)?;
+    let fingerprint = known.fingerprint;
+    let choice = way.backend.unwrap_or_else(|| known.backend.into());
+    let viewers = viewers(fingerprint, choice.backend());
     let shown = loop {
         let showing = async {
-            match background {
+            match way.background {
                 Some(_) => ready(session, &viewers).await,
                 None => show(&client, session, &viewers, || ()).await,
             }
@@ -348,9 +416,9 @@ async fn view(
             shown => break shown,
         }
     };
-    if let (Some(state), Ok(())) = (background, &shown) {
+    if let (Some(state), Ok(())) = (way.background, &shown) {
         client.disconnect().await;
-        return background::start(state, host, session).await;
+        return background::start(state, host, session, choice).await;
     }
     // The app may have ended, or this may only be a disconnect.
     let (app, id) = (&session.app.name, &session.id);
