@@ -104,6 +104,7 @@ impl State {
     fn point(&mut self, x: u16, y: u16) {
         let location = Point::from((f64::from(x), f64::from(y)));
         let before = self.last_position.replace(location);
+        self.play.lose_pointer();
         self.move_pointer(location, location - before.unwrap_or(location));
     }
 

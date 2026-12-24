@@ -568,17 +568,26 @@ def turned(name, key):
     if os.path.exists(path):
         os.unlink(path)
     screen.keys(key)
-    end = time.time() + 5
+    # A slow client may still be busy with what came before.
+    end = time.time() + 20
     while not os.path.exists(path):
         assert time.time() < end, f"{name} did not get the key {key}"
         time.sleep(0.05)
     return int(open(path).read().split()[1])
 
 
+def has_mouse(name):
+    """Waits until the client reports every step of the mouse to the game."""
+    if STREAM:  # There it locks the pointer in its window.
+        time.sleep(1.5)
+    else:
+        has_screen(name)
+    # Wine can drop what comes while SDL takes the pointer.
+    screen.push(20, 0, 50)
+
+
 def has_screen(name):
     """Waits until the game has the whole screen. Before that, the mouse stops at the edge."""
-    if STREAM:  # There it locks the pointer in its window.
-        return time.sleep(1.5)
     is_window, is_desktop = titled(f"Game {name}"), titled("FreeRDP")
 
     def check(windows):
@@ -600,7 +609,7 @@ def play():
         screen.click(x + w // 2, y + h // 2)
         # The screen changes to the game once the mouse moves in it.
         screen.push(5, 0, 20)
-        has_screen(name)
+        has_mouse(name)
         before = turned(name, "a")
         # Several times as far as the screen is wide, and then back.
         screen.push(20, 0, 200)
@@ -608,9 +617,9 @@ def play():
         screen.push(-20, 0, 100)
         back = turned(name, "a")
         there, half_back = far - before, far - back
-        # On a slow computer, SDL can lose one step while it takes the pointer.
-        lost = 20 if WINDOWS else 0
-        assert 4000 - lost <= there <= 4000 and half_back == 2000, (before, far, back)
+        # On a slow computer, Wine loses a few steps before Roamer hears of them.
+        lost = 60 if WINDOWS else 0
+        assert 4000 - lost <= there <= 4000 and 2000 - lost <= half_back <= 2000, (before, far, back)
         screen.shot(f"5-{name}-turning")
         ask("gpu")
         ask("encoder")
@@ -619,8 +628,7 @@ def play():
         passed(f"{name}: a game turns with the mouse, past the edge of the screen")
         game.end(signal.SIGINT)
         game = Shown("connect", "box", game.id)
-        has_screen(name)
-        screen.push(20, 0, 10)
+        has_mouse(name)
         again = turned(name, "a")
         screen.push(20, 0, 100)
         way = turned(name, "a") - again

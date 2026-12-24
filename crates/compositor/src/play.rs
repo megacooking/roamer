@@ -42,6 +42,10 @@ use crate::{
 const PATIENCE: Duration = Duration::from_millis(400);
 /// A game lets go for its menu. If that is short, switching is not worth it.
 const REST: Duration = Duration::from_millis(1000);
+/// SDL may miss that this is a game while it is busy, so it is told this many
+/// times, with this much time in between.
+const TELLINGS: u32 = 8;
+const TELL_AGAIN: Duration = Duration::from_millis(100);
 
 /// Which window has the pointer or the screen for itself.
 #[derive(Default)]
@@ -53,6 +57,9 @@ pub struct Play {
     /// How far the client's pointer is from the middle of the screen, once it
     /// has been put there.
     strayed: Option<Point<f64, Logical>>,
+    /// How often it has been put there, and when it is due again even if it does
+    /// not stray.
+    told: (u32, Option<Instant>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -87,6 +94,13 @@ impl Play {
         Next::Give(holder)
     }
 
+    /// The client says where its pointer is, not how far it has moved. So it has
+    /// not hidden it yet, and was not ready when we put it into the middle.
+    pub fn lose_pointer(&mut self) {
+        self.strayed = None;
+        self.told = (0, None);
+    }
+
     /// Returns whether the client's pointer comes too close to the edge.
     ///
     /// Half of the way is left for what the mouse does in the meantime.
@@ -96,6 +110,14 @@ impl Play {
         };
         *strayed += delta;
         strayed.x.abs() > desktop.w / 4.0 || strayed.y.abs() > desktop.h / 4.0
+    }
+
+    /// The client's pointer is put into the middle.
+    fn center(&mut self, now: Instant) {
+        self.strayed = Some(Point::default());
+        let (times, _) = self.told;
+        let again = (times + 1 < TELLINGS).then(|| now + TELL_AGAIN);
+        self.told = (times + 1, again);
     }
 }
 
@@ -159,13 +181,18 @@ impl State {
     /// The client has reported how far its pointer has moved.
     pub fn keep_from_edge(&mut self, delta: Point<f64, Logical>) {
         let desktop = self.desktop().size.to_f64();
-        if self.play.window.is_some() && self.play.strays(delta, desktop) {
+        let now = Instant::now();
+        if self.play.window.is_none() {
+            return;
+        }
+        let is_due = self.play.told.1.is_some_and(|at| at <= now);
+        if self.play.strays(delta, desktop) || is_due {
+            self.play.center(now);
             self.center_pointer();
         }
     }
 
-    fn center_pointer(&mut self) {
-        self.play.strayed = Some(Point::default());
+    fn center_pointer(&self) {
         let middle = self.desktop().size / 2;
         if let Some(link) = self.link.as_ref().filter(|link| !link.is_xfreerdp()) {
             let position = PointerPositionAttribute {
@@ -230,7 +257,7 @@ impl State {
         self.cursor.forget();
         self.cursor.send(self.link.as_ref());
         // Only the first motion shows that the client is ready to move it.
-        self.play.strayed = None;
+        self.play.lose_pointer();
     }
 
     /// Whether the client can see it, as far as [`Play`] is concerned.
@@ -339,5 +366,22 @@ mod tests {
         let mut play = centered();
         let mut back_and_forth = [50.0, -50.0].into_iter().cycle().take(100);
         assert!(!back_and_forth.any(|x| play.strays((x, 0.0).into(), desktop)));
+    }
+
+    #[test]
+    fn a_busy_client_is_told_again_a_few_times() {
+        let mut play = Play::default();
+        let now = Instant::now();
+        for _ in 1..TELLINGS {
+            play.center(now);
+            assert_eq!(play.told.1, Some(now + TELL_AGAIN));
+        }
+        play.center(now);
+        assert_eq!(play.told.1, None);
+        // It says that it still shows its pointer, so all begins again.
+        play.lose_pointer();
+        assert!(play.strays(Point::default(), Size::from((1000.0, 600.0))));
+        play.center(now);
+        assert_eq!(play.told.1, Some(now + TELL_AGAIN));
     }
 }
