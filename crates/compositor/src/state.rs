@@ -1205,6 +1205,12 @@ impl State {
         }
     }
 
+    pub fn seen_by_client(&mut self, id: u32) {
+        if let Some(told) = self.window_mut(id).and_then(|it| it.told.as_mut()) {
+            told.seen_by_client(Instant::now());
+        }
+    }
+
     // ---- Apps ----
 
     pub fn committed(&mut self, surface: &WlSurface) {

@@ -55,6 +55,12 @@ pub enum ToPresenter {
     Shown(Shown),
 }
 
+pub enum FromPresenter {
+    Done(Done),
+    /// The client has shown the first frame of this window.
+    Seen(u32),
+}
+
 /// The new contents of a window. Its answer is [`Done`].
 pub struct Frame {
     pub window: u32,
@@ -80,7 +86,7 @@ pub struct Done {
 /// `encoder` is the one that the owner has chosen for that.
 /// The formats are those of the buffers that apps can share with it.
 pub fn start(
-    to_main: Sender<Done>,
+    to_main: Sender<FromPresenter>,
     gpu: Option<PathBuf>,
     encoder: Option<Choice>,
 ) -> anyhow::Result<(mpsc::Sender<ToPresenter>, Vec<Format>)> {
@@ -119,7 +125,7 @@ struct Video {
 type Areas = Vec<Rectangle<i32, Logical>>;
 
 struct Presenter {
-    to_main: Sender<Done>,
+    to_main: Sender<FromPresenter>,
     link: Option<Link>,
     flow: Flow,
     windows: HashMap<u32, Window>,
@@ -143,10 +149,13 @@ struct Window {
     waiting: Option<(Frame, Instant)>,
     encoder: Option<Encoder>,
     lossy: Lossy,
+    /// The number of its first frame, until the client has shown it.
+    first: Option<u32>,
+    was_sent: bool,
 }
 
 impl Presenter {
-    fn new(to_main: Sender<Done>, backend: Option<Backend>, gpu: Option<Gpu>) -> Self {
+    fn new(to_main: Sender<FromPresenter>, backend: Option<Backend>, gpu: Option<Gpu>) -> Self {
         Self {
             to_main,
             link: None,
@@ -205,10 +214,23 @@ impl Presenter {
                     }
                 }
                 ToPresenter::Shown(shown) if shown.is_last => self.flow.no_answers(),
-                ToPresenter::Shown(shown) => match shown.times {
-                    None => self.flow.shown(shown.frame, shown.at),
-                    Some((waited, took)) => self.flow.told(shown.frame, shown.at, waited, took),
-                },
+                ToPresenter::Shown(shown) => {
+                    match shown.times {
+                        None => self.flow.shown(shown.frame, shown.at),
+                        Some((waited, took)) => {
+                            self.flow.told(shown.frame, shown.at, waited, took);
+                        }
+                    }
+                    for (id, window) in &mut self.windows {
+                        if window
+                            .first
+                            .take_if(|first| *first <= shown.frame)
+                            .is_some()
+                        {
+                            let _ = self.to_main.send(FromPresenter::Seen(*id));
+                        }
+                    }
+                }
             }
         }
     }
@@ -266,7 +288,8 @@ impl Presenter {
     }
 
     fn done(&self, window: u32, held: Duration) {
-        let _ = self.to_main.send(Done { window, held });
+        let done = Done { window, held };
+        let _ = self.to_main.send(FromPresenter::Done(done));
     }
 
     fn present(&mut self, id: u32) {
@@ -346,6 +369,7 @@ impl Presenter {
                     let to = (id, surface);
                     let sent = link.video(to, frame.size, &video.areas, &video.encoded, time);
                     if let Some(sent) = sent {
+                        window.sent(sent);
                         let work = Work::Video(frame.size.w * frame.size.h);
                         self.flow.sent(sent, work, now, Instant::now());
                         for area in video.areas {
@@ -367,6 +391,7 @@ impl Presenter {
         let started = Instant::now();
         let sent = window.send_exactly(id, link, self.gpu.as_mut(), surface, &exact, time);
         if let Some((frame, work)) = sent {
+            window.sent(frame);
             self.flow.sent(frame, work, started, Instant::now());
         }
         if let Some((done, layers)) = in_use {
@@ -382,6 +407,13 @@ impl Presenter {
 }
 
 impl Window {
+    fn sent(&mut self, frame: u32) {
+        if !self.was_sent {
+            self.first = Some(frame);
+            self.was_sent = true;
+        }
+    }
+
     /// The damage grows if there is nothing on the GPU yet.
     fn draw_on_gpu(
         &mut self,

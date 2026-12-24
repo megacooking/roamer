@@ -58,7 +58,7 @@ use tracing::warn;
 use tracing_subscriber::EnvFilter;
 
 use crate::{
-    present::{Done, ToPresenter},
+    present::{FromPresenter, ToPresenter},
     rdp::FromClient,
     sound::Speakers,
     state::State,
@@ -159,15 +159,15 @@ fn main() -> anyhow::Result<()> {
     let handle = events.handle();
     let display = Display::<State>::new()?;
 
-    let (to_main, done) = channel::channel::<Done>();
+    let (to_main, done) = channel::channel::<FromPresenter>();
     let gpu = find_gpu(&arguments.gpu);
     let (presenter, formats) = present::start(to_main, gpu.clone(), arguments.encoder)?;
     let insert_failed = |error: &dyn std::fmt::Display| anyhow::anyhow!("event loop: {error}");
     handle
-        .insert_source(done, |event, (), state| {
-            if let Event::Msg(done) = event {
-                state.presented(&done);
-            }
+        .insert_source(done, |event, (), state| match event {
+            Event::Msg(FromPresenter::Done(done)) => state.presented(&done),
+            Event::Msg(FromPresenter::Seen(window)) => state.seen_by_client(window),
+            Event::Closed => {}
         })
         .map_err(|error| insert_failed(&error))?;
 

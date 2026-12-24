@@ -18,9 +18,12 @@ use smithay::utils::{Logical, Point, Rectangle, Size};
 /// xfreerdp3 ignores a window size that comes within a second of the one
 /// before. The rest is for the network.
 const SIZE_HOLD: Duration = Duration::from_millis(1200);
-/// How long the client takes to put a window in the place that we chose. What
-/// it says about the place before that may be from an earlier order.
+/// How long the client takes to put a window in the place that we chose, once
+/// it has heard of it. What it says about the place before that may be from an
+/// earlier order.
 const PLACING: Duration = Duration::from_millis(500);
+/// The same for a client that has not shown the window yet.
+const UNHEARD: Duration = Duration::from_secs(10);
 /// The client says more often than this where a window is that the user drags.
 pub const MOVING: Duration = Duration::from_millis(200);
 
@@ -108,6 +111,10 @@ pub struct Told {
     pub shown: Shown,
     /// When we last chose a place, unless the user has dragged the window since.
     placed: Option<Instant>,
+    /// When the client was first told of the window, and how long it took until we
+    /// heard that it shows it.
+    begun: Instant,
+    answer: Option<Duration>,
     /// The size in the last order that had one, and when that was. With every
     /// later place, xfreerdp3 takes this size again.
     ordered: Option<Size<i32, Logical>>,
@@ -121,11 +128,18 @@ pub struct Told {
 }
 
 impl Told {
+    /// The client has shown a picture of the window, so it knows all from before.
+    pub fn seen_by_client(&mut self, time: Instant) {
+        let answer = time.saturating_duration_since(self.begun);
+        self.answer.get_or_insert(answer);
+    }
+
     /// The client says where the window is now. Returns whether that counts.
     pub fn moved_by_client(&mut self, area: Rectangle<i32, Logical>, time: Instant) -> bool {
         // The client's window manager puts a new window somewhere, and then the
         // client moves it to where we want it, but tells only the first.
-        let counts = self.placed.is_none_or(|at| time >= at + PLACING);
+        let patience = self.answer.map_or(UNHEARD, |answer| answer + PLACING);
+        let counts = self.placed.is_none_or(|at| time >= at + patience);
         if counts {
             if self.shown.area.size != area.size {
                 self.ordered = None;
@@ -169,6 +183,8 @@ pub fn update(
     let old = told.get_or_insert_with(|| Told {
         shown: now.clone(),
         placed: Some(time),
+        begun: time,
+        answer: None,
         ordered: None,
         size_unsure: false,
         sized: time,
@@ -330,6 +346,7 @@ mod tests {
         let mut told = None;
         let (order, _) = super::update(1, &mut told, &shown(200), time, false);
         assert_eq!(visible(order), 200);
+        told.as_mut().expect("told").seen_by_client(time);
         // The other client hears of it.
         let time = time + SIZE_HOLD;
         let area = shown(700).area;
@@ -395,6 +412,7 @@ mod tests {
         let time = Instant::now();
         let mut told = None;
         update(1, &mut told, &shown(200), time);
+        told.as_mut().expect("told").seen_by_client(time);
         let time = time + PLACING;
         let mut moved = shown(200);
         moved.area.loc.x = 50;
@@ -416,6 +434,7 @@ mod tests {
         let time = Instant::now();
         let mut told = None;
         update(1, &mut told, &shown(200), time);
+        told.as_mut().expect("told").seen_by_client(time);
         // Snapped to an edge, soon after we have sent a size.
         let time = time + PLACING;
         let mut snapped = shown(700);
@@ -449,6 +468,7 @@ mod tests {
         let time = Instant::now();
         let mut told = None;
         update(1, &mut told, &shown(200), time);
+        told.as_mut().expect("told").seen_by_client(time);
         let time = time + PLACING;
         let mut moved = shown(200);
         let mut echo = moved.area;
@@ -474,5 +494,20 @@ mod tests {
         let (order, _) = update(1, &mut told, &shown(200), soon + MOVING);
         let offset = state(order).1.window_offset;
         assert_eq!(offset, Some(WindowPoint { x: 10, y: 20 }));
+    }
+
+    #[test]
+    fn a_slow_client_does_not_choose_the_first_place_either() {
+        let start = Instant::now();
+        let mut told = None;
+        update(1, &mut told, &shown(200), start);
+        let told = told.as_mut().expect("told");
+        let area = shown(500).area;
+        let slow = Duration::from_secs(2);
+        assert!(!told.moved_by_client(area, start + slow));
+        told.seen_by_client(start + slow);
+        assert!(!told.moved_by_client(area, start + slow));
+        // Now the user has moved it.
+        assert!(told.moved_by_client(area, start + slow + PLACING));
     }
 }
