@@ -91,9 +91,9 @@ impl Drop for Pointer {
 thread_local! {
     static ABOUT: RefCell<HashMap<isize, About>> = RefCell::default();
     static POINTER: RefCell<Pointer> = const { RefCell::new(Pointer(None)) };
-    /// The last place of a mouse that says only where it is, as in virtual machines.
     /// The host moves the windows, also by their title bars.
     pub static PLACED_BY_HOST: Cell<bool> = const { Cell::new(false) };
+    /// The last place of a mouse that says only where it is, as in virtual machines.
     static ABSOLUTE: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
 }
 
