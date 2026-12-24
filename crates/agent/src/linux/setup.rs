@@ -64,6 +64,7 @@ pub fn steps(_: &Choices) -> io::Result<Vec<Step>> {
     let mut steps = vec![about_service(&programs)];
     steps.extend(about_restart());
     steps.push(about_packages(&programs));
+    steps.extend(about_gpu());
     steps.push(Step {
         name: "Sound",
         about: "Apps play their sound to other computers with PipeWire and WirePlumber. \
@@ -161,6 +162,29 @@ fn about_packages(programs: &Programs) -> Step {
         about,
         state,
     }
+}
+
+/// The compositor loads these only when it finds a GPU, so nothing else misses them.
+fn about_gpu() -> Option<Step> {
+    let cards = fs::read_dir("/dev/dri").ok()?.flatten();
+    let mut names = cards.map(|card| card.file_name());
+    names.find(|name| name.to_string_lossy().starts_with("renderD"))?;
+    let has_library = |name: &str| {
+        let architecture = format!("/usr/lib/{}-linux-gnu", std::env::consts::ARCH);
+        let places = [architecture.as_str(), "/usr/lib64", "/usr/lib"];
+        let mut places = places.iter().map(Path::new);
+        places.any(|place| place.join(name).exists())
+    };
+    let is_there = has_library("libEGL.so.1") && has_library("libGLESv2.so.2");
+    Some(Step {
+        name: "Draw with the GPU",
+        about: "This computer has one. Apps, videos and games are faster with it.".to_owned(),
+        state: if is_there {
+            State::Done
+        } else {
+            State::Optional(install_command(&["libegl1", "libgles2", "libgl1-mesa-dri"]))
+        },
+    })
 }
 
 /// As ldd does it, which not every system has.

@@ -30,15 +30,16 @@ less fluent than with a Linux host. Windows does not let it control programs tha
 administrator. A client on Linux types with the keyboard layout of the PC. Only apps
 with a shortcut in the Start menu can be published.
 
-Turn it on or off at any time, as administrator. It counts at once:
+Turn it on or off at any time, in **Set up Roamer** or in a PowerShell that runs as
+administrator:
 
 ```powershell
-roamer-agent stream on
-roamer-agent stream off
+& 'C:\Program Files\Roamer\roamer-agent.exe' stream off
 ```
 
-Off also ends the connection of a client that shows an app that way. On the client,
-`roamer backend HOST stream` chooses it for this host.
+It counts at once. Off also ends the connection of a client that shows an app that way.
+
+On the client, `roamer backend HOST stream` chooses it for this host.
 
 ## Before you start
 
@@ -121,7 +122,7 @@ connects from the PC itself, so nobody else has to reach it.
    roamer-agent publish notepad
    ```
 
-   [The window](windows-client.md#the-window) can do this, too, and pair.
+   [The window](../README.md#the-window) can do this, too, and pair.
 
    Apps from the Microsoft Store are not in the list, and neither are the few
    whose shortcut belongs to Windows Installer.
@@ -153,8 +154,8 @@ connects from the PC itself, so nobody else has to reach it.
    ```
 
 9. **Optional, and safer.** Turning on Remote Desktop has opened the firewall for
-   it, if you did that in Settings. Roamer does not need that, because the agent connects from the PC itself.
-   See which rules there are, and turn them off if you use Remote Desktop only
+   it, if you did that in Settings. Roamer does not need that, because the agent
+   connects from the PC itself. See which rules there are, and turn them off if you use Remote Desktop only
    through Roamer:
 
    ```powershell
@@ -227,8 +228,8 @@ Turn on **Without a password** in the setup, click **Set up**, and run
    shows.**
 8. Unlock it, and run `roamer close pc SESSION`. **Notepad ends. The rest of the PC goes
    on**, and nobody is signed out.
-9. Run `roamer-agent stream off` as administrator while an app shows. **It goes
-   away on the client**, and a new launch is refused.
+9. Run the command with `stream off` from above while an app shows. **It goes away on the
+   client.**
 
 ### With Remote Desktop
 
