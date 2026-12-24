@@ -19,6 +19,8 @@ exec dev/container/run.sh --user root --net host --bind "$PWD:/src" \
 	--setenv CARGO_BUILD_TARGET=x86_64-pc-windows-gnu --setenv CARGO_TARGET_DIR=/src/target/windows \
 	--setenv CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine --setenv WINEDEBUG=-all \
 	"${shaders[@]}" windows sh -ec '
+		# Only cargo may write to the output, because others read it.
+		exec 3>&1 >&2
 		rustup toolchain list | grep -q stable || rustup -q toolchain install stable --profile minimal -c clippy
 		rustup -q target add "$CARGO_BUILD_TARGET"
 		if [ "$1" = test ] && [ ! -e ~/.wine/.complete ]; then
@@ -28,4 +30,4 @@ exec dev/container/run.sh --user root --net host --bind "$PWD:/src" \
 			touch ~/.wine/.complete
 		fi
 		cd /src
-		exec cargo "$@"' sh "$@"
+		exec cargo "$@" >&3 3>&-' sh "$@"
