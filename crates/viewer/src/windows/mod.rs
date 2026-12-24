@@ -13,13 +13,12 @@ use std::{
     fs::File,
     io,
     os::windows::io::AsHandle,
-    sync::mpsc::RecvTimeoutError,
     time::{Duration, Instant},
 };
 
 use anyhow::Context;
 use roamer_protocol::{
-    lanes::Message,
+    pipe::{Gone, Out, Pipe},
     stream::{self, Area, Content, Edge, Hello, Mode, Picture, ToHost},
 };
 use roamer_windows_desktop::{clipboard::Clipboard, h264};
@@ -29,7 +28,6 @@ use self::native::{Helper, Pointer, Spec};
 pub use self::sound::Playing;
 use crate::{
     contents::Contents,
-    host::{Host, Replies},
     session::{Asked, Desktop, Showing, Wanted, announce, toplevel_of},
     speakers::Speakers,
     video::{Colors, Picture as Decoded},
@@ -167,16 +165,12 @@ impl Window {
 }
 
 struct App {
-    host: Host,
-    /// What came from the host while an app waited for something else.
-    early: VecDeque<(Message, Instant)>,
+    host: Pipe,
     helper: Helper,
     windows: BTreeMap<u32, Window>,
     speakers: Speakers,
     announced: bool,
     clipboard: Option<Clipboard>,
-    /// Answers of the host that nobody waits for any more.
-    late: usize,
     /// The window that has the keyboard, which is never a popup.
     focus: Option<u32>,
     told_focus: Option<u32>,
@@ -205,18 +199,16 @@ pub fn show(app: String) -> anyhow::Result<()> {
     let helper = Helper::new().context("there is no desktop")?;
     let from: File = io::stdin().as_handle().try_clone_to_owned()?.into();
     let to: File = io::stdout().as_handle().try_clone_to_owned()?.into();
-    let host = Host::on(from, to, move || helper.wake())?;
+    let host = Pipe::on(from, to, move || helper.wake())?;
     let clipboard = Clipboard::of(helper.0);
     let clipboard = clipboard.inspect_err(|error| warn!(%error, "there is no clipboard"));
     let mut app = App {
         host,
-        early: VecDeque::new(),
         helper,
         windows: BTreeMap::new(),
         speakers: Speakers::default(),
         announced: false,
         clipboard: clipboard.ok(),
-        late: 0,
         focus: None,
         told_focus: None,
         keys: Vec::new(),
@@ -331,18 +323,15 @@ impl App {
     }
 
     fn tell(&self, message: &ToHost) {
-        self.host.replies.tell(message);
+        self.host.out.tell(message);
     }
 
     fn listen(&mut self) {
-        while let Some((message, arrived)) = self.early.pop_front() {
-            self.message(message, arrived);
-        }
         loop {
-            match self.host.messages.try_recv() {
-                Ok((message, arrived)) => self.message(message, arrived),
-                Err(std::sync::mpsc::TryRecvError::Empty) => return,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => return native::stop(),
+            match self.host.message() {
+                Ok(Some((message, arrived))) => self.message(message, arrived),
+                Ok(None) => return,
+                Err(Gone) => return native::stop(),
             }
         }
     }
@@ -418,27 +407,11 @@ impl App {
             return;
         };
         self.tell(&ToHost::Paste(content));
-        let until = Instant::now() + PASTING;
-        loop {
-            let left = until.saturating_duration_since(Instant::now());
-            match self.host.messages.recv_timeout(left) {
-                Ok(((stream::CLIPBOARD, _), _)) if self.late > 0 => self.late -= 1,
-                Ok(((stream::CLIPBOARD, answer), _)) => {
-                    match answer.split_first() {
-                        Some((1, data)) => Clipboard::render(format, data),
-                        _ => debug!("the host has nothing to paste"),
-                    }
-                    break;
-                }
-                Ok(other) => self.early.push_back(other),
-                Err(RecvTimeoutError::Timeout) => {
-                    warn!("the host is too slow with what is pasted");
-                    self.late += 1;
-                    break;
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
+        match self.host.pasted(PASTING) {
+            Some(data) => Clipboard::render(format, &data),
+            None => debug!("the host has nothing to paste"),
         }
+        // Something else may have come meanwhile.
         self.helper.wake();
     }
 
@@ -484,7 +457,7 @@ impl App {
             }
         };
         if std::mem::replace(&mut window.minimized, is_minimized) != is_minimized {
-            self.host.replies.tell(&ToHost::Minimized(id, is_minimized));
+            self.host.out.tell(&ToHost::Minimized(id, is_minimized));
         }
         if self.is_locked && self.locked == Some(id) {
             self.hold_pointer();
@@ -514,9 +487,7 @@ impl App {
             if window.local.is_none() || window.minimized {
                 continue;
             }
-            let again = window
-                .asked
-                .ask(*id, window.wanted, now, &self.host.replies);
+            let again = window.asked.ask(*id, window.wanted, now, &self.host.out);
             let settles = window
                 .settles
                 .map(|at| at.saturating_duration_since(Instant::now()));
@@ -543,8 +514,8 @@ fn inside((x, y): (i32, i32), (width, height): (i32, i32)) -> (i32, i32) {
 impl Desktop for App {
     type Window = Window;
 
-    fn replies(&self) -> &Replies {
-        &self.host.replies
+    fn replies(&self) -> &Out {
+        &self.host.out
     }
 
     fn speakers(&mut self) -> &mut Speakers {
@@ -725,12 +696,11 @@ impl Desktop for App {
     fn paste_there(&mut self, content: Content) {
         let clipboard = self.clipboard.as_ref().filter(|it| !it.is_ours());
         let data = clipboard.and_then(|clipboard| clipboard.read(content));
-        self.host.replies.clipboard(data);
+        self.host.out.clipboard(data);
     }
 
     fn pasted_here(&mut self, _: Vec<u8>) {
-        // Whoever asked for it has given up.
-        self.late = self.late.saturating_sub(1);
+        // `render` waits for this itself.
     }
 }
 

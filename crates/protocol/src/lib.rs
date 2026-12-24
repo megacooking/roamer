@@ -15,6 +15,7 @@ pub mod keys;
 pub mod lanes;
 pub mod message;
 pub mod pairing;
+pub mod pipe;
 pub mod rdp;
 pub mod stream;
 pub mod transport;

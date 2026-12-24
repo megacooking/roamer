@@ -12,7 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use roamer_protocol::stream::{Content, ToHost};
+use roamer_protocol::{
+    pipe::Out,
+    stream::{Content, ToHost},
+};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     pipe::{PipeFlags, pipe_with},
@@ -31,7 +34,6 @@ use wayland_client::{
 };
 
 use super::App;
-use crate::host::Replies;
 
 /// How long an app may do nothing while another waits for its data.
 const PATIENCE: Timespec = Timespec {
@@ -140,7 +142,7 @@ impl Clipboard {
     }
 
     /// An app of the host pastes what is here.
-    pub fn paste_there(&self, content: Content, replies: &Replies) {
+    pub fn paste_there(&self, content: Content, replies: &Out) {
         let offer = self.offer.as_ref();
         let wanted = offer.and_then(|offer| Some((offer, best_of(content, &offered(offer))?)));
         let Some((offer, name)) = wanted else {

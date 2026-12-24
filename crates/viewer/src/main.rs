@@ -16,8 +16,6 @@ mod desktop;
 #[path = "windows/mod.rs"]
 mod desktop;
 #[cfg(any(target_os = "linux", windows))]
-mod host;
-#[cfg(any(target_os = "linux", windows))]
 mod session;
 #[cfg(any(target_os = "linux", windows))]
 mod speakers;

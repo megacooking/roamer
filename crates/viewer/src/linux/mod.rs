@@ -9,11 +9,14 @@ mod window;
 use std::{
     collections::BTreeMap,
     os::fd::{AsFd, OwnedFd},
-    sync::mpsc::{self, TryRecvError},
+    sync::mpsc,
 };
 
 use anyhow::Context;
-use roamer_protocol::stream::{self, Area, Content, Edge, Hello};
+use roamer_protocol::{
+    pipe::{Gone, Out, Pipe},
+    stream::{self, Area, Content, Edge, Hello},
+};
 use rustix::{
     event::{EventfdFlags, PollFd, PollFlags, eventfd, poll},
     io::Errno,
@@ -44,11 +47,7 @@ use wayland_protocols::xdg::{
 
 use self::{clipboard::Clipboard, input::Input, window::Window};
 pub use self::{h264::Decoder, sound::Playing};
-use crate::{
-    host::{Host, Replies},
-    session::Desktop,
-    speakers::Speakers,
-};
+use crate::{session::Desktop, speakers::Speakers};
 
 pub struct App {
     pub handle: QueueHandle<Self>,
@@ -57,7 +56,7 @@ pub struct App {
     pub shell: XdgWmBase,
     /// Without it the host draws the title bars.
     pub decorations: Option<ZxdgDecorationManagerV1>,
-    pub replies: Replies,
+    pub replies: Out,
     /// The desktop finds the icon with it.
     pub app: String,
     pub windows: BTreeMap<u32, Window>,
@@ -85,7 +84,7 @@ impl Screen {
     }
 }
 
-fn connect(replies: Replies, app: String) -> anyhow::Result<(Connection, EventQueue<App>, App)> {
+fn connect(replies: Out, app: String) -> anyhow::Result<(Connection, EventQueue<App>, App)> {
     let connection = Connection::connect_to_env().context("there is no Wayland desktop")?;
     let (globals, queue) = registry_queue_init::<App>(&connection)?;
     let handle = queue.handle();
@@ -129,7 +128,7 @@ fn screens(globals: &GlobalList, handle: &QueueHandle<App>) -> BTreeMap<u32, Scr
 /// Whether this desktop can show the windows.
 pub fn check() -> anyhow::Result<()> {
     let (nobody, _) = mpsc::channel();
-    connect(Replies::new(nobody), String::new()).map(drop)
+    connect(Out::new(nobody), String::new()).map(drop)
 }
 
 /// Shows the windows until the host ends the connection.
@@ -140,8 +139,8 @@ pub fn show(app: String) -> anyhow::Result<()> {
     let flags = EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK;
     let woken = eventfd(0, flags).context("make an event")?;
     let wake = woken.try_clone()?;
-    let host = Host::on(from.into(), to.into(), move || notify(&wake))?;
-    let (connection, mut queue, mut app) = connect(host.replies.clone(), app)?;
+    let mut host = Pipe::on(from.into(), to.into(), move || notify(&wake))?;
+    let (connection, mut queue, mut app) = connect(host.out.clone(), app)?;
     // The seat, then its keyboard, then the keymap.
     for _ in 0..3 {
         queue.roundtrip(&mut app)?;
@@ -152,10 +151,10 @@ pub fn show(app: String) -> anyhow::Result<()> {
     loop {
         queue.dispatch_pending(&mut app)?;
         loop {
-            match host.messages.try_recv() {
-                Ok((message, arrived)) => app.message(message, arrived),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return Ok(()),
+            match host.message() {
+                Ok(Some((message, arrived))) => app.message(message, arrived),
+                Ok(None) => break,
+                Err(Gone) => return Ok(()),
             }
         }
         app.tell_focus();
@@ -211,7 +210,7 @@ impl App {
 impl Desktop for App {
     type Window = Window;
 
-    fn replies(&self) -> &Replies {
+    fn replies(&self) -> &Out {
         &self.replies
     }
 

@@ -7,11 +7,12 @@ use std::{
 
 use roamer_protocol::{
     lanes::Message,
+    pipe::Out,
     stream::{self, Area, Content, Edge, Hello, Picture, Shown, ToClient, ToHost},
 };
 use tracing::{debug, trace, warn};
 
-use crate::{desktop::Decoder, host::Replies, speakers::Speakers};
+use crate::{desktop::Decoder, speakers::Speakers};
 
 /// Pictures may come before their window, but not this much.
 const ORPHANED: Duration = Duration::from_secs(30);
@@ -20,7 +21,7 @@ const ORPHANED: Duration = Duration::from_secs(30);
 pub trait Desktop {
     type Window: Showing;
 
-    fn replies(&self) -> &Replies;
+    fn replies(&self) -> &Out;
     fn speakers(&mut self) -> &mut Speakers;
     fn windows(&mut self) -> &mut BTreeMap<u32, Self::Window>;
     /// A window is new or has changed.
@@ -189,7 +190,7 @@ impl Asked {
         id: u32,
         wanted: Wanted,
         now: ((i32, i32), stream::Mode),
-        replies: &Replies,
+        replies: &Out,
     ) -> Option<Duration> {
         let (size, mode) = now;
         // Without a size, the app chooses.
@@ -231,7 +232,7 @@ mod tests {
     #[test]
     fn the_host_draws_one_size_after_the_other() {
         let (to_host, asked_for) = mpsc::channel();
-        let replies = Replies::new(to_host);
+        let replies = Out::new(to_host);
         let mut asked = Asked::default();
         let wanted = |width| Wanted {
             size: (width, 100),
