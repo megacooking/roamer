@@ -7,9 +7,9 @@ KWin, or with WINDOWS set, roamer.exe in a Wine of its own.
 import faulthandler, os, re, signal, subprocess, time
 
 import wine_host
-from wine_host import SERVER, agent, passed, quiet, signed_in, until, who, wine
+from wine_host import agent, passed, quiet, signed_in, until, who, wine
 
-faulthandler.dump_traceback_later(140, exit=True)
+faulthandler.dump_traceback_later(170, exit=True)
 WINDOWS = "WINDOWS" in os.environ
 wine_host.wine_environment["DISPLAY"] = ":5"
 subprocess.Popen(["Xvfb", ":5", "-screen", "0", "1200x800x24", "-nolisten", "tcp"], **quiet)
@@ -94,10 +94,21 @@ def pasted():
 
 
 wine_host.shortcut("Notepad", r"C:\windows\notepad.exe")
+about = agent("setup")
+assert "Copies the programs to" in about and "no terminal" in about, about
+assert not os.path.exists(wine_host.HOME + "/roamer-agent.exe")
+set_up = ["setup", "--yes", "--stream", "on", "--remote-desktop", "off", "--account", r"PC\me"]
+for _ in range(2):
+    assert "The agent runs" in agent(*set_up)
+wine_host.wait_for_service()
+passed("one command sets the agent up, and doing it again changes nothing")
+assert "without the Windows password" in agent("stream")
+agent("stream", "off")
+again = agent("setup", "--yes")
+assert "Turn on Remote Desktop" not in again and r"PC\me" in again, again
+assert "Clients need" in agent("stream"), "the setup has turned it on again"
 agent("publish", "notepad")
-agent("account", r"PC\me")
 signed_in()
-wine_host.start_service()
 code = re.search(r"code: (\S+)", agent("pair")).group(1)
 roamer("pair", "127.0.0.1", "--name", "pc", stdin=code + "\n")
 
@@ -181,9 +192,15 @@ app.end()
 until("the end of the session", lambda: not session())
 passed("a session ends when the user closes the app")
 
+app = Shown("launch", "pc", "notepad")
+screen.wait_for(titled("Notepad"), "Notepad shows for the last time")
 agent("stream", "off")
+app.end()
 assert "Remote Desktop is off" in roamer("launch", "pc", "notepad", ok=False)
-wine("sc", "stop", "RoamerAgent")
-until("the service to stop", lambda: "stopping" in open(wine_host.LOG).read())
 print(open(wine_host.LOG).read())
-passed("turning it off counts at once")
+passed("turning it off counts at once, also for an app that is shown")
+
+assert "Done" in agent("setup", "--undo", "--yes")
+assert not os.path.exists(wine_host.HOME), os.listdir(wine_host.HOME)
+assert "RoamerAgent" not in wine("sc", "query", "RoamerAgent")
+passed("the setup can be undone")

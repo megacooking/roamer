@@ -84,6 +84,22 @@ pub fn remote_desktop_is_on() -> bool {
     denied(POLICY).or_else(|| denied(SERVER)) == Some(0)
 }
 
+/// Whether this edition of Windows lets others in. Those for homes do not.
+pub fn has_remote_desktop() -> bool {
+    let about = LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let edition = about.and_then(|key| key.get_string("EditionID"));
+    // Core, CoreN, CoreSingleLanguage and CoreCountrySpecific.
+    !edition.is_ok_and(|edition| edition.starts_with("Core"))
+}
+
+/// The switch in Settings > System > Remote Desktop, without the rules of the firewall.
+/// The agent connects from this computer, so nobody else has to reach Remote Desktop.
+pub fn turn_remote_desktop(on: bool) -> Result<()> {
+    LOCAL_MACHINE
+        .create(SERVER)?
+        .set_u32("fDenyTSConnections", u32::from(!on))
+}
+
 /// Somebody has allowed every program. Roamer does not need that.
 pub fn allows_unlisted_programs() -> bool {
     number(POLICY, "fAllowUnlistedRemotePrograms") == Some(1)

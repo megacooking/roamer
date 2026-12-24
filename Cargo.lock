@@ -8112,6 +8112,7 @@ dependencies = [
  "rcgen",
  "roamer-client-core",
  "roamer-protocol",
+ "roamer-setup",
  "roamer-windows-host",
  "rustix 1.1.7",
  "rustls",
@@ -8138,6 +8139,7 @@ dependencies = [
  "clap",
  "roamer-client-core",
  "roamer-protocol",
+ "roamer-setup",
  "rpassword",
  "tokio",
  "tracing",
@@ -8240,6 +8242,17 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "roamer-setup"
+version = "0.1.0"
+dependencies = [
+ "directories",
+ "rand 0.8.8",
+ "tempfile",
+ "windows 0.101.0",
+ "windows-registry 0.101.0",
 ]
 
 [[package]]

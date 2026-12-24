@@ -34,11 +34,13 @@ pub mod account;
 pub mod process;
 mod registry;
 pub mod service;
+pub mod setup;
 mod start_menu;
 pub mod streaming;
 pub mod system;
 
 use account::Account;
+pub use registry::has_remote_desktop;
 use start_menu::Launcher;
 use streaming::Streamed;
 use system::SignedIn;
@@ -321,7 +323,7 @@ impl Backend for WindowsBackend {
             let started = started.as_mut().ok_or(BackendError::UnknownSession)?;
             let streamed = match &started.streamed {
                 Some(streamed) => streamed.clone(),
-                None => Arc::new(Streamed::new(mine.session)?),
+                None => Arc::new(Streamed::new(self.store.clone(), mine.session)?),
             };
             started.streamed = Some(streamed.clone());
             (streamed, std::mem::take(&mut started.to_start))

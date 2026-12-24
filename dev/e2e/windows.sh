@@ -32,7 +32,7 @@ part() {
 	fi
 	rm -rf "$share"
 	mkdir -p "$share"
-	timeout 150 dev/container/run.sh --user root "${client[@]}" "${kwin[@]}" \
+	timeout 180 dev/container/run.sh --user root "${client[@]}" "${kwin[@]}" \
 		--bind "$PWD/dev/e2e:/e2e" --bind "$PWD/target/debug:/bin-debug" \
 		--bind "$PWD/target/wine/src/target/windows/x86_64-pc-windows-gnu/debug:/bin-win" --bind "$share:/share" \
 		--setenv PYTHONDONTWRITEBYTECODE=1 --setenv "RUST_LOG=${RUST_LOG:-warn}" \

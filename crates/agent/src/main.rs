@@ -10,9 +10,9 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 #[cfg(target_os = "linux")]
-use roamer_agent::linux::{LinuxBackend, Options, compositor};
+use roamer_agent::linux::{LinuxBackend, Options, compositor, setup};
 #[cfg(windows)]
-use roamer_agent::windows::{WindowsBackend, account::Account, streaming};
+use roamer_agent::windows::{WindowsBackend, account::Account, setup, streaming};
 use roamer_agent::{backend::Backend, directory, fake::FakeBackend, server::Agent, store::Store};
 use roamer_protocol::{
     computer_name,
@@ -129,6 +129,34 @@ enum Command {
         #[arg(required = true, value_name = "APP")]
         apps: Vec<AppId>,
     },
+    /// Set the agent up, so that it runs by itself. Says first what it changes
+    #[cfg(any(target_os = "linux", windows))]
+    Setup {
+        /// Undo it. This also forgets the paired computers
+        #[arg(long)]
+        undo: bool,
+        /// Do not ask
+        #[arg(long)]
+        yes: bool,
+        /// Whose apps these are, for example COMPUTER\\name [default: as before, or yours]
+        #[cfg(windows)]
+        #[arg(long)]
+        account: Option<Account>,
+        /// Let clients use apps without the Windows password. See: roamer-agent stream
+        /// [default: as before, or off]
+        #[cfg(windows)]
+        #[arg(long)]
+        stream: Option<Switch>,
+        /// Turn on Remote Desktop, or leave it as it is [default: as before, or on if this
+        /// Windows has it]
+        #[cfg(windows)]
+        #[arg(long)]
+        remote_desktop: Option<Switch>,
+        /// Where to say how it went
+        #[cfg(windows)]
+        #[arg(long, hide = true)]
+        report: Option<String>,
+    },
     /// Show a one-time code for pairing a new client
     Pair,
     /// List the paired clients
@@ -146,6 +174,10 @@ fn main() -> Result<()> {
         Some(chosen) => chosen.clone(),
         None => directory::default().context("could not find your home directory. Use --state")?,
     };
+    #[cfg(any(target_os = "linux", windows))]
+    if matches!(arguments.command, Command::Setup { .. }) {
+        return set_up(arguments.command);
+    }
     // First of all, because Windows gives a service little time to report.
     #[cfg(windows)]
     if let Command::Service { listen } = arguments.command {
@@ -167,7 +199,19 @@ fn main() -> Result<()> {
     let store = Store::open(&state)?;
 
     let backend = make_backend(&arguments, &store)?;
-    tokio::runtime::Runtime::new()?.block_on(run(arguments.command, store, backend))
+    #[cfg(windows)]
+    let noted = match arguments.command {
+        Command::Account { .. } | Command::Stream { .. } if arguments.state.is_none() => {
+            Some(store.clone())
+        }
+        _ => None,
+    };
+    tokio::runtime::Runtime::new()?.block_on(run(arguments.command, store, backend))?;
+    #[cfg(windows)]
+    if let Some(store) = noted {
+        setup::note_changes(&store)?;
+    }
+    Ok(())
 }
 
 fn make_backend(arguments: &Arguments, store: &Store) -> Result<Arc<dyn Backend>> {
@@ -191,6 +235,8 @@ fn make_backend(arguments: &Arguments, store: &Store) -> Result<Arc<dyn Backend>
 async fn run(command: Command, store: Store, backend: Arc<dyn Backend>) -> Result<()> {
     match command {
         Command::Serve { listen } => serve(store, backend, listen, stop_signal()).await,
+        #[cfg(any(target_os = "linux", windows))]
+        Command::Setup { .. } => unreachable!("main has handled this one"),
         #[cfg(windows)]
         Command::Service { .. } | Command::ShowApps { .. } => {
             unreachable!("main has handled these")
@@ -208,6 +254,80 @@ async fn run(command: Command, store: Store, backend: Arc<dyn Backend>) -> Resul
         Command::Clients => clients(&store),
         Command::Unpair { fingerprint } => unpair(&store, &fingerprint),
     }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn set_up(command: Command) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let (Command::Setup { undo, yes }, choices) = (command, setup::Choices::default()) else {
+        unreachable!("main calls this only for the setup")
+    };
+    #[cfg(windows)]
+    let (undo, yes, choices, report) = match command {
+        Command::Setup {
+            undo,
+            yes,
+            account,
+            stream,
+            remote_desktop,
+            report,
+        } => {
+            let before = setup::Choices::default();
+            let is_on =
+                |switch: Option<Switch>, before| switch.map_or(before, |it| it == Switch::On);
+            let choices = setup::Choices {
+                account: account.or(before.account),
+                remote_desktop: is_on(remote_desktop, before.remote_desktop),
+                stream: is_on(stream, before.stream),
+            };
+            (undo, yes, choices, report)
+        }
+        _ => unreachable!("main calls this only for the setup"),
+    };
+    let work = || match undo {
+        true => setup::undo(),
+        false => setup::set_up(&choices),
+    };
+    #[cfg(windows)]
+    if let Some(name) = report {
+        return Ok(setup::report(&name, &work())?);
+    }
+    if undo {
+        println!(
+            "This removes the service, its key, the paired computers and the list of apps. \
+             What clients run here may end, and unsaved work in it is lost."
+        );
+    } else {
+        println!("What Roamer needs to let other computers use the apps of this one:\n");
+        for step in setup::steps(&choices)? {
+            println!("{step}");
+        }
+    }
+    if !yes && !confirm("Go on? [y/N] ")? {
+        bail!("nothing has changed");
+    }
+    work()?;
+    if undo {
+        println!("Done. Nobody can use the apps of this computer any more.");
+        return Ok(());
+    }
+    println!("The agent runs. Next:");
+    println!("  See the apps:       roamer-agent apps");
+    println!("  Choose some:        roamer-agent publish APP");
+    println!("  Pair a computer:    roamer-agent pair");
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn confirm(question: &str) -> Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        bail!("this needs a yes, and there is no terminal to ask on. See --help");
+    }
+    print!("{question}");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
 #[cfg(windows)]

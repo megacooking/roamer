@@ -28,7 +28,7 @@ use super::{
     process::{self, Job, Pipes, Process, Program, User},
     start_menu::Launcher,
 };
-use crate::backend::BackendError;
+use crate::{backend::BackendError, store::Store};
 
 /// The line in the log of the other program that says that it is ready.
 pub const READY: &str = "ready";
@@ -39,6 +39,8 @@ const HANDS_OVER: Duration = Duration::from_secs(5);
 
 /// The apps that were started for this session.
 pub struct Streamed {
+    /// Says whether the owner still allows it.
+    store: Store,
     session: u32,
     user: User,
     apps: Mutex<Vec<Arc<Running>>>,
@@ -69,9 +71,10 @@ fn failed(what: &str) -> impl Fn(io::Error) -> BackendError {
 }
 
 impl Streamed {
-    pub fn new(session: u32) -> Result<Self, BackendError> {
+    pub fn new(store: Store, session: u32) -> Result<Self, BackendError> {
         let user = User::of(session).map_err(failed("act for the user"))?;
         Ok(Self {
+            store,
             session,
             user,
             apps: Mutex::default(),
@@ -139,11 +142,12 @@ impl Streamed {
         }
     }
 
-    /// The client learns from the end of its connection that the apps have ended.
+    /// The client learns from the end of its connection that the apps have ended, or that
+    /// the owner has turned this off.
     async fn end_with_apps(self: Arc<Self>, shows: Arc<Process>) {
         while shows.runs() {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            if !self.runs() {
+            if !self.runs() || !self.store.streaming().unwrap_or_default() {
                 shows.end();
             }
         }

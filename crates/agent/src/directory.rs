@@ -7,8 +7,8 @@ pub fn default() -> Option<PathBuf> {
     // The service and the commands run as different users, so they need one place.
     // Only administrators can write here, so nobody else can prepare it.
     #[cfg(windows)]
-    if let Some(programs) = std::env::var_os("ProgramFiles") {
-        return Some(PathBuf::from(programs).join("Roamer").join("state"));
+    if let Ok(programs) = crate::windows::system::program_files() {
+        return Some(programs.join("Roamer").join("state"));
     }
     let directories = directories::ProjectDirs::from("", "", "roamer")?;
     let state = directories.state_dir();

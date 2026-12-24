@@ -78,4 +78,8 @@ def start_service():
     wine("sc", "create", "RoamerAgent", "binPath=", '"C:\\Program Files\\Roamer\\roamer-agent.exe" service')
     time.sleep(1)
     wine("sc", "start", "RoamerAgent")
+    wait_for_service()
+
+
+def wait_for_service():
     until("the service", lambda: os.path.exists(LOG) and "listening" in open(LOG).read())

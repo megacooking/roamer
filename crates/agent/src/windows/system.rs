@@ -2,9 +2,9 @@
 #![allow(unsafe_code)]
 
 use std::{
-    ffi::OsStr,
+    ffi::OsString,
     io,
-    os::windows::ffi::OsStrExt,
+    os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     ptr, slice,
 };
@@ -14,16 +14,19 @@ use windows::{
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-                CoUninitialize, IPersistFile, STGM_READ,
+                CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
             },
             RemoteDesktop::{
                 WTS_SESSION_INFO_1W, WTSActive, WTSEnumerateSessionsExW, WTSFreeMemoryExW,
                 WTSLogoffSession, WTSTypeSessionInfoLevel1,
             },
         },
-        UI::Shell::{IShellLinkDataList, IShellLinkW, SLDF_HAS_DARWINID, ShellLink},
+        UI::Shell::{
+            FOLDERID_ProgramFiles, FOLDERID_System, IShellLinkDataList, IShellLinkW,
+            KF_FLAG_DEFAULT, SHGetKnownFolderPath, SLDF_HAS_DARWINID, ShellLink,
+        },
     },
-    core::{Interface, PCWSTR, PWSTR},
+    core::{GUID, Interface, PCWSTR, PWSTR},
 };
 
 use super::account::Account;
@@ -137,12 +140,33 @@ fn until_zero(text: &[u16]) -> String {
     String::from_utf16_lossy(&text[..end.unwrap_or(text.len())])
 }
 
+/// Where Windows has a folder. Not from the environment, because every program of a user
+/// can change what an administrator's program of that user finds there.
+fn folder(which: &GUID) -> io::Result<PathBuf> {
+    // SAFETY: the text ends with a zero, and nothing points to it once it is freed.
+    unsafe {
+        let path = SHGetKnownFolderPath(which, KF_FLAG_DEFAULT, None)?;
+        let folder = OsString::from_wide(path.as_wide());
+        CoTaskMemFree(Some(path.0.cast()));
+        Ok(folder.into())
+    }
+}
+
+/// Where only administrators can write.
+pub fn program_files() -> io::Result<PathBuf> {
+    folder(&FOLDERID_ProgramFiles)
+}
+
+/// One of the programs that come with Windows.
+pub fn system_program(name: &str) -> io::Result<PathBuf> {
+    Ok(folder(&FOLDERID_System)?.join(name))
+}
+
 /// Lets only the system, administrators and perhaps one user into a directory.
 pub fn restrict(directory: &Path, user: Option<&Account>) -> io::Result<()> {
     // These numbers are the system and the administrators in every language.
     const FULL_CONTROL: [&str; 2] = ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"];
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| OsStr::new(r"C:\Windows").into());
-    let done = std::process::Command::new(Path::new(&root).join(r"System32\icacls.exe"))
+    let done = std::process::Command::new(system_program("icacls.exe")?)
         .arg(directory)
         .args(["/inheritance:r", "/grant:r"])
         .args(FULL_CONTROL)

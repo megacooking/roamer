@@ -21,6 +21,7 @@ use crate::{
 pub mod desktop;
 mod encoder;
 mod session;
+pub mod setup;
 mod sound;
 
 use session::Running;

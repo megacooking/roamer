@@ -99,6 +99,15 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Install Roamer for your account. Says first what it changes
+    Setup {
+        /// Undo it. The paired hosts stay
+        #[arg(long)]
+        undo: bool,
+        /// Do not ask
+        #[arg(long)]
+        yes: bool,
+    },
     /// Install FreeRDP, which draws the windows
     #[cfg(windows)]
     InstallFreerdp,
@@ -108,7 +117,8 @@ enum Command {
 enum Choice {
     /// Roamer's own viewer where it works, and FreeRDP everywhere else
     Auto,
-    /// Roamer's own viewer. For apps of Linux hosts on a Wayland desktop
+    /// Roamer's own viewer. On Linux it needs a Wayland desktop, and a Windows host has to
+    /// allow it
     Stream,
     /// FreeRDP
     Rdp,
@@ -203,6 +213,7 @@ async fn run() -> Result<()> {
             backend,
         } => background::show_detached(&hosts, &host, &session, backend).await,
         Command::Close { host, session, yes } => close(&hosts, &host, session, yes).await,
+        Command::Setup { undo, yes } => set_up(undo, yes),
         #[cfg(windows)]
         Command::InstallFreerdp => install_freerdp().await,
     }
@@ -240,6 +251,30 @@ async fn pair(hosts: &Hosts, address: &str, name: Option<String>) -> Result<()> 
     };
     hosts.save(&name, host)?;
     println!("Paired. See its apps with: roamer apps {name}");
+    Ok(())
+}
+
+fn set_up(undo: bool, yes: bool) -> Result<()> {
+    if undo {
+        println!(
+            "This removes Roamer from your account. Open windows of it stay until you close them."
+        );
+    } else {
+        println!("What Roamer needs to show the apps of other computers here:\n");
+        for step in roamer_setup::steps()? {
+            println!("{step}");
+        }
+    }
+    if !yes && !confirm("Go on? [y/N] ")? {
+        bail!("nothing has changed");
+    }
+    if undo {
+        roamer_setup::undo()?;
+        println!("Done. The paired hosts are still known. Each goes with: roamer forget HOST");
+    } else {
+        roamer_setup::set_up()?;
+        println!("Done. Open a new terminal, and pair with a host: roamer pair ADDRESS");
+    }
     Ok(())
 }
 
