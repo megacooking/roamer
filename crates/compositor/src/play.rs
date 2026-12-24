@@ -157,7 +157,7 @@ impl State {
     fn center_pointer(&mut self) {
         self.play.strayed = Some(Point::default());
         let middle = self.desktop().size / 2;
-        if let Some(link) = self.link.as_ref().filter(|link| link.pointer_has_edges) {
+        if let Some(link) = self.link.as_ref().filter(|link| !link.is_xfreerdp) {
             let position = PointerPositionAttribute {
                 x: u16::try_from(middle.w).unwrap_or(0),
                 y: u16::try_from(middle.h).unwrap_or(0),

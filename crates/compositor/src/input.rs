@@ -17,7 +17,7 @@ use smithay::{
 use crate::{keys, play::Hold, shown::Mode, state::State, title::Part};
 
 /// The buttons have numbers from `linux/input-event-codes.h`.
-const BUTTON_LEFT: u32 = 0x110;
+pub const BUTTON_LEFT: u32 = 0x110;
 /// The most time between two clicks that belong together.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// One step of a mouse wheel, in RDP and in Wayland.
@@ -64,7 +64,7 @@ impl State {
         for key in self.keyboard.pressed_keys() {
             self.key(key, false);
         }
-        for button in std::mem::take(&mut self.buttons) {
+        for button in self.buttons.clone() {
             self.button(button, false);
         }
     }
@@ -207,9 +207,14 @@ impl State {
         self.pressed = Some(((id, part), now));
     }
 
-    fn button(&mut self, button: u32, pressed: bool) {
+    pub fn button(&mut self, button: u32, pressed: bool) {
         let pointer = self.pointer.clone();
+        // We may have let go of it already.
+        if !pressed && !self.buttons.contains(&button) {
+            return;
+        }
         if pressed {
+            self.finish_move(pointer.current_location().to_i32_round());
             let surface = pointer.current_focus();
             self.close_popups_outside(surface.as_ref());
             if let Some(id) = self.window_under(pointer.current_location()) {

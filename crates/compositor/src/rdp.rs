@@ -101,8 +101,8 @@ pub struct Link {
     graphics: GfxServerHandle,
     runtime: tokio::runtime::Handle,
     permits: Arc<Semaphore>,
-    /// The client can only report what its pointer does, not the mouse itself.
-    pub pointer_has_edges: bool,
+    /// The client is xfreerdp3. Otherwise it is FreeRDP's client for Windows.
+    pub is_xfreerdp: bool,
     started: Arc<AtomicBool>,
 }
 
@@ -207,7 +207,7 @@ struct Arrival {
 struct Info {
     desktop: DesktopSize,
     keyboard_layout: u32,
-    pointer_has_edges: bool,
+    is_xfreerdp: bool,
 }
 
 #[derive(Default)]
@@ -238,7 +238,7 @@ impl Arrival {
             graphics: graphics.clone(),
             runtime: self.runtime.clone(),
             permits: Arc::new(Semaphore::new(1024)),
-            pointer_has_edges: info.pointer_has_edges,
+            is_xfreerdp: info.is_xfreerdp,
             started: self.started.clone(),
         };
         parts.announced = true;
@@ -439,8 +439,8 @@ impl ConnectionHandler for Part {
             desktop: info.client_desktop_size,
             keyboard_layout: info.keyboard_layout,
             // Only xfreerdp3 calls itself this.
-            pointer_has_edges: general.is_none_or(|general| {
-                general.minor_platform_type != MinorPlatformType::NATIVE_XSERVER
+            is_xfreerdp: general.is_some_and(|general| {
+                general.minor_platform_type == MinorPlatformType::NATIVE_XSERVER
             }),
         };
         self.arrival().add(|parts| parts.info = Some(info));

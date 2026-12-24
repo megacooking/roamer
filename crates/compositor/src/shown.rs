@@ -18,10 +18,11 @@ use smithay::utils::{Logical, Point, Rectangle, Size};
 /// xfreerdp3 ignores a window size that comes within a second of the one
 /// before. The rest is for the network.
 const SIZE_HOLD: Duration = Duration::from_millis(1200);
-/// How long the client takes to put a new window in its place.
+/// How long the client takes to put a window in the place that we chose. What
+/// it says about the place before that may be from an earlier order.
 const PLACING: Duration = Duration::from_millis(500);
 /// The client says more often than this where a window is that the user drags.
-const MOVING: Duration = Duration::from_millis(200);
+pub const MOVING: Duration = Duration::from_millis(200);
 
 const WS_POPUP: u32 = 0x8000_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
@@ -105,11 +106,18 @@ impl Shown {
 #[derive(Debug)]
 pub struct Told {
     pub shown: Shown,
-    since: Instant,
+    /// When we last chose a place, unless the user has dragged the window since.
+    placed: Option<Instant>,
+    /// The size in the last order that had one, and when that was. With every
+    /// later place, xfreerdp3 takes this size again.
+    ordered: Option<Size<i32, Logical>>,
     sized: Instant,
+    /// The client may have taken another size since, without saying so.
+    size_unsure: bool,
     /// The client may have the window elsewhere. At this time it gets an order
     /// that settles it.
     unsure: Option<Instant>,
+    is_xfreerdp: bool,
 }
 
 impl Told {
@@ -117,17 +125,32 @@ impl Told {
     pub fn moved_by_client(&mut self, area: Rectangle<i32, Logical>, time: Instant) -> bool {
         // The client's window manager puts a new window somewhere, and then the
         // client moves it to where we want it, but tells only the first.
-        let counts = time >= self.since + PLACING;
+        let counts = self.placed.is_none_or(|at| time >= at + PLACING);
         if counts {
+            if self.shown.area.size != area.size {
+                self.ordered = None;
+            }
+            self.size_unsure = false;
             self.shown.area = area;
         }
-        // Not while the user still drags it.
-        self.unsure = Some(time + MOVING);
+        // This may be an answer to an order that is not our last one, and the
+        // client does not say that it has done the last one too. But we have
+        // never ordered a size that the client chose, and xfreerdp3 takes only one
+        // size a second. Not while the user still drags the window.
+        let is_sure = counts && self.ordered.is_none() && self.is_xfreerdp;
+        self.unsure = (!is_sure).then(|| time + MOVING);
         counts
     }
 
-    /// The client has resized the window to about this.
+    /// From now on the client's window manager drags the window.
+    pub fn handed_over(&mut self) {
+        self.placed = None;
+    }
+
+    /// The client has the window at about this place, or has snapped it to an
+    /// edge without saying so. It gets the exact place at this time.
     pub fn resized_by_client(&mut self, area: Rectangle<i32, Logical>, time: Instant) {
+        self.size_unsure = true;
         self.shown.area = area;
         self.unsure = Some(time);
     }
@@ -140,13 +163,17 @@ pub fn update(
     told: &mut Option<Told>,
     now: &Shown,
     time: Instant,
+    is_xfreerdp: bool,
 ) -> (Option<WindowingOrder>, Option<Instant>) {
     let is_new = told.is_none();
     let old = told.get_or_insert_with(|| Told {
         shown: now.clone(),
-        since: time,
+        placed: Some(time),
+        ordered: None,
+        size_unsure: false,
         sized: time,
         unsure: None,
+        is_xfreerdp,
     });
     let mut state = WindowState::default();
     let mut retry = None;
@@ -176,16 +203,31 @@ pub fn update(
         later(at);
     }
     let mut area = now.area;
-    if is_new || settle || old.shown.area.size != area.size {
+    let mut is_placed = is_new || settle || old.shown.area.loc != area.loc;
+    let has_other_size = old.size_unsure || old.ordered != Some(area.size);
+    if old.shown.area.size != area.size || (is_placed && has_other_size) {
         if is_new || time >= old.sized + SIZE_HOLD {
-            set_size(&mut state, area.size);
+            set_size(&mut state, area.size, is_xfreerdp);
+            old.ordered = Some(area.size);
+            old.size_unsure = false;
             old.sized = time;
         } else {
-            later(old.sized + SIZE_HOLD);
+            let retry = old.sized + SIZE_HOLD;
+            later(retry);
             area.size = old.shown.area.size;
+            if is_placed && (old.size_unsure || old.ordered != Some(area.size)) {
+                is_placed = false;
+                area.loc = old.shown.area.loc;
+                old.unsure = Some(retry);
+            }
         }
     }
-    if is_new || settle || old.shown.area.loc != area.loc {
+    // A place that is only sent again does not count, or a window manager that
+    // does not accept it would never get its way.
+    if is_placed && old.shown.area.loc != area.loc {
+        old.placed = Some(time);
+    }
+    if is_placed {
         state.window_offset = Some(point(area.loc));
     }
     old.shown = Shown {
@@ -203,15 +245,22 @@ pub fn update(
     (order, retry)
 }
 
-/// The client clips a window to its visible part, so that changes with the size.
-fn set_size(state: &mut WindowState, size: Size<i32, Logical>) {
+/// The client clips a window to its visible part.
+fn set_size(state: &mut WindowState, size: Size<i32, Logical>, is_xfreerdp: bool) {
     let width = size.w.unsigned_abs();
     let height = size.h.unsigned_abs();
+    // xfreerdp3 cannot get this alone, because it would move the window. So it is
+    // large enough for every size that the client's window manager may choose.
+    let most = i16::MAX.unsigned_abs();
+    let visible = |length| match is_xfreerdp {
+        true => most,
+        false => u16::try_from(length).unwrap_or(most),
+    };
     let whole = ExclusiveRectangle {
         left: 0,
         top: 0,
-        right: u16::try_from(width).unwrap_or(u16::MAX),
-        bottom: u16::try_from(height).unwrap_or(u16::MAX),
+        right: visible(width),
+        bottom: visible(height),
     };
     state.window_size = Some(WindowSize { width, height });
     state.client_area_size = Some(WindowSize { width, height });
@@ -258,6 +307,36 @@ mod tests {
             })) => (is_new, *state),
             other => panic!("not a window's state: {other:?}"),
         }
+    }
+
+    fn update(
+        id: u32,
+        told: &mut Option<Told>,
+        now: &Shown,
+        time: Instant,
+    ) -> (Option<WindowingOrder>, Option<Instant>) {
+        super::update(id, told, now, time, true)
+    }
+
+    #[test]
+    fn nothing_clips_a_size_that_the_client_chose() {
+        let time = Instant::now();
+        let visible = |order| {
+            let right = state(order).1.visibility_rects.expect("a new window")[0].right;
+            i32::from(right)
+        };
+        let (order, _) = super::update(1, &mut None, &shown(200), time, true);
+        assert!(visible(order) > 16_000);
+        let mut told = None;
+        let (order, _) = super::update(1, &mut told, &shown(200), time, false);
+        assert_eq!(visible(order), 200);
+        // The other client hears of it.
+        let time = time + SIZE_HOLD;
+        let area = shown(700).area;
+        assert!(told.as_mut().expect("told").moved_by_client(area, time));
+        let time = time + MOVING;
+        let (order, _) = super::update(1, &mut told, &shown(700), time, false);
+        assert_eq!(visible(order), 700);
     }
 
     #[test]
@@ -312,22 +391,76 @@ mod tests {
     }
 
     #[test]
-    fn a_change_made_by_the_client_is_settled_once() {
+    fn a_move_by_the_client_is_settled_once() {
+        let time = Instant::now();
+        let mut told = None;
+        update(1, &mut told, &shown(200), time);
+        let time = time + PLACING;
+        let mut moved = shown(200);
+        moved.area.loc.x = 50;
+        let told_client = told.as_mut().expect("told");
+        assert!(told_client.moved_by_client(moved.area, time));
+        let (order, retry) = update(1, &mut told, &moved, time);
+        assert_eq!(order, None, "the user may still be dragging");
+        let time = retry.expect("it has to be settled later");
+        let (order, retry) = update(1, &mut told, &moved, time);
+        let state = state(order).1;
+        assert_eq!(state.window_offset, Some(WindowPoint { x: 50, y: 20 }));
+        assert_eq!(state.window_size, None);
+        assert_eq!(retry, None);
+        assert_eq!(update(1, &mut told, &moved, time), (None, None));
+    }
+
+    #[test]
+    fn a_place_does_not_bring_back_an_old_size() {
+        let time = Instant::now();
+        let mut told = None;
+        update(1, &mut told, &shown(200), time);
+        // Snapped to an edge, soon after we have sent a size.
+        let time = time + PLACING;
+        let mut snapped = shown(700);
+        let told_client = told.as_mut().expect("told");
+        assert!(told_client.moved_by_client(snapped.area, time));
+        assert_eq!(update(1, &mut told, &snapped, time), (None, None));
+        snapped.area.loc.x = 50;
+        let (order, retry) = update(1, &mut told, &snapped, time);
+        assert_eq!(order, None, "xfreerdp3 would ignore the size");
+        let retry = retry.expect("it has to wait");
+        let state = state(update(1, &mut told, &snapped, retry).0).1;
+        assert_eq!(state.window_size.expect("a size").width, 700);
+        assert_eq!(state.window_offset, Some(WindowPoint { x: 50, y: 20 }));
+    }
+
+    #[test]
+    fn a_drag_that_ends_without_a_word_is_settled_with_a_size() {
         let time = Instant::now();
         let mut told = None;
         update(1, &mut told, &shown(200), time);
         let time = time + SIZE_HOLD;
-        let area = shown(500).area;
-        assert!(told.as_mut().expect("told").moved_by_client(area, time));
-        let (order, retry) = update(1, &mut told, &shown(500), time);
-        assert_eq!(order, None, "the user may still be dragging");
-        let time = retry.expect("it has to be settled later");
-        let (order, retry) = update(1, &mut told, &shown(500), time);
-        let state = state(order).1;
+        let ended = told.as_mut().expect("told");
+        ended.resized_by_client(shown(200).area, time);
+        let state = state(update(1, &mut told, &shown(200), time).0).1;
+        assert_eq!(state.window_size.expect("a size").width, 200);
         assert_eq!(state.window_offset, Some(WindowPoint { x: 10, y: 20 }));
-        assert_eq!(state.window_size.expect("a size").width, 500);
-        assert_eq!(retry, None);
-        assert_eq!(update(1, &mut told, &shown(500), time), (None, None));
+    }
+
+    #[test]
+    fn an_answer_to_an_earlier_order_does_not_count() {
+        let time = Instant::now();
+        let mut told = None;
+        update(1, &mut told, &shown(200), time);
+        let time = time + PLACING;
+        let mut moved = shown(200);
+        let mut echo = moved.area;
+        moved.area.loc.x = 90;
+        echo.loc.x = 50;
+        update(1, &mut told, &moved, time);
+        assert!(!told.as_mut().expect("told").moved_by_client(echo, time));
+        let (order, _) = update(1, &mut told, &moved, time + MOVING);
+        let offset = state(order).1.window_offset;
+        assert_eq!(offset, Some(WindowPoint { x: 90, y: 20 }));
+        told.as_mut().expect("told").handed_over();
+        assert!(told.as_mut().expect("told").moved_by_client(echo, time));
     }
 
     #[test]

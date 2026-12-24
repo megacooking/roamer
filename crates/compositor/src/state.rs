@@ -79,13 +79,14 @@ use crate::{
     clipboard::Clipboard,
     cursor::Cursor,
     focus::Focus,
+    input::BUTTON_LEFT,
     keys,
     play::Play,
     present::{Done, ToPresenter},
     rdp::{self, FromClient, Link},
-    shown::{self, Mode},
+    shown::{self, MOVING, Mode},
     title::Part,
-    window::{Kind, Window},
+    window::{Kind, RESIZE_TIME, Window},
 };
 
 /// Stands for the desktop in the order of windows. It is never shown.
@@ -97,8 +98,18 @@ const UNSEEN_INTERVAL: Duration = Duration::from_millis(200);
 const FLUSH_INTERVAL: Duration = Duration::from_micros(250);
 /// How far a new window is from the one before.
 const CASCADE: i32 = 32;
-/// How far the pointer goes before a maximized window comes off.
+/// How far the pointer goes before a click becomes a drag.
 const DRAG_START: i32 = 8;
+/// While a drag that we have started goes on, xfreerdp3 does not say where the
+/// window is, not even at the end. After we have ended it, it does, and the
+/// window manager drags on. But if we end it before the window manager has moved
+/// the window for the first time, xfreerdp3 stops the drag.
+const HANDING_OVER: Duration = Duration::from_millis(100);
+/// How long the client's window manager may take to bring a window off an edge.
+const SETTLING: Duration = Duration::from_millis(150);
+/// What the client said about the pointer before it knew of the drag is here by
+/// then, also over a slow network.
+const IN_FLIGHT: Duration = Duration::from_millis(500);
 
 pub struct State {
     pub handle: LoopHandle<'static, Self>,
@@ -160,12 +171,32 @@ pub struct State {
     flushed: Instant,
 }
 
-/// The user drags a window. We move it, because the client would not say exactly
-/// where it ends up.
+/// The user drags a window.
 pub struct Move {
     window: u32,
     /// Where the pointer is in the window.
     inside: Point<i32, Logical>,
+    /// Where the pointer was at the start.
+    start: Point<i32, Logical>,
+    /// When the client has the window off the edges of the screen.
+    settled: Instant,
+    hand: Hand,
+}
+
+/// Who moves the window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hand {
+    /// We do. It may still be a click.
+    Ours,
+    /// We do, until the client has the window where the pointer is.
+    Ready,
+    /// The client's window manager does, so it can snap the window to an edge.
+    /// We end our part at this time, or else when the button is up.
+    Theirs { end: Option<Instant> },
+    /// The client's window manager still does, and our part has ended. Next the
+    /// client says where the window is. If it only says where the pointer is, and
+    /// that is not from before this time, the button was already up.
+    Ended { stale: Instant },
 }
 
 /// The client resizes this window by itself, because it takes only one size a
@@ -632,6 +663,7 @@ impl State {
 
     /// The client's window manager has moved or resized a window.
     fn moved_by_client(&mut self, id: u32, area: Rectangle<i32, Logical>) {
+        let work_area = self.work_area;
         let Some(window) = self.window_mut(id) else {
             return;
         };
@@ -641,7 +673,11 @@ impl State {
         }
         let Some(told) = &mut window.told else { return };
         if told.moved_by_client(area, Instant::now()) {
-            window.take_area(area);
+            window.take_area(area, work_area);
+            let ended = |change: &mut Move| {
+                matches!(change.hand, Hand::Ended { .. }) && change.window == id
+            };
+            self.moving.take_if(ended);
         }
     }
 
@@ -653,8 +689,19 @@ impl State {
             return;
         }
         let pointer = self.pointer.clone();
-        let inside = pointer.current_location().to_i32_round() - self.area(window).loc;
-        self.moving = Some(Move { window: id, inside });
+        // An app may take a while to ask for this.
+        let start = pointer
+            .grab_start_data()
+            .map_or(pointer.current_location(), |press| press.location)
+            .to_i32_round();
+        let inside = start - self.area(window).loc;
+        self.moving = Some(Move {
+            window: id,
+            inside,
+            start,
+            settled: Instant::now(),
+            hand: Hand::Ours,
+        });
         // The app gets nothing more of this drag.
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.time());
         pointer.unset_grab(self, serial, time);
@@ -669,24 +716,135 @@ impl State {
         let Some(window) = self.windows.iter_mut().find(|window| window.id == id) else {
             return false;
         };
-        let was_maximized = window.mode == Mode::Maximized;
-        if was_maximized {
-            let way = pointer - window.position - change.inside;
-            if way.x.abs().max(way.y.abs()) < DRAG_START {
+        match change.hand {
+            Hand::Ours | Hand::Ready => {}
+            Hand::Theirs { .. } => return true,
+            Hand::Ended { stale } if Instant::now() < stale => return true,
+            Hand::Ended { .. } => {
+                self.finish_move(pointer);
+                return false;
+            }
+        }
+        let now = Instant::now();
+        let way = pointer - change.start;
+        let is_drag = way.x.abs().max(way.y.abs()) >= DRAG_START;
+        let width = window.width_off_edges();
+        if let Some(width) = width {
+            if !is_drag {
                 return true;
             }
             // It shrinks around the pointer.
-            let width = window.normal.map_or(window.size.w, |normal| normal.size.w);
             change.inside.x = change.inside.x * width / window.size.w.max(1);
+            change.settled = now + SETTLING;
+        }
+        // The drag has to begin with an order that moves the window, so not
+        // before one can.
+        if is_drag && now >= change.settled && window.is_resizable() {
+            change.hand = Hand::Ready;
         }
         let position = pointer - change.inside;
-        if was_maximized {
+        if width.is_some() {
+            window.resizing = Some(now + RESIZE_TIME);
+            window.unsnap();
             self.set_mode(id, Mode::Normal);
         }
         if let Some(window) = self.window_mut(id) {
             window.position = position;
         }
         true
+    }
+
+    /// Gives a dragged window to the client's window manager, and later ends our
+    /// part of it. Returns when to ask again.
+    fn hand_over(&mut self, now: Instant) -> Option<Instant> {
+        let (change, link) = (self.moving.as_ref()?, self.link.clone()?);
+        let (id, hand, start) = (change.window, change.hand, change.start);
+        let Some(window) = self.window(id) else {
+            self.moving = None;
+            return None;
+        };
+        let area = self.area(window);
+        match hand {
+            Hand::Theirs { end: Some(end) } if end > now => return Some(end),
+            Hand::Theirs { end: Some(_) } => {
+                self.tell_move(id, None);
+                let change = self.moving.take()?;
+                // The client may not say when it is up.
+                self.button(BUTTON_LEFT, false);
+                let stale = now + IN_FLIGHT;
+                let hand = Hand::Ended { stale };
+                self.moving = Some(Move { hand, ..change });
+            }
+            Hand::Ready if self.play.window.is_none() => {
+                let told = window.told.as_ref();
+                if told.is_none_or(|told| told.shown.area != area) {
+                    return None;
+                }
+                let end = link.is_xfreerdp.then(|| now + HANDING_OVER);
+                let change = self.moving.as_mut()?;
+                change.hand = Hand::Theirs { end };
+                let inside = change.inside;
+                if !link.is_xfreerdp {
+                    // It adds the way of the window to where the button was pressed.
+                    change.inside = start - area.loc;
+                }
+                self.pressed = None;
+                if let Some(told) = self.window_mut(id).and_then(|it| it.told.as_mut()) {
+                    told.handed_over();
+                }
+                self.tell_move(id, Some(inside));
+                return end;
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// The button is up before our part of the drag was over.
+    pub fn finish_move(&mut self, pointer: Point<i32, Logical>) {
+        let Some(change) = self.moving.take() else {
+            return;
+        };
+        match change.hand {
+            Hand::Ours | Hand::Ready => return,
+            Hand::Theirs { .. } => self.tell_move(change.window, None),
+            Hand::Ended { .. } => {}
+        }
+        let work_area = self.work_area;
+        let is_exact = self.link.as_ref().is_some_and(|link| !link.is_xfreerdp);
+        if let Some(window) = self.window_mut(change.window)
+            && window.mode == Mode::Normal
+        {
+            let place = pointer - change.inside;
+            if is_exact {
+                window.position = place;
+                if let Some(told) = &mut window.told {
+                    told.moved_by_client(Rectangle::new(place, window.size), Instant::now());
+                }
+                return;
+            }
+            let area = Rectangle::new(place, window.size);
+            // It ignores places until it knows that the drag is over.
+            if let Some(told) = &mut window.told {
+                told.resized_by_client(area, Instant::now() + MOVING);
+            }
+            window.take_area(area, work_area);
+        }
+    }
+
+    /// Starts a drag with where the pointer is in the window, or ends it.
+    fn tell_move(&self, id: u32, inside: Option<Point<i32, Logical>>) {
+        let at = inside.unwrap_or_default();
+        debug!(id, ?inside, "the client's window manager drags");
+        if let Some(link) = &self.link {
+            link.rail(&RailPdu::LocalMoveSize(LocalMoveSizePdu {
+                window_id: id,
+                is_start: inside.is_some(),
+                move_size_type: MoveSizeType::Move,
+                x: clamp(at.x),
+                y: clamp(at.y),
+            }));
+        }
     }
 
     /// Lets the client's window manager resize a window.
@@ -706,13 +864,14 @@ impl State {
 
     /// The user has let go of the window.
     pub fn finish_drag(&mut self) {
-        self.moving = None;
+        let pointer = self.pointer.current_location().to_i32_round();
+        self.finish_move(pointer);
         let Some(change) = self.resizing.take() else {
             return;
         };
         // The client says only that the button is up.
-        let pointer = self.pointer.current_location().to_i32_round();
         self.tell_resize(&change, false, pointer);
+        let work_area = self.work_area;
         let Some(window) = self.window_mut(change.window) else {
             return;
         };
@@ -721,7 +880,7 @@ impl State {
             if let Some(told) = &mut window.told {
                 told.resized_by_client(area, Instant::now());
             }
-            window.take_area(area);
+            window.take_area(area, work_area);
         }
     }
 
@@ -894,8 +1053,11 @@ impl State {
             }
             window.place_x11(area.loc);
             let shown = window.shown(area);
-            if self.link.is_some() && self.play.window.is_none() {
-                let (order, retry) = shown::update(window.id, &mut window.told, &shown, now);
+            if let Some(link) = &self.link
+                && self.play.window.is_none()
+            {
+                let told = &mut window.told;
+                let (order, retry) = shown::update(window.id, told, &shown, now, link.is_xfreerdp);
                 orders.extend(order);
                 if let Some(at) = retry {
                     later(at);
@@ -905,6 +1067,9 @@ impl State {
         // They go first, because a frame needs its window.
         if let Some(link) = &self.link {
             link.windows(orders);
+        }
+        if let Some(at) = self.hand_over(now) {
+            later(at);
         }
         let time = self.started.elapsed();
         for at in 0..self.windows.len() {

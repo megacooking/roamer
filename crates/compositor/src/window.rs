@@ -40,7 +40,20 @@ use crate::{
 /// How much of the edge of a window is for resizing it.
 const HANDLE: i32 = 4;
 /// How long an app may take to draw itself in a new size.
-const RESIZE_TIME: Duration = Duration::from_millis(500);
+pub const RESIZE_TIME: Duration = Duration::from_millis(500);
+
+const EDGES: [xdg_toplevel::State; 4] = [
+    xdg_toplevel::State::TiledLeft,
+    xdg_toplevel::State::TiledRight,
+    xdg_toplevel::State::TiledTop,
+    xdg_toplevel::State::TiledBottom,
+];
+
+pub struct Snapped {
+    edges: Vec<xdg_toplevel::State>,
+    /// The size that it had before.
+    pub normal: Size<i32, Logical>,
+}
 
 pub enum Kind {
     Toplevel(ToplevelSurface),
@@ -66,6 +79,8 @@ pub struct Window {
     active: bool,
     /// What the pointer is on in our title bar.
     hover: Option<Part>,
+    /// Set while the client has it snapped to edges of the screen.
+    pub snapped: Option<Snapped>,
     /// Where to go back to from another mode.
     pub normal: Option<Rectangle<i32, Logical>>,
     pub told: Option<Told>,
@@ -97,6 +112,7 @@ impl Window {
             title: String::new(),
             active: false,
             hover: None,
+            snapped: None,
             normal: None,
             told: None,
             resizing: None,
@@ -219,8 +235,9 @@ impl Window {
 
     /// `area` is where the window is on the desktop.
     pub fn shown(&self, mut area: Rectangle<i32, Logical>) -> Shown {
+        // The place goes with the size.
         if let (Some(_), Some(told)) = (self.resizing, &self.told) {
-            area.size = told.shown.area.size;
+            area = told.shown.area;
         }
         Shown {
             area,
@@ -408,11 +425,35 @@ impl Window {
     }
 
     /// Follows the client.
-    pub fn take_area(&mut self, area: Rectangle<i32, Logical>) {
+    pub fn take_area(&mut self, area: Rectangle<i32, Logical>, work_area: Rectangle<i32, Logical>) {
         self.position = area.loc;
-        if self.size != area.size {
+        let is_resized = self.size != area.size;
+        let before = self.snapped.take();
+        if is_resized || before.is_some() {
+            let edges = snapped_edges(area, work_area);
+            let normal = before.map_or(self.size, |before| before.normal);
+            self.snapped = (!edges.is_empty()).then_some(Snapped { edges, normal });
             self.configure(Some(area.size));
+        }
+        if is_resized {
             self.resizing = Some(Instant::now() + RESIZE_TIME);
+        }
+    }
+
+    /// Lets go of the edges of the screen that the window is snapped to.
+    pub fn unsnap(&mut self) {
+        if let Some(snapped) = self.snapped.take() {
+            self.configure(Some(snapped.normal));
+        }
+    }
+
+    /// The width that the window gets when it comes off the edges of the screen,
+    /// if it is at any.
+    pub fn width_off_edges(&self) -> Option<i32> {
+        match (self.mode, &self.snapped) {
+            (Mode::Maximized, _) => Some(self.normal.map_or(self.size.w, |normal| normal.size.w)),
+            (_, Some(snapped)) => Some(snapped.normal.w),
+            (_, None) => None,
         }
     }
 
@@ -440,6 +481,13 @@ impl Window {
                 xdg_toplevel::State::Fullscreen,
                 self.mode == Mode::Fullscreen,
             );
+            let snapped = self.snapped.as_ref();
+            for edge in EDGES {
+                set(
+                    edge,
+                    snapped.is_some_and(|snapped| snapped.edges.contains(&edge)),
+                );
+            }
             pending.size = size;
         });
         if toplevel.is_initial_configure_sent() {
@@ -458,6 +506,26 @@ impl Window {
             warn!(%error, "could not resize an X11 window");
         }
     }
+}
+
+/// The edges of the screen that a window was snapped to. One alone does not count,
+/// because a window can also be moved there.
+fn snapped_edges(
+    area: Rectangle<i32, Logical>,
+    screen: Rectangle<i32, Logical>,
+) -> Vec<xdg_toplevel::State> {
+    let (end, screen_end) = (area.loc + area.size, screen.loc + screen.size);
+    let touches = [
+        area.loc.x == screen.loc.x,
+        end.x == screen_end.x,
+        area.loc.y == screen.loc.y,
+        end.y == screen_end.y,
+    ];
+    let edges = EDGES.into_iter().zip(touches);
+    let edges: Vec<_> = edges
+        .filter_map(|(edge, touches)| touches.then_some(edge))
+        .collect();
+    if edges.len() < 2 { Vec::new() } else { edges }
 }
 
 /// An app that draws its own border puts the handles for resizing around the
@@ -569,6 +637,19 @@ mod tests {
         ];
         let merged = merge(areas.into_iter());
         assert_eq!(merged, [area(0, 0, 22, 10), area(500, 500, 10, 10)]);
+    }
+
+    #[test]
+    fn a_snapped_window_is_told_from_one_that_was_moved() {
+        use xdg_toplevel::State::{TiledBottom, TiledLeft, TiledRight, TiledTop};
+        let screen = area(0, 30, 1000, 700);
+        let edges = |window| snapped_edges(window, screen);
+        assert_eq!(
+            edges(area(0, 30, 500, 700)),
+            [TiledLeft, TiledTop, TiledBottom]
+        );
+        assert_eq!(edges(area(500, 380, 500, 350)), [TiledRight, TiledBottom]);
+        assert_eq!(edges(area(0, 100, 500, 300)), []);
     }
 
     #[test]
