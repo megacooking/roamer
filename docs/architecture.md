@@ -196,7 +196,8 @@ quarter in a corner, and to the whole screen at the top. A frame shows where the
 window will go. Panels keep their room, and limits of an app for its size count. Off
 the edge, a window gets its old size back under the pointer. The Windows key with the
 arrows does the same, if the client's desktop does not take these keys for itself. The
-client hears of a new place at most once for each picture, so nothing piles up. If the
+client hears of a new place at most once for each picture, so nothing piles up. A window
+is behind the pointer by a round trip and about 12 ms, however long the drag takes. If the
 client's desktop moves or resizes a window on its own, the compositor follows.
 
 With `--snapping client` the compositor instead moves a window only for the first few
@@ -207,7 +208,9 @@ never snaps then, so nothing snaps twice. `drag.rs` has the one way, `hand.rs` t
 xfreerdp3 reports nothing while a drag goes on that the host has started. So the host
 ends its part as soon as the window manager drags, or after a second. FreeRDP's client
 for Windows needs the drag to go on until the button is up. Windows of a fixed size are
-not handed over.
+not handed over. Openbox tells xfreerdp3 only at the end that it moves the window. On a
+busy computer xfreerdp3 can then miss that the drag has begun. If the drag takes longer
+than a second, the window goes back.
 
 Resizing is always left to the client's window manager with FreeRDP, because xfreerdp3
 takes only one size a second from the host.

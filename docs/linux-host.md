@@ -142,6 +142,17 @@ The choice counts for apps that start from now on, and apps that run keep the on
 they began with. You can also make it on the page **This computer** of
 [the window](../README.md#the-window).
 
+How far a window is behind the pointer in a drag, as we measured it:
+
+| Delay of the network, both ways | 0 ms | 20 ms | 50 ms |
+|---|---|---|---|
+| FreeRDP, `host` | 9 to 16 ms | 32 ms | 64 ms |
+| FreeRDP on Linux, `client` | 1 ms | 1 ms | 1 ms |
+| Roamer's own viewer on Windows, `host` | 0 ms | 0 ms | 0 ms |
+
+On Windows, `client` does not make a drag more direct: it begins one round trip late, and
+the window keeps that distance from the pointer until the end.
+
 On a Wayland desktop, Roamer's own viewer always leaves it to the desktop. Wayland does
 not let a program place its own windows.
 
