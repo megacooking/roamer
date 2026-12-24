@@ -2,57 +2,74 @@
 
 Runs apps on another computer and shows each of their windows on your desktop.
 
-- **Client:** The `roamer` CLI, for Linux and Windows.
-- **Window:** `roamer-gui` does the same with the mouse, and also manages the host on your own computer.
+- **One download** for Linux and one for Windows. It has everything for both sides, and sets itself up.
+- **With the mouse** in the window of Roamer, or with the commands `roamer` and `roamer-agent`.
 - **Linux hosts** can run Wayland and X11 apps and games. Each app gets a hidden session of its own, so the host needs no desktop.
-- **Windows hosts** need Windows Pro. See [docs/windows-host.md](docs/windows-host.md).
+- **Windows hosts** show their apps with Remote Desktop, which needs Windows Pro, or with Roamer's own way, which does not. See [docs/windows-host.md](docs/windows-host.md).
 
 See [docs/architecture.md](docs/architecture.md) for how it works and for its limits.
 
-## What you need
+## Set up
+
+Do this on both computers.
+
+1. **Download Roamer.** Open the newest run of the [CI](.github/workflows/ci.yml)
+   that has passed, on GitHub under Actions. At the bottom of its page is
+   `roamer-linux-x86_64` for Linux and `roamer-windows-x86_64` for Windows. You need
+   to be signed in to GitHub.
+2. **Unpack it** into a folder of its own, and start `roamer-gui`. Nobody has signed
+   the programs. So Windows warns you, and you go on with **More info** and **Run anyway**.
+3. **Choose what this computer is for:** using apps from another computer, or
+   letting others use its apps. You can do both.
+4. **Read the steps, and click Set up.** Each step says what it changes. If only you can
+   do one, such as installing a package, it shows the command to copy.
+5. On the computer with the apps, choose them and click **Get a pairing code**. On
+   the other one, click **Pair with a computer**, and enter the address and the code.
+
+To undo it, open **Set up Roamer** again. You can delete the folder of the download
+once Roamer is in your menu.
+
+**Without the window**, for example over SSH, these commands do the same. They say
+what they change, and ask first. `--undo` undoes it:
+
+```sh
+./roamer-agent setup           # on the computer with the apps. On Windows as administrator
+./roamer setup                 # on the one that shows them
+```
+
+### What you need
 
 | | |
 |---|---|
 | Linux client | Wayland or X11. FreeRDP 3 as `xfreerdp3` for Windows hosts, and for all hosts on X11 |
 | Windows client | Windows 10 or 11. See [docs/windows-client.md](docs/windows-client.md) |
-| Linux host | See [docs/linux-host.md](docs/linux-host.md). A GPU is optional, but helps with video and games |
-| Windows host | Windows Pro with Remote Desktop |
-| To build | Rust 1.89 or newer, 1.94 or newer for a Linux host, and 1.100 or newer for the window |
+| Linux host | Debian 13, or [your own build](docs/linux-host.md#by-hand). A GPU is optional, but helps with video and games |
+| Windows host | Windows 10 or 11. Pro for Remote Desktop. See [docs/windows-host.md](docs/windows-host.md) |
 | Network | The client must reach UDP port 47600 of the host |
+| The download for Linux | glibc 2.39 or newer, as in Debian 13 or Ubuntu 24.04. The window needs OpenGL ES 3 or Vulkan |
 
-## Set up
+**What has not been tested:** the setup and Roamer's own way to show apps have only run
+in Wine, not on a real Windows PC. The guides for Windows have a list to check.
 
-**On each host:** follow [docs/linux-host.md](docs/linux-host.md) or [docs/windows-host.md](docs/windows-host.md).
+### By hand
 
-**On a Windows client:** follow [docs/windows-client.md](docs/windows-client.md).
+You can also build Roamer. The guides say how to install each part by hand:
+[Linux host](docs/linux-host.md#by-hand), [Windows host](docs/windows-host.md#by-hand)
+and [Windows client](docs/windows-client.md#by-hand). For a Linux client, you need
+Rust 1.89 or newer, and 1.100 or newer for the window. On Debian:
 
-**On a Linux client:**
+```sh
+sudo apt install build-essential pkgconf libfontconfig-dev libfreetype-dev libxkbcommon-x11-dev
+cargo build --release -p roamer-cli -p roamer-viewer -p roamer-gui
+target/release/roamer setup
+```
 
-1. In a copy of this repository, build and install the command, and the viewer
-   that it starts:
-
-   ```sh
-   cargo build --release -p roamer-cli -p roamer-viewer
-   install -D -t ~/.local/bin target/release/roamer target/release/roamer-viewer
-   ```
-
-   `~/.local/bin` has to be in your `PATH`.
-
-2. Install FreeRDP 3. You can skip this if you use Wayland and have no Windows
-   host. On Debian:
-
-   ```sh
-   sudo apt install freerdp3-x11
-   ```
-
-   On other distributions, check that `xfreerdp3 --version` works afterwards. If
-   the program is called `xfreerdp` there, add a link named `xfreerdp3`.
-
-3. **Optional:** install [the window](#the-window).
+Leave out the packages and `roamer-gui` if you only want the commands, and copy
+the two others into `~/.local/bin`.
 
 ## Pair
 
-On the host, ask for a code. It works once, for 5 minutes. After 3 wrong attempts
+The window does this, too. On the host, ask for a code. It works once, for 5 minutes. After 3 wrong attempts
 you need a new one.
 
 ```sh
@@ -102,7 +119,7 @@ session, so `roamer close` ends all of them.
 
 | | Roamer's own viewer | FreeRDP |
 |---|---|---|
-| Used for | Linux hosts, if this computer runs Linux with Wayland | everything else |
+| Used for | Linux hosts, from Windows and from Linux with Wayland. Windows hosts whose owner allows it, if you choose it | everything else |
 | Windows | are those of your desktop: title bar, moving, snapping | are drawn and moved by the host in part |
 | A bad network | keeps video fluent | video slows down |
 
@@ -117,8 +134,13 @@ roamer launch --backend rdp HOST APP
 
 In the window, it is in the menu **More** of a host.
 
-Roamer's own viewer shows video with the FFmpeg of your system, version 5 to 9.
-Without it apps work too, but video needs a faster network.
+**A Windows host** uses Remote Desktop unless you choose `stream`. That needs no Windows
+password, so its owner has to allow it. [The guide](docs/windows-host.md#the-two-ways)
+says what it means.
+
+To show video, Roamer's own viewer uses the FFmpeg of your system on Linux, version 5
+to 9, and a part of Windows on Windows. Without them apps work too, but video needs a
+faster network.
 
 ## The window
 
@@ -128,33 +150,12 @@ Without it apps work too, but video needs a faster network.
   again, disconnect and end them.
 - **This computer** manages the agent here: start and stop it, choose the apps
   that others may start and the video encoder, get a pairing code, and remove
-  paired computers. First
-  set the agent up as [the guide](docs/linux-host.md) says. The window does not
-  install it.
+  paired computers.
+- **Set up Roamer** installs both sides, repairs and updates them, and removes them.
 
 **Closing the window keeps the apps open.** They disconnect when `roamer-gui`
 ends, and that is when the last of them is closed. If you open the window again
 before that, it lists them as not shown here. **Show** then moves them over.
-
-To build it on Debian:
-
-```sh
-sudo apt install build-essential pkgconf libfontconfig-dev libfreetype-dev libxkbcommon-x11-dev
-cargo build --release -p roamer-gui -p roamer-viewer
-install -D -t ~/.local/bin target/release/roamer-gui target/release/roamer-viewer
-install -D -m 644 -t ~/.local/share/applications dist/roamer.desktop
-install -D -m 644 -t ~/.local/share/icons/hicolor/scalable/apps dist/roamer.svg
-```
-
-Then **Roamer** is in the menu of your desktop. It needs OpenGL ES 3 or Vulkan.
-For Windows, see [docs/windows-client.md](docs/windows-client.md#the-window).
-
-To remove it:
-
-```sh
-rm ~/.local/bin/roamer-gui ~/.local/share/applications/roamer.desktop
-rm ~/.local/share/icons/hicolor/scalable/apps/roamer.svg
-```
 
 ## Remove
 
@@ -166,17 +167,18 @@ roamer-agent clients                   # on the host, shows a fingerprint for ea
 roamer-agent unpair FINGERPRINT        # on the host
 ```
 
-To remove a Linux client:
+To remove the programs, open **Set up Roamer** in the window and click **Undo**, or run
+`roamer-agent setup --undo` and `roamer setup --undo`. The first also forgets the
+paired computers. The second keeps the key of the client and the hosts that it has
+paired. On Linux, this deletes them:
 
 ```sh
-rm ~/.local/bin/roamer ~/.local/bin/roamer-viewer
 rm -r "${XDG_STATE_HOME:-$HOME/.local/state}/roamer/client"
 ```
 
 Remove FreeRDP too if you installed it only for Roamer. On Debian, that is
-`sudo apt purge freerdp3-x11`.
-
-To remove a host or a Windows client, see the end of its guide in [docs](docs).
+`sudo apt purge freerdp3-x11`. The guides in [docs](docs) say what else you may
+have changed.
 
 ## Develop
 
@@ -201,7 +203,7 @@ dev/compositor/build.sh                # builds roamer-compositor
 dev/compositor/build.sh test -p roamer-compositor
 dev/e2e/run.sh
 dev/container/build-rootfs.sh windows  # for the Windows programs, about 4 GB more
-dev/windows/build.sh                   # builds roamer-agent.exe and roamer.exe
+dev/windows/build.sh                   # builds the programs for Windows but the window
 dev/windows/test.sh                    # runs their tests in Wine
 dev/e2e/windows.sh                     # the agent in Wine with the client for Linux
 WINDOWS=1 dev/e2e/run.sh               # the client for Windows, in Wine
@@ -216,13 +218,9 @@ It has no GPU and no Windows Pro, so those stay to be checked by hand. The windo
 cannot be built for Windows on Linux, and Wine cannot draw it. So the CI does both
 on Windows Server, and keeps pictures of the window as `window-on-windows`.
 
-Every run that passes keeps its programs for download, at the bottom of its page
-on GitHub: `roamer`, `roamer-agent` and `roamer-gui` for Linux and Windows, and
-`roamer-compositor` for Linux hosts. Keep `roamer-viewer` in the same folder as
-the program that it came with. The Linux programs need glibc 2.39 or newer,
-as in Debian 13 or Ubuntu 24.04. The compositor also needs the packages in
-[docs/linux-host.md](docs/linux-host.md) and version 61 of libavcodec, as in
-Debian 13.
+Every run that passes keeps one download for Linux and one for Windows, made by
+[dev/bundle.sh](dev/bundle.sh). The CI also sets both up and undoes that, for Windows on
+Windows Server.
 
 ## Licence
 
@@ -230,6 +228,7 @@ Debian 13.
 |---|---|
 | `roamer-compositor`, in `crates/compositor` | GNU General Public License, version 3 or any later version. See [its LICENSE](crates/compositor/LICENSE) |
 | The font [Allo](https://allo.joshpuckett.me) by Josh Puckett, in `crates/gui/fonts` | SIL Open Font License 1.1. See [OFL.txt](crates/gui/fonts/OFL.txt) |
+| The icons of [Lucide](https://lucide.dev), in `roamer-gui` | ISC License and MIT License. See [ICONS.txt](dist/licenses/ICONS.txt) |
 | Everything else | Apache License 2.0. See [LICENSE](LICENSE) |
 
 The compositor uses FFmpeg's libavcodec from the host. Many distributions, Debian
@@ -237,3 +236,5 @@ among them, build that with parts under the GPL, such as x264. A built composito
 that comes with those libraries is under the GPL anyway, so its source is too.
 
 The agent starts the compositor as a separate program and shares no code with it.
+A download has the licence of each program, and of all libraries in them, in its
+folder `licenses`.

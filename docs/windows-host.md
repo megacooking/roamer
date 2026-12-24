@@ -1,14 +1,48 @@
 # Set up a Windows host
 
-This needs Windows Pro. The agent runs as a service and uses Windows' own Remote
-Desktop. "Remove everything" at the end undoes each step.
+The agent runs as a service. It shows apps in one of two ways, and you choose which are
+allowed. The setup undoes everything that it has changed.
 
 **What has been tested.** Microsoft's RemoteApp with xfreerdp3 was tried by hand
-on a Windows Pro PC and works. The agent itself has only run in Wine, which has
-no Remote Desktop and cannot say who is signed in. Go through
-[Check it](#check-it) once before you rely on it.
+on a Windows Pro PC and works. The agent, its setup and the way without a password have
+only run in Wine, which has no Remote Desktop and cannot say who is signed in. Go
+through [Check it](#check-it) once before you rely on it.
+
+## The two ways
+
+| | With Remote Desktop | Without a password |
+|---|---|---|
+| Windows | Pro | every edition |
+| The client needs | your Windows password | only to be paired |
+| Somebody is signed in at the PC | they are disconnected while an app shows | the account of the apps has to be, and the screen unlocked |
+| The apps show | on the client | on the client **and on the screen of the PC** |
+| Sound | on the client | on both |
+| Allowed | if Remote Desktop is on | **only after you turn it on** |
+| Clients use it | unless they choose the other | if they choose `stream`, or if Remote Desktop is off |
+
+**What "without a password" means.** Whoever holds a paired client can see and control
+the apps that you have published, as if they sat at the PC. They have no other windows,
+but [an app may start others](#set-up). You and the client share one pointer and one
+keyboard. The PC is not locked for whoever sits there.
+
+It is new. It asks each window for its picture again and again, so videos and games are
+less fluent than with a Linux host. Windows does not let it control programs that run as
+administrator. A client on Linux types with the keyboard layout of the PC. Only apps
+with a shortcut in the Start menu can be published.
+
+Turn it on or off at any time, as administrator. It counts at once:
+
+```powershell
+roamer-agent stream on
+roamer-agent stream off
+```
+
+Off also ends the connection of a client that shows an app that way. On the client,
+`roamer backend HOST stream` chooses it for this host.
 
 ## Before you start
+
+This is about Remote Desktop.
 
 - **The apps use one Windows account**, and it needs a password. A PIN does not
   work over Remote Desktop. An account that is not an administrator must be
@@ -21,6 +55,31 @@ no Remote Desktop and cannot say who is signed in. Go through
   close it because it cannot know what else is open there.
 
 ## Set up
+
+1. Get [the download](../README.md#set-up), unpack it into a folder of its own, and start
+   `roamer-gui.exe`. Do this in the account that will run the apps.
+2. Choose **Let others use apps of this computer**, and how to show them.
+3. Read the steps and click **Set up**. Windows asks once whether to allow it. Then
+   Roamer copies the programs to `C:\Program Files\Roamer`, adds the service, opens UDP
+   port 47600 for your own network, and turns on Remote Desktop if you have chosen it.
+4. Click **Choose apps and pair**, and then **Open as administrator**, because only an
+   administrator may see and change what the PC shares. Close that window when you are
+   done. Apps that you show from it run as administrator, too.
+
+Clients see and start only what you publish. **A terminal or a file manager can start
+everything else.**
+
+The same in a PowerShell that runs **as administrator**, for example without Remote
+Desktop:
+
+```powershell
+.\roamer-agent.exe setup --remote-desktop off --stream on
+```
+
+The setup turns on Remote Desktop itself, but not its rules in the firewall. The agent
+connects from the PC itself, so nobody else has to reach it.
+
+## By hand
 
 1. On Linux, build the agent. It needs a container of about 4 GB:
 
@@ -55,8 +114,7 @@ no Remote Desktop and cannot say who is signed in. Go through
    If that is the wrong one, run `whoami` in the right account, and here
    `roamer-agent account 'COMPUTER\name'`.
 
-5. Choose the apps. Clients see and start only these. **A terminal or a file
-   manager can start everything else.**
+5. Choose the apps. Clients see and start only these.
 
    ```powershell
    roamer-agent apps
@@ -95,7 +153,7 @@ no Remote Desktop and cannot say who is signed in. Go through
    ```
 
 9. **Optional, and safer.** Turning on Remote Desktop has opened the firewall for
-   it. Roamer does not need that, because the agent connects from the PC itself.
+   it, if you did that in Settings. Roamer does not need that, because the agent connects from the PC itself.
    See which rules there are, and turn them off if you use Remote Desktop only
    through Roamer:
 
@@ -107,6 +165,8 @@ no Remote Desktop and cannot say who is signed in. Go through
    Write down which ones said `True`. You need that to undo it.
 
 ## Use
+
+This is about Remote Desktop.
 
 `roamer launch pc notepad` asks for the user name and the password the first
 time, and saves them in the keychain of the client. For a Microsoft account,
@@ -128,6 +188,49 @@ the password of that account. `roamer login pc` changes them.
 
 Do these in order. Next to each is what should happen. Please note everything
 that differs.
+
+### The setup
+
+1. Start `roamer-gui.exe` from the download and choose **Let others use apps of this
+   computer**. **Each step says what it changes**, and nothing has changed yet: there is
+   no `C:\Program Files\Roamer`.
+2. Click **Set up** and then **No** in the question of Windows. **Roamer says that nothing
+   has changed.**
+3. Click **Set up** and then **Yes**. **Windows asks only once, no console window stays,
+   and all steps say Done.**
+4. Click **Choose apps and pair**, then **Open as administrator**. **The list of apps is
+   there.** Publish Notepad.
+5. In PowerShell, `Get-NetFirewallRule -DisplayName 'Roamer agent'` shows one rule, and
+   `Get-Service RoamerAgent` says `Running`.
+6. Restart the PC and do not sign in. `roamer apps pc` works on the client.
+7. Run the setup of the same download again. **Nothing changes, and the client is still
+   paired.**
+
+### Without a password
+
+Turn on **Without a password** in the setup, click **Set up**, and run
+`roamer backend pc stream` on the client.
+
+1. Sign in at the PC with the account of the apps. On the client, run
+   `roamer launch pc notepad`. **Only Notepad shows on the client**, sharp and in the
+   right size, and no other window of the PC. It asks for no password. No console window
+   shows on the PC.
+2. Type, use the menus, open a file dialog, resize the window at its edge, and copy text
+   both ways. **Menus open in the right place.**
+3. If the PC has two screens or one that is scaled, move Notepad there and repeat.
+4. Play a sound in a published browser, and then a video. **You hear only the apps of
+   Roamer, not the rest of the PC.** Is the video fluent?
+5. Press Ctrl+C in the terminal of the client and run the `roamer connect` line. **The
+   text is still there.**
+6. Lock the PC. The picture stops. **`roamer launch` now says that the PC is locked.**
+7. Sign in with another account. **`roamer launch` refuses, and nothing of that account
+   shows.**
+8. Unlock it, and run `roamer close pc SESSION`. **Notepad ends. The rest of the PC goes
+   on**, and nobody is signed out.
+9. Run `roamer-agent stream off` as administrator while an app shows. **It goes
+   away on the client**, and a new launch is refused.
+
+### With Remote Desktop
 
 1. Sign out at the PC. On the client run `roamer launch pc notepad`. **Only the window
    of the app appears, without a Windows desktop.**
@@ -163,6 +266,9 @@ to `debug`.
 
 ## Update
 
+Do the setup again from the new download. It keeps your choices and the paired computers.
+By hand:
+
 ```powershell
 Stop-Service RoamerAgent
 Copy-Item "$HOME\Downloads\roamer-agent.exe" 'C:\Program Files\Roamer\'
@@ -171,7 +277,9 @@ Start-Service RoamerAgent
 
 ## Remove everything
 
-Save your work first. In PowerShell as administrator:
+Save your work first. **Undo** in the window does it, or, as administrator,
+`roamer-agent setup --undo`. Both turn off Remote Desktop only if the setup has turned it
+on. If you have set it up by hand, in PowerShell as administrator:
 
 ```powershell
 Set-Alias roamer-agent 'C:\Program Files\Roamer\roamer-agent.exe'
@@ -179,11 +287,11 @@ roamer-agent apps                               # a star marks what is published
 roamer-agent unpublish notepad                  # every app with a star
 Stop-Service RoamerAgent
 sc.exe delete RoamerAgent
-Remove-NetFirewallRule -Name RoamerAgent
+Remove-NetFirewallRule -DisplayName 'Roamer agent'
 Remove-Item 'C:\Program Files\Roamer' -Recurse  # also the key and the paired clients
 ```
 
-If you did step 9, turn the rules that said `True` on again:
+If you did step 9 by hand, turn the rules that said `True` on again:
 
 ```powershell
 Enable-NetFirewallRule -Name NAME

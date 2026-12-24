@@ -1,62 +1,46 @@
 # Use Roamer from Windows
 
 This is for a Windows 10 or 11 computer that shows apps of another computer. It
-needs no administrator. "Remove everything" at the end undoes each step.
+needs no administrator, and the setup undoes itself.
 
-**What has been tested.** `roamer.exe` and FreeRDP have run all tests of the
-Linux client in Wine: menus, dialogs, the clipboard, sound, games, connecting
-again and saved passwords. Wine is not Windows. Go through [Check it](#check-it)
-once before you rely on it.
+**What has been tested.** `roamer.exe`, the viewer and FreeRDP have run the tests of
+the Linux client in Wine: menus, dialogs, the clipboard, sound, games, connecting
+again and saved passwords. Wine is not Windows. The window of Roamer has only been
+opened on Windows Server, by the CI. Go through [Check it](#check-it) once before you
+rely on it.
 
 ## Set up
 
-1. Get `roamer.exe`. Every run of the CI that passed has it at the bottom of its
-   page on GitHub, as `roamer-windows-x86_64`. Unpack that in the Downloads
-   folder.
+1. Get [the download](../README.md#set-up), unpack it into a folder of its own, and
+   start `roamer-gui.exe`.
+2. Choose **Use apps from another computer** and click **Set up**. That copies the
+   programs to `%LOCALAPPDATA%\Programs\Roamer`, adds Roamer to the Start menu, and lets
+   your terminals find the command `roamer`.
+3. Click **Pair with a computer**.
 
-   Or build it on Linux. That needs a container of about 4 GB. The program ends
-   up in `target/windows/x86_64-pc-windows-gnu/release`:
+In a terminal, `.\roamer.exe setup` does the same as step 2.
 
-   ```sh
-   dev/container/build-rootfs.sh windows
-   dev/windows/build.sh build --release -p roamer-cli
-   ```
-
-2. On Windows, open PowerShell in the folder with `roamer.exe`, and install it for
-   your account:
-
-   ```powershell
-   $place = "$env:LOCALAPPDATA\Programs\Roamer"
-   New-Item $place -ItemType Directory -Force | Out-Null
-   Copy-Item roamer.exe $place -Force
-   Unblock-File "$place\roamer.exe"
-   ```
-
-   The last line is there because nobody has signed the program. Windows would
-   ask before it starts one that came through a browser.
-
-3. Make the command known. In the Start menu, look for "environment variables"
-   and open **Edit environment variables for your account**. Select `Path`, click
-   Edit and then New, and enter `%LOCALAPPDATA%\Programs\Roamer`.
-
-4. Open a new terminal and install FreeRDP, the program that draws the windows:
-
-   ```powershell
-   roamer install-freerdp
-   ```
-
-   This downloads about 180 MB from [MSYS2](https://www.msys2.org). `roamer.exe`
-   contains the checksum of every file that it downloads, and uses no others. If
-   you skip this step, Roamer offers it when you open the first app.
+Apps of Linux hosts show without anything else. **For Windows hosts with Remote
+Desktop**, Roamer offers to install FreeRDP when you open the first app, and
+`roamer install-freerdp` does it before. This downloads about 180 MB from
+[MSYS2](https://www.msys2.org). Roamer contains the checksum of every file that it
+downloads, and uses no others.
 
 [Pair](../README.md#pair) and [use](../README.md#use) it as on Linux. The
 commands are the same.
 
-## The window
+## By hand
 
-`roamer-gui.exe` does the same with the mouse. The CI has it as
-`roamer-gui-windows-x86_64`. It can only be built on Windows, because that needs
-`fxc.exe` from the Windows SDK. With Rust and the C++ tools of Visual Studio:
+`roamer.exe` and `roamer-viewer.exe` can be built on Linux. That needs a container of
+about 4 GB. The programs end up in `target/windows/x86_64-pc-windows-gnu/release`:
+
+```sh
+dev/container/build-rootfs.sh windows
+dev/windows/build.sh build --release -p roamer-cli -p roamer-viewer -p roamer-agent
+```
+
+The window can only be built on Windows, because that needs `fxc.exe` from the Windows
+SDK. With Rust and the C++ tools of Visual Studio:
 
 ```powershell
 $env:AWS_LC_SYS_PREBUILT_NASM = 1
@@ -64,31 +48,12 @@ $env:RUSTFLAGS = '-C target-feature=+crt-static'
 cargo build --release -p roamer-gui
 ```
 
-Install it for your account, and add it to the Start menu:
-
-```powershell
-$place = "$env:LOCALAPPDATA\Programs\Roamer"
-New-Item $place -ItemType Directory -Force | Out-Null
-Copy-Item roamer-gui.exe $place -Force
-Unblock-File "$place\roamer-gui.exe"
-$menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Roamer.lnk"
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
-$link.TargetPath = "$place\roamer-gui.exe"
-$link.Save()
-```
-
-If this computer is also [a host](windows-host.md), its page **This computer**
-needs an administrator: right-click Roamer in the Start menu and choose **Run as
-administrator**. Close that window when you are done, because apps that you show
-from it run as administrator, too.
-
-**This has not been tried on Windows.** Its code is only checked for it on Linux,
-and Wine cannot draw it. See [Check the window](#check-the-window).
+Put them into one folder, and run the setup from there.
 
 ## Good to know
 
-- **The screen may flicker for a moment when an app opens.** FreeRDP measures each
-  monitor with an empty window first.
+- **With FreeRDP, the screen may flicker for a moment when an app opens.** It measures
+  each monitor with an empty window first.
 - **Ctrl+C in the terminal only disconnects**, and so does closing the terminal.
   With `roamer launch -b`, the app is not tied to the terminal.
   The app keeps running on the host.
@@ -97,7 +62,8 @@ and Wine cannot draw it. See [Check the window](#check-the-window).
 
 ## Check it
 
-Do these in order with a Linux host, and note everything that differs.
+Do these in order with a Linux host, and note everything that differs. Then do steps 1 to
+10 again after `roamer backend HOST rdp`, for FreeRDP.
 
 1. Run `roamer launch HOST APP` with a text editor. **Only the window of the app
    appears**, without a console window or a desktop.
@@ -124,7 +90,9 @@ Do these in order with a Linux host, and note everything that differs.
 
 ### Check the window
 
-1. Start Roamer from the Start menu. **It appears without a console window**, and
+1. Start `roamer-gui.exe` from the download and set up this computer as a client. **It is
+   in the Start menu**, and `roamer hosts` works in a new terminal. Close the window.
+   Start Roamer from the Start menu. **It appears without a console window**, and
    the text is sharp. Try both the light and the dark mode of Windows.
 2. Click the plus sign and pair with a host. **Its apps are listed.**
 3. Launch an app, disconnect it, and show it again. **It comes back as it was.**
@@ -132,8 +100,8 @@ Do these in order with a Linux host, and note everything that differs.
    Manager then has no `roamer-gui.exe` any more.
 5. With a Windows host, launch an app and enter the password. Launch another one.
    **It does not ask a second time.**
-6. If this computer is a host, run Roamer as administrator and open **This
-   computer**. Compare it with `roamer-agent apps` and `roamer-agent clients`.
+6. If this computer is a host, open **This computer** and click **Open as
+   administrator**. Compare it with `roamer-agent apps` and `roamer-agent clients`.
 
 ### If something fails
 
@@ -145,18 +113,17 @@ $env:RUST_LOG = 'roamer_client_core=debug'
 
 ## Update
 
-Repeat steps 1 and 2. If the new version needs another FreeRDP, it offers to
-install that when you open an app.
+Do the setup again from the new download. If the new version needs another FreeRDP, it
+offers to install that when you open an app.
 
 ## Remove everything
 
+Run `roamer forget HOST` for every host in `roamer hosts`. That also deletes a saved
+password. Then open **Set up Roamer** and click **Undo**, or run `roamer setup --undo`.
+What is left is FreeRDP and the key of this client:
+
 ```powershell
-roamer hosts                                      # every name in the list
-roamer forget HOST                                # also deletes a saved password
-Remove-Item "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Roamer.lnk"   # if you made it
-Remove-Item "$env:LOCALAPPDATA\Programs\Roamer" -Recurse
-Remove-Item "$env:LOCALAPPDATA\roamer" -Recurse   # FreeRDP, the key and the paired hosts
+Remove-Item "$env:LOCALAPPDATA\roamer" -Recurse
 ```
 
-Then remove `%LOCALAPPDATA%\Programs\Roamer` from `Path`, as in step 3. On each
-host, end the trust with `roamer-agent clients` and `roamer-agent unpair`.
+On each host, end the trust with `roamer-agent clients` and `roamer-agent unpair`.

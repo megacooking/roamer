@@ -1,12 +1,29 @@
 # Set up a Linux host
 
-A host runs the apps. These steps are for Debian trixie. Run them on the host,
-as the user whose apps you want to use. Never run the agent as root. It refuses.
+A host runs the apps. Set it up as the user whose apps you want to use. Never run the
+agent as root. It refuses.
 
-Steps marked **system** change the computer. "Remove everything" at the end
-undoes each of them.
+1. Get [the download](../README.md#set-up), unpack it, and start `roamer-gui`. Choose
+   **Let others use apps of this computer**. On a computer without a desktop, run
+   `./roamer-agent setup` instead.
+2. It lists what the computer needs. Click **Set up**. That copies the programs to
+   `~/.local/bin` and adds a service to your account. It changes nothing outside of it.
+3. Packages, the firewall and staying on without a login need root. For each of them
+   that is missing here, it shows the command. Run those that you want.
+4. [Choose the apps](#choose-the-apps), and pair.
 
-## 1. Install the packages (system)
+The compositor in the download is built for Debian 13. If the step **Packages for the
+apps** still says **Missing** after its command, your system has another FFmpeg. Then
+build it as below.
+
+For video with the GPU, see [the packages](#1-install-the-packages-system) for it.
+
+## By hand
+
+These steps are for Debian trixie. Those marked **system** change the computer.
+"Remove everything" at the end undoes each of them.
+
+### 1. Install the packages (system)
 
 To build it:
 
@@ -37,7 +54,7 @@ Write down which packages apt says are new. You need the list to undo this step.
 
 You also need Rust 1.94 or newer, for example from <https://rustup.rs>.
 
-## 2. Install the agent and the compositor
+### 2. Install the agent and the compositor
 
 The compositor shows the windows of the apps. The agent looks for it in its own
 directory.
@@ -57,7 +74,7 @@ and to start it at boot (**system**):
 sudo loginctl enable-linger "$USER"
 ```
 
-## 3. Open the port (system, only with a firewall)
+### 3. Open the port (system, only with a firewall)
 
 The agent listens on UDP port 47600. Debian has no firewall by default. If you
 use one, open the port, and only to your own network if you can.
@@ -66,7 +83,7 @@ use one, open the port, and only to your own network if you can.
 sudo ufw allow proto udp from 192.168.1.0/24 to any port 47600   # your own network
 ```
 
-## 4. Choose the apps
+## Choose the apps
 
 ```sh
 roamer-agent apps
@@ -143,7 +160,8 @@ missing. An app that knows only ALSA also needs the package `pipewire-alsa`.
 
 ## Update
 
-Build both programs again. Restarting the agent ends all sessions, so save your
+With the download, do the setup again from the new one. The old agent runs on until you
+restart it, and the setup shows the command. By hand, build both programs again. Restarting the agent ends all sessions, so save your
 work first:
 
 ```sh
@@ -155,7 +173,8 @@ systemctl --user start roamer-agent
 
 ## Remove everything
 
-This ends all sessions. Save your work first.
+This ends all sessions. Save your work first. The setup undoes itself, with **Undo** in the
+window or with `roamer-agent setup --undo`. By hand:
 
 ```sh
 systemctl --user disable --now roamer-agent

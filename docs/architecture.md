@@ -11,19 +11,23 @@
  └────────────────────────────┘                └──────────────────────────────┘
 ```
 
-Backends and viewers are programs in processes of their own. On Windows the
-backend is Remote Desktop. On Linux it is `roamer-compositor`, which is built
-from the libraries Smithay (Wayland), IronRDP (RDP) and FFmpeg (video). There are
-two viewers: `roamer-viewer` for Linux hosts on a Wayland desktop, and FreeRDP for
-the rest, as `xfreerdp3` on Linux and as `sdl-freerdp.exe` on Windows. This project
-contains no cryptography.
+Backends and viewers are programs in processes of their own. On Linux the backend is
+`roamer-compositor`, which is built from the libraries Smithay (Wayland), IronRDP
+(RDP) and FFmpeg (video). On Windows it is Remote Desktop or, if the owner allows it,
+`roamer-agent` itself in the session of the user. There are two viewers:
+`roamer-viewer` on Windows and on a Wayland desktop, and FreeRDP for the rest, as
+`xfreerdp3` on Linux and as `sdl-freerdp.exe` on Windows. This project contains no
+cryptography.
 
 | Crate | What it does |
 |---|---|
 | `roamer-protocol` | Messages, QUIC with pinned certificates, pairing |
 | `roamer-agent` | The service on the host. All access checks are in `server.rs` |
 | `roamer-compositor` | Runs Linux apps, and sends their windows to either viewer |
-| `roamer-viewer` | Shows the windows of a Linux host on a Wayland desktop |
+| `roamer-windows-host` | Sends the windows of apps on a Windows desktop to `roamer-viewer` |
+| `roamer-viewer` | Shows the windows of a host on Windows or a Wayland desktop |
+| `roamer-windows-desktop` | What the two above share about Windows |
+| `roamer-setup` | Copies the programs to their place, and undoes that |
 | `roamer-client-core` | Everything a client needs |
 | `roamer-cli` | The command `roamer` |
 | `roamer-gui` | The window for both sides |
@@ -35,8 +39,11 @@ one uses a stream of its own. Every message names the protocol version, and the
 agent answers a version that it does not know with an error that says so.
 
 The reply to launch names a backend and carries its connection details. A session
-can offer more than one, and Linux hosts offer `rdp` and `stream`. The client
-takes the first viewer that knows one of them and works on this computer. The
+can offer more than one. Linux hosts offer `rdp` and `stream`, and so do Windows hosts
+that allow both. The client takes the first viewer that knows one of them and works on
+this computer. A connection can say that it is only there on request. Then the client
+uses it only if its user has chosen it, as with `stream` of a Windows host that also has
+Remote Desktop. The
 agent does not look into the details, and a new kind of backend does not change
 the protocol. The list of sessions has the same details, so a client can connect
 again later.
@@ -70,8 +77,8 @@ socket, with RDP and without, so the socket is the thing to protect. The agent o
 directory that only the user can open, and the compositor inherits it. The
 compositor opens no network port.
 
-**The viewer** `roamer-viewer` has no part in this. It gets one end of a socket
-pair as its standard input and opens no connection. The client core keeps the
+**The viewer** `roamer-viewer` has no part in this. It talks through pipes that it
+inherits as its standard input and output, and opens no connection. The client core keeps the
 connection to the agent, with the checks above.
 
 **RDP on the client.** FreeRDP connects to a random port on 127.0.0.1. The port
@@ -96,9 +103,23 @@ set. The tunnel leads to Remote Desktop itself, so **a paired client that knows
 the Windows password can also open the whole desktop** of that account. Without
 the password it gets nothing.
 
-**The Windows service** runs as the system, because signing somebody out needs
-that. Only the system and administrators can open its directory. It starts no
-apps. Windows does that, as the account that signs in.
+**The Windows service** runs as the system, because signing somebody out and starting
+programs for a user need that. Only the system and administrators can open its
+directory. No app runs as the system. With Remote Desktop, Windows starts them as the
+account that signs in.
+
+**Without Remote Desktop**, the service starts them as the account that the owner has
+chosen, and only in a session where that one is signed in. This is off until the owner
+turns it on, because the client needs no Windows password for it. See
+[Without Remote Desktop](#without-remote-desktop).
+
+**The setup on Windows** needs an administrator, but the window does not run as one. It
+starts `roamer-agent setup` with these rights, and Windows asks the user. That program
+does nothing but the setup, and says through a pipe how it went. The window checks that
+the answer comes from the process that it has started. The service runs from
+`C:\Program Files`, where only administrators can write. Whoever can write to the folder
+of the download can change what the setup installs, so it belongs into a folder of its
+own.
 
 ## Linux sessions
 
@@ -189,8 +210,8 @@ in `roamer_protocol::stream`, and what carries it in `lanes`.
 Why there are two: with 1 % of all packets lost and 20 ms one way, a video of
 1280x720 kept 60 pictures/s here and 54 with xfreerdp3, and 99 % of them were
 younger than 56 ms instead of 116 ms. Over 10 Mbit/s it was 60 and 50 pictures/s.
-On a good network both are alike. FreeRDP is still needed for Windows hosts,
-Windows clients and X11 desktops.
+On a good network both are alike. FreeRDP is still needed for X11 desktops, and for
+Remote Desktop.
 
 **One socket.** The first byte tells the compositor whether a viewer or an RDP
 client comes. A new connection of either kind replaces the old one, so a session
@@ -222,8 +243,14 @@ Their window stays a window.
 when it needs them. So one program works with FFmpeg 5 to 9 (libavcodec 59 to 63).
 Without FFmpeg it tells the host, which then sends everything without loss.
 
-**Unsafe code** of the viewer is in `h264.rs`, `speakers.rs` and `window.rs`, for
-these two libraries and the memory that it shares with the desktop.
+**On Windows** the same viewer uses what Windows has: Media Foundation for video,
+WASAPI for sound, and raw input for games. Each window of an app is a window of
+Windows with its own title bar.
+
+**Unsafe code** of the viewer is in `linux/h264.rs`, `linux/sound.rs`,
+`linux/window.rs`, `windows/native.rs` and `windows/sound.rs`, for the libraries of the
+system and the memory that it shares with the desktop.
+`roamer-windows-desktop` has more in `h264.rs` and `clipboard.rs`.
 
 ### Known limits
 
@@ -275,9 +302,37 @@ agent refuses, because other work may be open there.
 The certificate of Remote Desktop comes from Windows' certificate store when a
 session is launched or listed. The client gets it over the pinned connection.
 
-The code that calls Windows is in `windows/system.rs`. That file and
-`windows/service.rs` hold the only unsafe code of the agent. Wine cannot run two
-of the calls, those that list who is signed in and that sign somebody out.
+The unsafe code of the agent is in `system.rs`, `service.rs`, `process.rs` and
+`setup.rs` of `windows`. Wine cannot run the calls that list who is signed in, that
+sign somebody out and that act for a user. `dev/windows/test.sh` replaces some of them.
+
+### Without Remote Desktop
+
+If the owner allows it, a Windows host also speaks [`stream`](#without-rdp). The
+service has no desktop, so it cannot see windows. It starts two kinds of programs in
+the session of the user, as that user:
+
+- **Each app**, in a job object. So the agent knows all processes of the app, and can end
+  them without touching anything else.
+- **`roamer-agent show-apps`**, for each connection. It sends the windows of the apps and
+  passes the input on. This is the crate `roamer-windows-host`.
+
+They talk through three named pipes with random names. Only the system, the
+administrators and the user can open them, only once and not over the network, and the
+agent checks that the process at the other end is the one that it has started.
+
+**Only windows of the apps** are sent, and only these get input. The pictures come from
+`PrintWindow`, so a window that covers another one does not show in it. The sound is that
+of the processes of the apps.
+
+The windows are the real ones on the desktop of the PC. So they also show there, and the
+PC and the client share the pointer and the keyboard. While the screen is locked, or
+Windows asks for an administrator, nobody but Windows can use the desktop, and the apps
+stand still. An app that hands over to a program that ran before, as Notepad does, is
+found by the name of its program.
+
+Not done yet: Windows.Graphics.Capture would be faster than `PrintWindow` for videos and
+games.
 
 ## The window
 
@@ -293,7 +348,14 @@ the window, so they outlast it.
 `roamer-agent publish` does, and the agent notices. It starts and stops the agent
 through systemd or the service manager of Windows. There is no channel to the
 running agent, so there is none to protect. On Windows only an administrator can
-open these files, and so the page works only for one.
+open these files, and so the page works only for one. It offers to open itself again as
+administrator, from `C:\Program Files`.
+
+**Setup.** The window calls `roamer-setup` for a client and `roamer_agent`'s module
+`setup` for a host, as `roamer setup` and `roamer-agent setup` do. Both look at the
+computer first and list steps. A step is done, open, or only for the owner, and then it
+has the command. Files are replaced in one step, so an interrupted setup can be done
+again. The programs come from the folder of the window itself.
 
 **Fonts.** Allo has an axis for roundness, but GPUI only sets the weight of a
 font. `dev/gui/fonts.py` makes four fixed fonts from it: bold with all the
@@ -306,10 +368,10 @@ standard input. `dev/e2e/gui.py` uses that. A release build cannot.
 
 ## The client on Windows
 
-It is the same program with another viewer. Windows has a viewer of its own,
-`mstsc`. But since April 2026 it asks before it opens a connection file, with the
-clipboard turned off by default. It also has no option to refuse every
-certificate but one.
+For Linux hosts it uses `roamer-viewer`, as Linux does. For Remote Desktop it needs
+FreeRDP. Windows has a viewer of its own, `mstsc`. But since April 2026 it asks before
+it opens a connection file, with the clipboard turned off by default. It also has no
+option to refuse every certificate but one.
 
 FreeRDP has no official programs for Windows, so `roamer install-freerdp` takes
 them from MSYS2, for the current user only. `packages.lock` is a part of
