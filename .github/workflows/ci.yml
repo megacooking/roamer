@@ -66,26 +66,13 @@ jobs:
       - name: Build the programs for Linux
         run: |
           cargo build --locked --release -p roamer-cli -p roamer-agent -p roamer-gui -p roamer-viewer
-          # A zip would lose that they can be executed.
-          tar -czf roamer-linux-x86_64.tar.gz LICENSE -C target/release roamer roamer-viewer
-          tar -czf roamer-agent-linux-x86_64.tar.gz LICENSE dist/roamer-agent.service \
-            -C target/release roamer-agent
-          tar -czf roamer-gui-linux-x86_64.tar.gz LICENSE dist/roamer.desktop dist/roamer.svg \
-            crates/gui/fonts/OFL.txt -C target/release roamer-gui roamer-viewer
+          mkdir programs
+          cp target/release/{roamer,roamer-agent,roamer-gui,roamer-viewer} programs/
       - uses: actions/upload-artifact@v7
         with:
-          path: roamer-linux-x86_64.tar.gz
-          archive: false
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          path: roamer-agent-linux-x86_64.tar.gz
-          archive: false
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          path: roamer-gui-linux-x86_64.tar.gz
-          archive: false
+          name: part-linux
+          path: programs
+          retention-days: 1
           if-no-files-found: error
 
   compositor:
@@ -119,14 +106,43 @@ jobs:
           oldest=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' crates/compositor/Cargo.toml)
           rustup -q toolchain install "$oldest" --profile minimal
           cargo "+$oldest" check --locked --all-targets -p roamer-compositor --target-dir target/oldest
-      - name: Build the program
-        run: |
-          cargo build --locked --release -p roamer-compositor
-          tar -czf roamer-compositor-debian13-x86_64.tar.gz \
-            -C "$PWD/crates/compositor" LICENSE -C "$PWD/target/release" roamer-compositor
+      - run: cargo build --locked --release -p roamer-compositor
       - uses: actions/upload-artifact@v7
         with:
-          path: roamer-compositor-debian13-x86_64.tar.gz
+          name: part-linux-compositor
+          path: target/release/roamer-compositor
+          retention-days: 1
+          if-no-files-found: error
+
+  linux-download:
+    name: Download for Linux
+    needs: [check, compositor]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: part-linux*
+          merge-multiple: true
+          path: programs
+      - name: Put everything into one folder
+        run: |
+          # The way through GitHub loses that they can be executed.
+          chmod +x programs/*
+          dev/bundle.sh x86_64-unknown-linux-gnu Roamer programs/*
+          tar -czf roamer-linux-x86_64.tar.gz Roamer
+      - name: Set it up, and undo it
+        run: |
+          Roamer/roamer setup --yes
+          test -x ~/.local/bin/roamer-gui
+          ~/.local/bin/roamer setup --undo --yes
+          test ! -e ~/.local/bin/roamer-gui
+      - uses: actions/upload-artifact@v7
+        with:
+          path: roamer-linux-x86_64.tar.gz
           archive: false
           if-no-files-found: error
 
@@ -158,7 +174,7 @@ jobs:
       - name: Test the parts one by one
         run: |
           status=0
-          for part in use background window owner cut share sound play snap \
+          for part in use background window owner setup cut share sound play snap \
             stream-{use,background,cut,share,sound,play,snap,desk}; do
             dev/e2e/run.sh "$part" || status=1
           done
@@ -223,20 +239,13 @@ jobs:
       - name: Build the programs for Windows
         run: |
           dev/windows/build.sh build --locked --release -p roamer-cli -p roamer-agent -p roamer-viewer
-          for program in roamer roamer-agent; do
-            mkdir -p "programs/$program"
-            cp LICENSE "target/windows/x86_64-pc-windows-gnu/release/$program.exe" "programs/$program/"
-          done
-          cp target/windows/x86_64-pc-windows-gnu/release/roamer-viewer.exe programs/roamer/
+          mkdir programs
+          cp target/windows/x86_64-pc-windows-gnu/release/{roamer,roamer-agent,roamer-viewer}.exe programs/
       - uses: actions/upload-artifact@v7
         with:
-          name: roamer-windows-x86_64
-          path: programs/roamer
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          name: roamer-agent-windows-x86_64
-          path: programs/roamer-agent
+          name: part-windows
+          path: programs
+          retention-days: 1
           if-no-files-found: error
 
   windows-client:
@@ -306,7 +315,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $said -match "no screen") { exit 1 }
       - uses: actions/download-artifact@v8
         with:
-          name: roamer-windows-x86_64
+          name: part-windows
           path: roamer
       - name: See whether the viewer finds a desktop
         shell: pwsh
@@ -354,10 +363,12 @@ jobs:
           mkdir window
           cd window
           printf '%s\n' 'wait 8000' 'screenshot light.png' 'appearance dark' 'wait 1000' 'screenshot dark.png' \
-            'click id:pair-first' 'wait 1000' 'find id:address' 'screenshot pair.png' quit \
+            'click id:pair-first' 'wait 1000' 'find id:address' 'screenshot pair.png' \
+            'key escape' 'wait 1000' 'click id:share' 'wait 4000' 'find id:without-password' \
+            'screenshot host.png' quit \
             | ../target/debug/roamer-gui.exe --state client --agent-state agent | tee answers
-          [ "$(grep -c '"ok":true' answers)" = 10 ]
-          grep '"count":1' answers
+          [ "$(grep -c '"ok":true' answers)" = 16 ]
+          [ "$(grep -c '"count":1' answers)" = 2 ]
       - if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -365,15 +376,65 @@ jobs:
           path: |
             window/answers
             window/*.png
-      - name: Build the program
-        run: |
-          cargo build --locked --release -p roamer-gui
-          mkdir program
-          cp LICENSE crates/gui/fonts/OFL.txt target/release/roamer-gui.exe program/
+      - run: cargo build --locked --release -p roamer-gui
       - uses: actions/upload-artifact@v7
         with:
-          name: roamer-gui-windows-x86_64
-          path: program
+          name: part-windows-window
+          path: target/release/roamer-gui.exe
+          retention-days: 1
+          if-no-files-found: error
+
+  windows-download:
+    name: Download for Windows
+    needs: [windows, windows-window]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: part-windows*
+          merge-multiple: true
+          path: programs
+      - run: dev/bundle.sh x86_64-pc-windows-msvc Roamer programs/*
+      # The user of this job is an administrator, so Windows does not ask.
+      - name: Set it up twice, and undo it
+        shell: pwsh
+        run: |
+          function Expect($what, $is) { if (-not $is) { Write-Error $what; exit 1 } }
+          $installed = "$env:ProgramFiles\Roamer\roamer-agent.exe"
+          foreach ($time in 1, 2) {
+            Roamer\roamer-agent.exe setup --yes --stream on --remote-desktop off
+            Expect "the setup works" ($LASTEXITCODE -eq 0)
+            Expect "the service runs" ((Get-Service RoamerAgent).Status -eq 'Running')
+          }
+          Get-Content "$env:ProgramFiles\Roamer\state\agent.log"
+          Expect "it listens" (Get-NetUDPEndpoint -LocalPort 47600)
+          $rule = Get-NetFirewallRule -DisplayName 'Roamer agent'
+          Expect "one rule in the firewall" (@($rule).Count -eq 1)
+          Expect "only for the own network" (($rule | Get-NetFirewallAddressFilter).RemoteAddress -eq 'LocalSubnet')
+          & $installed apps
+          Expect "it finds the apps" ($LASTEXITCODE -eq 0)
+          & $installed stream | Tee-Object -Variable said
+          Expect "the choice counts" ("$said" -match 'without the Windows password')
+          Roamer\roamer-agent.exe setup --undo --yes
+          Expect "it can be undone" ($LASTEXITCODE -eq 0)
+          Expect "no service" (-not (Get-Service RoamerAgent -ErrorAction SilentlyContinue))
+          Expect "no rule" (-not (Get-NetFirewallRule -DisplayName 'Roamer agent' -ErrorAction SilentlyContinue))
+          Expect "no files" (-not (Test-Path "$env:ProgramFiles\Roamer"))
+
+          Roamer\roamer.exe setup --yes
+          Expect "the client is set up" ($LASTEXITCODE -eq 0)
+          Expect "it is in the menu" (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Roamer.lnk")
+          & "$env:LOCALAPPDATA\Programs\Roamer\roamer.exe" setup --undo --yes
+          Expect "it can be undone" ($LASTEXITCODE -eq 0)
+          Expect "no program" (-not (Test-Path "$env:LOCALAPPDATA\Programs\Roamer\roamer-gui.exe"))
+      - uses: actions/upload-artifact@v7
+        with:
+          name: roamer-windows-x86_64
+          path: Roamer
           if-no-files-found: error
 
   dependencies:
