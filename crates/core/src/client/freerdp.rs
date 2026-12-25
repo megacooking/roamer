@@ -7,6 +7,10 @@ mod install;
 use std::{
     net::SocketAddr,
     process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -41,7 +45,7 @@ const PROGRAM: &str = "sdl-freerdp.exe";
 #[cfg(windows)]
 const HINT: &str = "";
 
-/// If it fails within this time, it has probably never shown anything.
+/// If it fails within this time without a picture, it could not show the app.
 const STARTUP: Duration = Duration::from_secs(2);
 
 /// Its exit statuses for a login that did not work, from `xfreerdp.h`:
@@ -104,7 +108,12 @@ impl FreeRdp {
     }
 
     /// Connects to `local` and shows the session until the user leaves it.
-    async fn run(&self, connection: &Connection, local: SocketAddr) -> Result<(), ViewError> {
+    async fn run(
+        &self,
+        connection: &Connection,
+        local: SocketAddr,
+        is_shown: &AtomicBool,
+    ) -> Result<(), ViewError> {
         let (mut command, details, login) = self.prepare(connection).await?;
         command
             .arg("/args-from:stdin")
@@ -140,8 +149,10 @@ impl FreeRdp {
         {
             return Err(ViewError::LoginRefused);
         }
-        // It also reports failure when a session that worked has ended.
-        if !status.success() && started.elapsed() < STARTUP {
+        // It also reports failure when a session that worked has ended, for example because
+        // another program shows the app now.
+        let has_worked = is_shown.load(Ordering::Relaxed) || started.elapsed() >= STARTUP;
+        if !status.success() && !has_worked {
             let hint = "Set RUST_LOG=roamer_core=debug to see why";
             let text = format!("{PROGRAM} could not show the app ({status}). {hint}");
             return Err(ViewError::Viewer(text));
@@ -167,7 +178,13 @@ impl Viewer for FreeRdp {
         connection: &Connection,
         shown: OnShown,
     ) -> Result<(), ViewError> {
-        let run = |local| self.run(connection, local);
+        let is_shown = Arc::new(AtomicBool::new(false));
+        let mark = is_shown.clone();
+        let shown = Box::new(move || {
+            mark.store(true, Ordering::Relaxed);
+            shown();
+        });
+        let run = |local| self.run(connection, local, &is_shown);
         through_local_port(client, session, shown, run).await
     }
 }
