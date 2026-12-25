@@ -42,6 +42,10 @@ if [ $# -eq 0 ]; then
 		set -- "$@" window owner setup stream-desk stream-snap host-stream-snap late-stream-use late-stream-play
 	fi
 fi
+if [[ -n ${WINDOWS:-} && " $* " == *" stream-snap "* ]]; then
+	echo "stream-snap needs Windows itself to snap windows, and Wine does not. Try host-stream-snap." >&2
+	exit 2
+fi
 [ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
 cargo build -q -p roamer-cli -p roamer-viewer "${gui[@]}"
 dev/compositor/build.sh build -q -p roamer-compositor -p roamer-test-desk
