@@ -277,10 +277,10 @@ def edges(it, run, Shown, passed, code, rdp):
     free = is_free(size, middle)
 
     def drag_back(what):
-        if not rdp:
+        if not (rdp and screen.wine):
             return it.drag(what, middle, free)
-        # FreeRDP takes hold of the window where the pointer is when it hears of the drag. A
-        # pointer that is fast by then stays ahead of the window by a step or two.
+        # FreeRDP for Windows takes hold of the window where the pointer is when it hears of the
+        # drag. A pointer that is fast by then stays ahead of the window by a step or two.
         it.press()
         it.creep()
         end = time.time() + 5
