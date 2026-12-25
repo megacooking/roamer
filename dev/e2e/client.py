@@ -37,6 +37,8 @@ started = []
 class Shown:
     """A `roamer launch` or `connect` that is still running."""
 
+    id = None  # until it says one
+
     def __init__(self, *arguments):
         print(f"$ roamer {' '.join(arguments)} &", flush=True)
         self.start([*CLI, *arguments])
@@ -1146,7 +1148,11 @@ except BaseException:
     screen.shot("failed")
     ask("logs")
     for one in started:
-        if one.process.poll() not in (None, 0) and not one.process.stdout.closed:
+        if WINDOWS:
+            while select.select([one.console], [], [], 0)[0] and one.read():
+                pass
+            print(f"{one.id} has the exit status {one.process.poll()} and has said: {one.text}", flush=True)
+        elif one.process.poll() not in (None, 0) and not one.process.stdout.closed:
             print(f"{one.id} ended with {one.process.returncode}: {one.end()}", flush=True)
     raise
 print("ALL PASSED")
