@@ -164,6 +164,12 @@ class Screen(Waiting):
         return found
 
     @again
+    def keyboard(self):
+        """The title of the window that gets what is typed."""
+        window = self.d.get_input_focus().focus
+        return "" if isinstance(window, int) else window.get_wm_name() or ""
+
+    @again
     def shape(self):
         """How much of the one app window xfreerdp3 shows."""
         found = []

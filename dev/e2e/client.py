@@ -565,7 +565,11 @@ def play():
         assert 2000 - lost <= way <= 2000, way
         passed(f"{name}: the game still has the pointer after connecting again")
         turned(name, "Escape")
-        screen.wait_for(titled(f"Game {name}"), "the window is back")
+        is_window = titled(f"Game {name}")
+        # FreeRDP for Windows loses what is typed while it changes its windows. The game's one
+        # may be there all the time, but gets the keyboard only at the end.
+        is_back = lambda windows: is_window(windows) and (not WINDOWS or f"Game {name}" in screen.keyboard())
+        screen.wait_for(is_back, "the window is back")
         still = turned(name, "a")
         screen.push(3, 0, 20)
         assert turned(name, "a") == still
