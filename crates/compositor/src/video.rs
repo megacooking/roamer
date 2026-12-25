@@ -47,6 +47,9 @@ const SMALL: i32 = 640 * 480;
 /// same time. One core alone is hardly fast enough for a game in 1080p at 60 Hz.
 const TALL: i32 = 720;
 const SLICES: i32 = 4;
+/// How long a picture of a constant quality may go over the highest bitrate. It is just
+/// enough for a whole window with text, which must look good from the first picture on.
+const QUALITY_BUFFER: i64 = 200;
 
 /// Calls a function of FFmpeg that returns a negative number if it fails.
 macro_rules! check {
@@ -160,6 +163,8 @@ pub enum Backend {
         device: Device,
         /// Intel has a fast encoder with fewer features, and newer GPUs have only that.
         low_power: bool,
+        /// Not every driver knows a constant quality with a highest bitrate.
+        is_capped: bool,
     },
     Nvenc,
     Software,
@@ -185,11 +190,19 @@ impl Backend {
         match choice {
             Choice::Vaapi => {
                 let path = gpu?;
-                let open = |low_power| {
+                let open = |low_power, is_capped| {
                     let device = Device::open(path)?;
-                    Self::Vaapi { device, low_power }.tried(settings)
+                    let it = Self::Vaapi {
+                        device,
+                        low_power,
+                        is_capped,
+                    };
+                    it.tried(settings)
                 };
-                open(true).or_else(|_| open(false))
+                open(true, true)
+                    .or_else(|_| open(false, true))
+                    .or_else(|_| open(true, false))
+                    .or_else(|_| open(false, false))
             }
             Choice::Nvenc => gpu.and_then(|_| Self::Nvenc.tried(settings)),
             Choice::X264 => Self::Software.tried(settings),
@@ -215,6 +228,18 @@ impl Backend {
         }
     }
 
+    /// The highest bitrate for a constant quality, if the encoder can keep to one.
+    fn cap(&self, settings: &Settings) -> Option<i64> {
+        let can = match self {
+            Self::Vaapi { is_capped, .. } => *is_capped,
+            Self::Nvenc => true,
+            // Its first picture would look worse.
+            Self::Software => false,
+        };
+        let is_wanted = settings.rate_control == RateControl::Quality;
+        (can && is_wanted).then(|| i64::from(settings.max_bitrate) * 1000)
+    }
+
     /// What this encoder calls the settings, and what makes one picture come out for each
     /// that goes in.
     fn options(&self, settings: &Settings) -> Vec<(&'static str, String)> {
@@ -228,12 +253,16 @@ impl Backend {
             Switch::On => Some("1"),
         };
         match self {
-            Self::Vaapi { low_power, .. } => {
+            Self::Vaapi {
+                low_power,
+                is_capped,
+                ..
+            } => {
                 set("low_power", if *low_power { "1" } else { "0" });
                 set("async_depth", "1");
                 match settings.rate_control {
                     RateControl::Quality => {
-                        set("rc_mode", "CQP");
+                        set("rc_mode", if *is_capped { "QVBR" } else { "CQP" });
                         set("qp", &qp);
                     }
                     RateControl::Constant => set("rc_mode", "CBR"),
@@ -259,8 +288,8 @@ impl Backend {
                 set("delay", &delay.to_string());
                 match settings.rate_control {
                     RateControl::Quality => {
-                        set("rc", "constqp");
-                        set("qp", &qp);
+                        set("rc", "vbr");
+                        set("cq", &qp);
                     }
                     RateControl::Constant => set("rc", "cbr"),
                     RateControl::Variable => set("rc", "vbr"),
@@ -564,6 +593,18 @@ impl Encoder {
                 }
                 if let Some(worst) = worst {
                     context.qmax = number(worst);
+                }
+            }
+            if let Some(cap) = backend.cap(&settings) {
+                // NVENC would take this as the usual one.
+                context.bit_rate = if uploads.is_some() { cap } else { 0 };
+                context.rc_max_rate = cap;
+                let buffer = i32::try_from(cap * QUALITY_BUFFER / 1000).unwrap_or(i32::MAX);
+                context.rc_buffer_size = buffer;
+                context.rc_initial_buffer_occupancy = buffer;
+                if uploads.is_some() {
+                    // Intel would look better than was asked for, with all bits that it gets.
+                    context.qmin = number(settings.qp);
                 }
             }
             if settings.references > 0 {
@@ -1156,6 +1197,53 @@ mod tests {
                 println!("{backend}, {rate} pictures: {kbit} kbit in a second");
                 assert!((2000..5000).contains(&kbit), "{backend}, {rate}: {kbit}");
             }
+        }
+    }
+
+    /// With small squares, as the grass and the leaves of a game. A part of them changes.
+    #[test]
+    fn a_gpu_keeps_a_constant_quality_below_the_highest_bitrate() {
+        let gpu = first_gpu();
+        let size = Size::from((640, 512));
+        let whole = Rectangle::from_size(size);
+        let mut noise = 1_u32;
+        let mut square = || {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            noise.to_le_bytes()[3] / 2
+        };
+        let mut squares: Vec<_> = (0..80 * 64).map(|_| square()).collect();
+        let pictures = [(); 180].map(|()| {
+            for changed in squares.iter_mut().step_by(4) {
+                *changed = square();
+            }
+            squares.rotate_left(1);
+            squares.clone()
+        });
+        let paint = |squares: &[u8]| {
+            let pixels = (0..512 * 640).map(|at| squares[at / 640 / 8 * 80 + at % 640 / 8]);
+            pixels.flat_map(|it| [it, it, it, 255]).collect::<Vec<_>>()
+        };
+        for choice in [Choice::Vaapi, Choice::Nvenc] {
+            let kbit = |most: &str| {
+                let settings = with(&[("max-bitrate", most)]);
+                let backend = Backend::open(choice, gpu.as_deref(), &settings).ok()?;
+                let encoder = Encoder::new(&backend, &settings, 60, whole, size, Shows::Colors);
+                let mut encoder = encoder.unwrap();
+                let mut canvas = Canvas::default();
+                canvas.resize(size);
+                let mut bytes = 0;
+                for (number, squares) in pictures.iter().enumerate() {
+                    canvas.write(whole, &paint(squares));
+                    let video = encoder.encode(&canvas, &[whole]).unwrap();
+                    bytes += if number < 60 { 0 } else { video.len() };
+                }
+                Some(bytes * 8 / 1000 / 2)
+            };
+            let Some(free) = kbit("500000") else { continue };
+            let most = free / 3;
+            let kept = kbit(&most.to_string()).unwrap();
+            println!("{choice:?}: {free} kbit in a second, and {kept} with at most {most}");
+            assert!(kept < most * 6 / 5, "{choice:?}: {kept} of {most}");
         }
     }
 }

@@ -127,21 +127,23 @@ window always looks for encoders with `--gpu auto`.
 
 ## Set up the video encoder
 
-The defaults suit a fast network at home. To change how the encoder works:
+The defaults suit a network at home, also a wireless one. A game that moves a lot gets up
+to 30 Mbit/s, and text looks as good as without that limit. On a cable, `--max-bitrate
+60000` makes games look better. To change how the encoder works:
 
 ```sh
 roamer agent encoder                                              # what is set now
-roamer agent encoder --rate-control constant --bitrate 20000      # 20 Mbit/s
+roamer agent encoder --max-bitrate 15000                          # for a slow network
 roamer agent encoder --preset slow --qp 20                        # looks better
 roamer agent encoder --reset                                      # back to the defaults
 ```
 
 | Setting | Default | What it does |
 |---|---|---|
-| `--rate-control` | `quality` | `quality` gives every picture the bits that it needs. `constant` and `variable` keep to a bitrate |
+| `--rate-control` | `quality` | `quality` gives every picture the bits that it needs, but with a GPU no more than `--max-bitrate`. `constant` and `variable` keep to a bitrate |
 | `--qp` | 23 | The quality, from 1 to 51. Lower looks better and takes more bits |
 | `--bitrate` | 20000 | In kbit/s, for each window |
-| `--max-bitrate` | 40000 | In kbit/s, for `variable` |
+| `--max-bitrate` | 30000 | In kbit/s, for `quality` and `variable`. The CPU keeps to it only for `variable` |
 | `--buffer` | 100 | In milliseconds. How long a picture may go over the bitrate |
 | `--min-qp`, `--max-qp` | 0, 51 | The best and the worst quality, for a bitrate |
 | `--preset` | `automatic` | From `slowest` to `fastest`. Automatic is `faster` with NVENC, `fastest` with x264, and what the driver takes with VAAPI |

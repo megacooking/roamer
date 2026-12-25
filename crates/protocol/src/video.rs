@@ -12,7 +12,8 @@ use serde_json::Value;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RateControl {
-    /// Every picture looks equally good, and takes the bits that it needs.
+    /// Every picture looks equally good, and takes the bits that it needs. A GPU on Linux
+    /// keeps to the highest bitrate, too.
     #[default]
     Quality,
     Constant,
@@ -121,7 +122,8 @@ impl Default for Settings {
             // This shows a little loss.
             qp: 23,
             bitrate: 20_000,
-            max_bitrate: 40_000,
+            // Leaves room on a usual wireless network, also for the data that repairs.
+            max_bitrate: 30_000,
             buffer: 100,
             min_qp: BEST,
             max_qp: WORST,
@@ -168,6 +170,13 @@ pub struct Setting {
 
 const BITRATES: &[RateControl] = &[RateControl::Constant, RateControl::Variable];
 
+const MAX_BITRATE_HELP: &str = if cfg!(windows) {
+    "In kbit/s, for moments with much to show"
+} else {
+    "In kbit/s, for moments with much to show, such as a game. The CPU keeps to it only with \
+     a variable bitrate"
+};
+
 /// Media Foundation takes no more than 2.
 const MOST_B_FRAMES: u32 = if cfg!(windows) { 2 } else { 4 };
 
@@ -176,8 +185,13 @@ const SETTINGS: &[Setting] = &[
     Setting {
         name: "rate-control",
         title: "Rate control",
-        help: "Constant quality takes the bits that each picture needs. The others keep to a \
-               bitrate, for a slow network",
+        help: if cfg!(windows) {
+            "Constant quality takes the bits that each picture needs. The others keep to a \
+             bitrate, for a slow network"
+        } else {
+            "Constant quality takes the bits that each picture needs, but with a GPU no more \
+             than the highest bitrate. The others keep to a bitrate, for a slow network"
+        },
         kind: Kind::Choice(&[
             ("quality", "Constant quality"),
             ("constant", "Constant bitrate"),
@@ -208,12 +222,16 @@ const SETTINGS: &[Setting] = &[
     Setting {
         name: "max-bitrate",
         title: "Highest bitrate",
-        help: "In kbit/s, for moments with much to show",
+        help: MAX_BITRATE_HELP,
         kind: Kind::Number {
             from: 100,
             to: 500_000,
         },
-        only: &[RateControl::Variable],
+        only: if cfg!(windows) {
+            &[RateControl::Variable]
+        } else {
+            &[RateControl::Quality, RateControl::Variable]
+        },
         on_windows: true,
     },
     Setting {
@@ -456,7 +474,10 @@ impl Settings {
             self.coder = Coder::Cavlc;
         }
         self.b_frames = self.b_frames.min(MOST_B_FRAMES);
-        self.max_bitrate = self.max_bitrate.max(self.bitrate);
+        // The usual bitrate does not count for a constant quality.
+        if self.rate_control == RateControl::Variable {
+            self.max_bitrate = self.max_bitrate.max(self.bitrate);
+        }
         self.max_qp = self.max_qp.max(self.min_qp);
         self
     }
@@ -621,6 +642,8 @@ mod tests {
         assert_eq!(low.bitrates(), Some((20_000, 20_000)));
         assert_eq!(low.buffer_for(20_000), 2000);
         assert!(!setting("qp").counts(&low) && setting("bitrate").counts(&low));
+        let quality = with(&[("max-bitrate", "100")]).sound();
+        assert_eq!(quality.max_bitrate, 100, "below the usual bitrate");
     }
 
     #[test]
