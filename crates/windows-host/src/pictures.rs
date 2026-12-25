@@ -7,7 +7,7 @@ use roamer_protocol::{
     stream::{self, Area, Video},
     video::{Changes, Codec, Settings},
 };
-use roamer_windows_desktop::h264::Encoder;
+use roamer_windows_desktop::video::Encoder;
 use tracing::warn;
 use yuv::{
     BufferStoreMut, YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix,

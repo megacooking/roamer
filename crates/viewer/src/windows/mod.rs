@@ -23,7 +23,7 @@ use roamer_protocol::{
     stream::{self, Area, Content, Edge, FRAME_COLOR, FRAME_WIDTH, Hello, Mode, Screen, ToHost},
     video::Codec,
 };
-use roamer_windows_desktop::{clipboard::Clipboard, h264};
+use roamer_windows_desktop::{clipboard::Clipboard, video};
 use tracing::{debug, warn};
 
 use self::native::{Helper, Pointer, Refreshes, Spec};
@@ -48,18 +48,22 @@ const LEFT: u32 = 0x110;
 /// No screen is larger.
 const LARGEST: i32 = 16384;
 
-pub struct Decoder(h264::Decoder);
+pub struct Decoder {
+    it: video::Decoder,
+    codec: Codec,
+    place: Place,
+}
 
 impl Decoder {
-    pub fn new(codec: Codec, place: Place) -> Option<Self> {
-        let is_known = (codec, place) == (Codec::H264, Place::Cpu);
-        is_known.then(h264::Decoder::new).flatten().map(Self)
+    pub fn new(codec: Codec, place: Place, size: (u16, u16)) -> Option<Self> {
+        let it = video::Decoder::new(codec, place == Place::Gpu, size)?;
+        Some(Self { it, codec, place })
     }
 }
 
 impl Decode for Decoder {
     fn decode(&mut self, data: &[u8]) -> Result<Option<Decoded<'_>>, Broken> {
-        let Some(picture) = self.0.decode(data) else {
+        let Some(picture) = self.it.decode(data).map_err(|_| Broken)? else {
             return Ok(None);
         };
         let [brightness, colors] = picture.planes.map(|plane| (plane, picture.stride));
@@ -71,7 +75,10 @@ impl Decode for Decoder {
     }
 
     fn name(&self) -> String {
-        "H.264 on the CPU".into()
+        match self.place {
+            Place::Gpu => format!("{} on the graphics card, with Direct3D", self.codec),
+            Place::Cpu => format!("{} on the CPU", self.codec),
+        }
     }
 }
 
@@ -262,7 +269,7 @@ thread_local! {
 /// Whether this desktop can show the windows.
 pub fn check() -> anyhow::Result<()> {
     Helper::new().context("there is no desktop")?;
-    let decoder = Decoder::new(Codec::H264, Place::Cpu).map(drop);
+    let decoder = Decoder::new(Codec::H264, Place::Cpu, (64, 64)).map(drop);
     decoder.context("it shows apps as video, which needs the Media Feature Pack of Windows")
 }
 

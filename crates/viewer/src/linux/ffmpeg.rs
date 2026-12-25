@@ -212,7 +212,8 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    pub fn new(codec: Codec, place: Place) -> Option<Self> {
+    /// FFmpeg finds out the size on its own.
+    pub fn new(codec: Codec, place: Place, _size: (u16, u16)) -> Option<Self> {
         let ffmpeg = ffmpeg()?;
         let card = match place {
             Place::Gpu => Some(card(ffmpeg)?),

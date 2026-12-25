@@ -51,7 +51,11 @@ const SMOOTH: Duration = Duration::from_millis(8);
 /// A driver that needs longer is stuck. A graphics card that sleeps takes a second.
 const PATIENCE: Duration = Duration::from_secs(4);
 
-const SIZE: (usize, usize) = (1920, 1088);
+/// `CREATE_NO_WINDOW`. Otherwise a console may show for a moment.
+#[cfg(windows)]
+const NO_WINDOW: u32 = 0x0800_0000;
+
+const SIZE: (u16, u16) = (1920, 1088);
 /// Two pictures of each codec, made by `samples/make.sh`.
 const SAMPLES: [(Codec, [&[u8]; 2]); 3] = [
     (
@@ -151,7 +155,7 @@ impl FromStr for Tested {
 /// Fails if a picture comes late or wrong.
 fn try_samples(codec: Codec, place: Place) -> Option<Tested> {
     let (_, samples) = SAMPLES.iter().find(|it| it.0 == codec)?;
-    let mut decoder = Decoder::new(codec, place)?;
+    let mut decoder = Decoder::new(codec, place, SIZE)?;
     let mut times = Vec::new();
     for round in 0..4 {
         let began = Instant::now();
@@ -174,7 +178,7 @@ fn try_samples(codec: Codec, place: Place) -> Option<Tested> {
 
 fn shows_sample(picture: &Picture<'_>, is_turned: bool) -> bool {
     let near = |is: Option<&u8>, should: u8| is.is_some_and(|is| is.abs_diff(should) < 6);
-    let (width, height) = SIZE;
+    let (width, height) = (usize::from(SIZE.0), usize::from(SIZE.1));
     let is_right = |(band, colors): (usize, &[u8; 3])| {
         let band = if is_turned { 3 - band } else { band };
         // In the middle, and close to each corner.
@@ -225,7 +229,10 @@ pub fn decoders() -> &'static Decoders {
 }
 
 fn ask() -> std::io::Result<String> {
-    let mut child = Command::new(std::env::current_exe()?)
+    let mut command = Command::new(std::env::current_exe()?);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, NO_WINDOW);
+    let mut child = command
         .arg("decoders")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -276,9 +283,9 @@ impl Decoders {
     }
 }
 
-/// Opens a decoder for a video.
-pub fn open(codec: Codec, place: Place) -> Option<Box<dyn Decode>> {
-    Some(Box::new(Decoder::new(codec, place)?))
+/// Opens a decoder for a video of this size.
+pub fn open(codec: Codec, place: Place, size: (u16, u16)) -> Option<Box<dyn Decode>> {
+    Some(Box::new(Decoder::new(codec, place, size)?))
 }
 
 #[cfg(test)]
@@ -287,7 +294,7 @@ mod tests {
 
     /// Brightness, blue and red of a picture without what is beyond its rows.
     fn planes(picture: &Picture<'_>) -> [Vec<u8>; 3] {
-        let (width, height) = SIZE;
+        let (width, height) = (usize::from(SIZE.0), usize::from(SIZE.1));
         let rows = |(plane, stride): (&[u8], usize), width: usize, height: usize| {
             let rows = plane.chunks(stride).take(height);
             rows.flat_map(|row| &row[..width]).copied().collect()
@@ -312,7 +319,7 @@ mod tests {
                     Some(it) => println!("{it}"),
                     None => println!("SKIPPED: {codec}, {place:?} does not work here"),
                 }
-                works.and_then(|_| Decoder::new(codec, place))
+                works.and_then(|_| Decoder::new(codec, place, SIZE))
             });
             // Not every Wine has it.
             let may_lack = cfg!(windows) || codec != Codec::H264;
@@ -331,7 +338,7 @@ mod tests {
 
     #[test]
     fn what_is_no_video_breaks_or_shows_nothing() {
-        let mut decoder = Decoder::new(Codec::H264, Place::Cpu).unwrap();
+        let mut decoder = Decoder::new(Codec::H264, Place::Cpu, SIZE).unwrap();
         assert!(!matches!(decoder.decode(b"no video"), Ok(Some(_))));
     }
 

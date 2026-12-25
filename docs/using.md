@@ -126,7 +126,8 @@ Both sides need the same version of Roamer Stream, so update them together.
 On Linux, the graphics card decodes the video of large windows if it can, with VAAPI (Intel
 and AMD) or NVDEC (NVIDIA). For Intel and AMD, FFmpeg needs a driver: `vainfo` says whether
 there is one, and on Debian it is `intel-media-va-driver` or `mesa-va-drivers`. The CPU does
-the rest, and everything if the graphics card stops working. On Windows, the CPU decodes.
+the rest, and everything if the graphics card stops working. On Windows, the graphics card
+decodes only HEVC and AV1, and the CPU H.264.
 
 `roamer-viewer decoders` lists the codecs that work here, where, and how long a picture
 takes. A host sends only what is in this list, or H.264. If the picture is wrong, set the
@@ -134,10 +135,14 @@ variable `ROAMER_DECODER` to `cpu`, and only the CPU decodes. With `gpu`, the gr
 also takes small windows:
 
 ```sh
-ROAMER_DECODER=cpu roamer launch HOST APP
+ROAMER_DECODER=cpu roamer launch HOST APP                      # Linux
+$env:ROAMER_DECODER = 'cpu'; roamer launch HOST APP            # PowerShell
 ```
 
-With `RUST_LOG=roamer_core=debug`, `roamer` says for each window what decodes it.
+The window reads the variable when it starts. For that, set it for your whole account.
+
+With `RUST_LOG=roamer_core=debug` and `ROAMER_LOG=info`, `roamer` says for each window what
+decodes it.
 
 ## The GUI
 

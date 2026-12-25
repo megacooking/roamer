@@ -145,7 +145,7 @@ fn screens(globals: &GlobalList, handle: &QueueHandle<App>) -> BTreeMap<u32, Scr
 pub fn check() -> anyhow::Result<()> {
     let (nobody, _) = mpsc::channel();
     connect(Out::new(nobody), Decoding::new(|| {})?, String::new())?;
-    let decoder = Decoder::new(Codec::H264, Place::Cpu).map(drop);
+    let decoder = Decoder::new(Codec::H264, Place::Cpu, (64, 64)).map(drop);
     decoder.context("it shows apps as video, which needs FFmpeg 5 to 9 (libavcodec)")
 }
 

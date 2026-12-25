@@ -313,6 +313,11 @@ it fails later, the viewer sends `Renew`, and the host begins the video again. I
 H.264 from then on if the CPU would have to decode a newer codec. A decoder that has given
 nothing after three pictures counts as broken.
 
+On Windows, H.264 on the CPU has shown real games well, and nothing else has run on a real
+Windows. A decoder there may work and still be slow, which nothing would notice. So the
+viewer never says that a newer codec is fast enough there, and a host uses one only if its
+owner has chosen it.
+
 **One picture for each refresh.** On a wireless network some pictures come late, and then
 several at once. The viewer draws the next one only when the screen has shown the last one.
 Up to two can wait. When all have come in time for two seconds, it leaves one out, so the
@@ -323,9 +328,9 @@ when it needs them. So one program works with FFmpeg 5 to 9 (libavcodec 59 to 63
 Without FFmpeg it cannot show anything, and `roamer` uses FreeRDP instead. It does the
 same if the host has nothing that encodes video.
 
-**On Windows** the same viewer uses what Windows has: Media Foundation for video,
-WASAPI for sound, and raw input for games. Each window of an app is a window of
-Windows with its own title bar.
+**On Windows** the same viewer uses what Windows has: Media Foundation for video, with
+Direct3D 11 if the graphics card decodes, WASAPI for sound, and raw input for games. Each
+window of an app is a window of Windows with its own title bar.
 
 A program can place its windows there. So the viewer tells the host which monitors there
 are, and the compositor can move and snap the windows, as with FreeRDP. A dragged window
@@ -337,7 +342,7 @@ window, with its keys for example. Resizing is left to Windows.
 **Unsafe code** of the viewer is in `linux/ffmpeg.rs`, `linux/sound.rs`,
 `linux/window.rs`, `windows/native.rs` and `windows/sound.rs`, for the libraries of the
 system and the memory that it shares with the desktop.
-`roamer-windows-desktop` has more in `h264.rs` and `clipboard.rs`.
+`roamer-windows-desktop` has more in `video.rs` and `clipboard.rs`.
 
 ### Known limits
 

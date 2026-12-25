@@ -1,4 +1,7 @@
-//! H.264 with Media Foundation, which comes with Windows.
+//! Video with Media Foundation, which comes with Windows.
+//!
+//! H.264 is always there. The decoders for HEVC and AV1 are extensions from the Microsoft
+//! Store, which many computers have from their maker.
 //!
 //! The editions of Windows with an N in their name lack it, until somebody installs the
 //! Media Feature Pack. So its library is loaded when it is needed, and without it there
@@ -14,10 +17,19 @@ use std::{
 };
 
 use libloading::Library;
-use roamer_protocol::video::{Coder, Outbox, Profile, RateControl, Settings};
+use roamer_protocol::video::{Codec, Coder, Outbox, Profile, RateControl, Settings};
 use tracing::{debug, info, warn};
 use windows::{
     Win32::{
+        Foundation::HMODULE,
+        Graphics::{
+            Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+            Direct3D10::ID3D10Multithread,
+            Direct3D11::{
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+                ID3D11Device,
+            },
+        },
         Media::MediaFoundation::{
             CLSID_MSH264DecoderMFT, CLSID_MSH264EncoderMFT, CODECAPI_AVEncCommonBufferSize,
             CODECAPI_AVEncCommonMaxBitRate, CODECAPI_AVEncCommonMeanBitRate,
@@ -25,21 +37,27 @@ use windows::{
             CODECAPI_AVEncH264CABACEnable, CODECAPI_AVEncMPVDefaultBPictureCount,
             CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncNumWorkerThreads, CODECAPI_AVEncVideoEncodeQP,
             CODECAPI_AVEncVideoMaxNumRefFrame, CODECAPI_AVEncVideoMaxQP, CODECAPI_AVEncVideoMinQP,
-            CODECAPI_AVLowLatencyMode, ICodecAPI, IMFMediaBuffer, IMFMediaType, IMFSample,
-            IMFTransform, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
-            MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE,
-            MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
-            MF_MT_SUBTYPE, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX, MF_VERSION,
-            MFMediaType_Video, MFNominalRange_0_255, MFSTARTUP_LITE, MFT_MESSAGE_COMMAND_DRAIN,
-            MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-            MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_H264,
-            MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFVideoTransferMatrix_BT709,
+            CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate, IMFDXGIBuffer, IMFDXGIDeviceManager,
+            IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_E_TRANSFORM_NEED_MORE_INPUT,
+            MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE,
+            MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+            MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX,
+            MF_SA_D3D11_AWARE, MF_VERSION, MFMediaType_Video, MFNominalRange_0_255, MFSTARTUP_LITE,
+            MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_SORTANDFILTER,
+            MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+            MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER,
+            MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
+            MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+            MFVideoInterlace_Progressive, MFVideoTransferMatrix_BT709,
             eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_PeakConstrainedVBR,
             eAVEncCommonRateControlMode_Quality, eAVEncH264VProfile_Base, eAVEncH264VProfile_High,
             eAVEncH264VProfile_Main,
         },
         System::{
-            Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree,
+            },
             Variant::VARIANT,
         },
     },
@@ -50,10 +68,61 @@ type Make = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
 type MakeBuffer = unsafe extern "system" fn(u32, *mut *mut c_void) -> HRESULT;
 type Startup = unsafe extern "system" fn(u32, u32) -> HRESULT;
 
+type MakeManager = unsafe extern "system" fn(*mut u32, *mut *mut c_void) -> HRESULT;
+type Enumerate = unsafe extern "system" fn(
+    GUID,
+    MFT_ENUM_FLAG,
+    *const MFT_REGISTER_TYPE_INFO,
+    *const MFT_REGISTER_TYPE_INFO,
+    *mut *mut Option<IMFActivate>,
+    *mut u32,
+) -> HRESULT;
+
 struct Platform {
     media_type: Make,
     sample: Make,
     buffer: MakeBuffer,
+    manager: MakeManager,
+    enumerate: Enumerate,
+}
+
+impl Platform {
+    /// What this Windows has for a codec, best first.
+    fn find(&self, category: GUID, flags: MFT_ENUM_FLAG, codec: Codec) -> Vec<IMFActivate> {
+        let video = |format: GUID| MFT_REGISTER_TYPE_INFO {
+            guidMajorType: MFMediaType_Video,
+            guidSubtype: format,
+        };
+        let (coded, plain) = (video(format_of(codec)), video(MFVideoFormat_NV12));
+        let (from, to) = if category == MFT_CATEGORY_VIDEO_DECODER {
+            (coded, plain)
+        } else {
+            (plain, coded)
+        };
+        let flags = MFT_ENUM_FLAG(flags.0 | MFT_ENUM_FLAG_SORTANDFILTER.0);
+        let (mut list, mut count) = (null_mut(), 0);
+        // SAFETY: the pointers live long enough. If it works, the list has so many entries,
+        // and both they and the list are ours. Each entry is taken once.
+        unsafe {
+            let found = (self.enumerate)(category, flags, &from, &to, &mut list, &mut count);
+            if let Err(error) = found.ok() {
+                info!(%error, %codec, "could not look for it");
+                return Vec::new();
+            }
+            let entries = (0..count as usize).filter_map(|at| ptr::read(list.add(at)));
+            let entries = entries.collect();
+            CoTaskMemFree(Some(list.cast()));
+            entries
+        }
+    }
+}
+
+fn format_of(codec: Codec) -> GUID {
+    match codec {
+        Codec::H264 => MFVideoFormat_H264,
+        Codec::Hevc => MFVideoFormat_HEVC,
+        Codec::Av1 => MFVideoFormat_AV1,
+    }
 }
 
 /// Nothing if this Windows has no Media Foundation.
@@ -73,6 +142,8 @@ fn platform() -> Option<&'static Platform> {
                     media_type: *library.get("MFCreateMediaType").ok()?,
                     sample: *library.get("MFCreateSample").ok()?,
                     buffer: *library.get("MFCreateMemoryBuffer").ok()?,
+                    manager: *library.get("MFCreateDXGIDeviceManager").ok()?,
+                    enumerate: *library.get("MFTEnumEx").ok()?,
                 })
             }
         })
@@ -97,6 +168,55 @@ fn pair(first: u32, second: u32) -> u64 {
     u64::from(first) << 32 | u64::from(second)
 }
 
+/// Any thread may say this more than once. If it has said something else before, COM is
+/// ready, too.
+fn use_com() {
+    // SAFETY: takes no pointers.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+}
+
+struct Card(IMFDXGIDeviceManager);
+
+// SAFETY: the manager is made for use by several threads, and its device is protected.
+unsafe impl Send for Card {}
+// SAFETY: as above.
+unsafe impl Sync for Card {}
+
+/// The graphics card. One device is enough for all videos.
+fn card(platform: &Platform) -> Option<&'static Card> {
+    static CARD: OnceLock<Option<Card>> = OnceLock::new();
+    // SAFETY: the pointers live long enough, and the manager is of this type.
+    let open = || unsafe {
+        let mut device = None;
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )?;
+        let device: ID3D11Device = device.ok_or_else(Error::empty)?;
+        // The decoder and the copy of its pictures both use it.
+        let _ = device
+            .cast::<ID3D10Multithread>()?
+            .SetMultithreadProtected(true);
+        let mut token = 0;
+        let manager: IMFDXGIDeviceManager = made(|it| (platform.manager)(&mut token, it))?;
+        manager.ResetDevice(&device, token)?;
+        Result::Ok(Card(manager))
+    };
+    let found = CARD.get_or_init(|| {
+        let card = open();
+        card.inspect_err(|error| info!(%error, "no graphics card decodes video"))
+            .ok()
+    });
+    found.as_ref()
+}
+
 /// A decoder or an encoder.
 struct Transform {
     platform: &'static Platform,
@@ -110,17 +230,19 @@ const FRAME: i64 = 10_000_000 / 60;
 impl Transform {
     fn new(class: &GUID) -> Option<Self> {
         let platform = platform()?;
-        // SAFETY: a thread may say this more than once. If it has said something else
-        // before, COM is ready, too.
-        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        use_com();
         // SAFETY: the class makes objects of this type.
         let it = unsafe { CoCreateInstance(class, None, CLSCTX_INPROC_SERVER) };
         let it = it.inspect_err(|error| info!(%error, "there is no video"));
-        Some(Self {
+        Some(Self::from(platform, it.ok()?))
+    }
+
+    fn from(platform: &'static Platform, it: IMFTransform) -> Self {
+        Self {
             platform,
-            it: it.ok()?,
+            it,
             time: 0,
-        })
+        }
     }
 
     fn media_type(&self, format: &GUID) -> Result<IMFMediaType> {
@@ -172,6 +294,11 @@ impl Transform {
 
     /// Takes one result, if there is one.
     fn take(&self) -> Result<Vec<u8>> {
+        self.take_from(false)
+    }
+
+    /// If it has to come from the graphics card, anything else is an error.
+    fn take_from(&self, needs_card: bool) -> Result<Vec<u8>> {
         // SAFETY: the structures are filled as the documentation says. What the
         // transform puts into them is taken out again and dropped.
         unsafe {
@@ -192,9 +319,14 @@ impl Transform {
             drop(ManuallyDrop::into_inner(output.pEvents));
             let sample = ManuallyDrop::into_inner(output.pSample);
             done?;
-            let buffer = sample
-                .ok_or_else(Error::empty)?
-                .ConvertToContiguousBuffer()?;
+            let sample = sample.ok_or_else(Error::empty)?;
+            if needs_card {
+                // Without a driver for it, the decoder goes on without the graphics card.
+                sample.GetBufferByIndex(0)?.cast::<IMFDXGIBuffer>()?;
+            }
+            // For a picture of the graphics card, locking this copies it, without any
+            // space after the rows.
+            let buffer = sample.ConvertToContiguousBuffer()?;
             let (mut start, mut length) = (null_mut(), 0);
             buffer.Lock(&mut start, None, Some(&mut length))?;
             let data = std::slice::from_raw_parts(start, length as usize).to_vec();
@@ -213,38 +345,77 @@ pub struct Picture<'a> {
     pub stride: usize,
 }
 
+/// The data is broken, or the decoder is.
+#[derive(Debug)]
+pub struct Broken;
+
 pub struct Decoder {
     transform: Transform,
+    codec: Codec,
+    on_gpu: bool,
     size: (usize, usize),
     stride: usize,
     last: Vec<u8>,
 }
 
 impl Decoder {
-    pub fn new() -> Option<Self> {
-        let mut it = Self {
-            transform: Transform::new(&CLSID_MSH264DecoderMFT)?,
-            size: (0, 0),
-            stride: 0,
-            last: Vec::new(),
+    /// The size is that of the video. Not all decoders find it out.
+    pub fn new(codec: Codec, on_gpu: bool, size: (u16, u16)) -> Option<Self> {
+        use_com();
+        let make = |transform: Option<Transform>| {
+            let mut it = Self {
+                transform: transform?,
+                codec,
+                on_gpu,
+                size: (0, 0),
+                stride: 0,
+                last: Vec::new(),
+            };
+            let ready = it.prepare(size);
+            ready
+                .inspect_err(|error| info!(%error, %codec, on_gpu, "there is no decoder"))
+                .ok()?;
+            Some(it)
         };
-        let ready = it.prepare();
-        ready
-            .inspect_err(|error| info!(%error, "there is no video"))
-            .ok()?;
-        Some(it)
+        if codec == Codec::H264 {
+            return make(Transform::new(&CLSID_MSH264DecoderMFT));
+        }
+        let platform = platform()?;
+        // Those of Windows also use the graphics card in this way.
+        let found = platform.find(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SYNCMFT, codec);
+        if found.is_empty() {
+            info!(%codec, "Windows lacks the extension that decodes it");
+        }
+        // SAFETY: the entries make transforms.
+        let mut found = found
+            .iter()
+            .filter_map(|it| unsafe { it.ActivateObject() }.ok());
+        found.find_map(|it| make(Some(Transform::from(platform, it))))
     }
 
-    fn prepare(&mut self) -> Result<()> {
+    fn prepare(&mut self, size: (u16, u16)) -> Result<()> {
         let transform = &self.transform;
-        // SAFETY: the pointers live long enough.
+        // SAFETY: the pointers live long enough, and the message takes the manager.
         unsafe {
+            let attributes = transform.it.GetAttributes()?;
             // Otherwise it holds pictures back.
-            transform
-                .it
-                .GetAttributes()?
-                .SetUINT32(&MF_LOW_LATENCY, 1)?;
-            let input = transform.media_type(&MFVideoFormat_H264)?;
+            attributes.SetUINT32(&MF_LOW_LATENCY, 1)?;
+            if self.on_gpu {
+                attributes
+                    .GetUINT32(&MF_SA_D3D11_AWARE)
+                    .ok()
+                    .filter(|knows| *knows != 0)
+                    .ok_or_else(Error::empty)?;
+                let card = card(transform.platform).ok_or_else(Error::empty)?;
+                let manager = card.0.as_raw() as usize;
+                transform
+                    .it
+                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager)?;
+            }
+            let input = transform.media_type(&format_of(self.codec))?;
+            if self.codec != Codec::H264 {
+                input.SetUINT64(&MF_MT_FRAME_SIZE, pair(size.0.into(), size.1.into()))?;
+            }
             transform.it.SetInputType(0, &input, 0)?;
         }
         self.choose_output()?;
@@ -274,37 +445,40 @@ impl Decoder {
         Err(Error::empty())
     }
 
-    /// Gives nothing if the data is broken.
-    pub fn decode(&mut self, data: &[u8]) -> Option<Picture<'_>> {
-        let put = self.transform.put(data);
-        put.inspect_err(|error| debug!(%error, "the video is broken"))
-            .ok()?;
+    /// Gives nothing if it waits for more.
+    pub fn decode(&mut self, data: &[u8]) -> std::result::Result<Option<Picture<'_>>, Broken> {
+        let broken = |error: Error| {
+            debug!(%error, "the video is broken");
+            Broken
+        };
+        self.transform.put(data).map_err(broken)?;
         let mut is_new = false;
         loop {
-            match self.transform.take() {
+            match self.transform.take_from(self.on_gpu) {
                 // If there are several, only the last one counts.
                 Ok(data) => (self.last, is_new) = (data, true),
                 Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => break,
                 Err(error) if error.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    self.choose_output().ok()?;
+                    self.choose_output().map_err(broken)?;
                 }
-                Err(error) => {
-                    debug!(%error, "the video is broken");
-                    return None;
-                }
+                Err(error) => return Err(broken(error)),
             }
         }
         let (width, height) = self.size;
         let brightness = self.stride * height;
         let is_whole = self.stride >= width && self.last.len() >= brightness + brightness / 2;
-        (is_new && is_whole && brightness > 0).then(|| {
-            let (first, second) = self.last.split_at(brightness);
-            Picture {
-                size: self.size,
-                planes: [first, second],
-                stride: self.stride,
-            }
-        })
+        if !is_new {
+            return Ok(None);
+        }
+        if !is_whole || brightness == 0 {
+            return Err(Broken);
+        }
+        let (first, second) = self.last.split_at(brightness);
+        Ok(Some(Picture {
+            size: self.size,
+            planes: [first, second],
+            stride: self.stride,
+        }))
     }
 }
 
@@ -534,7 +708,7 @@ mod tests {
         let (width, height) = (320_usize, 240_usize);
         let (Some(mut encoder), Some(mut decoder)) = (
             Encoder::new((320, 240), 60, &Settings::default()),
-            Decoder::new(),
+            Decoder::new(Codec::H264, false, (320, 240)),
         ) else {
             return eprintln!("there is no H.264 here");
         };
@@ -544,7 +718,7 @@ mod tests {
             let mut picture = vec![brightness(number); width * height];
             picture.extend(vec![128; width * height / 2]);
             let video = encoder.encode(&picture).expect("a video");
-            let Some(it) = decoder.decode(&video) else {
+            let Some(it) = decoder.decode(&video).expect("a whole video") else {
                 late += 1;
                 continue;
             };
@@ -555,7 +729,26 @@ mod tests {
         }
         // Some give each picture only with the next one.
         assert!(late <= 1, "{late} did not come");
-        assert!(decoder.decode(b"no video").is_none());
+        assert!(!matches!(decoder.decode(b"no video"), Ok(Some(_))));
+    }
+
+    /// Only H.264 is in every Windows, so the others cannot be asked for here.
+    #[test]
+    fn windows_lists_a_decoder_that_opens() {
+        use_com();
+        let Some(platform) = platform() else {
+            return eprintln!("there is no Media Foundation here");
+        };
+        let flags = MFT_ENUM_FLAG_SYNCMFT;
+        let found = platform.find(MFT_CATEGORY_VIDEO_DECODER, flags, Codec::H264);
+        if found.is_empty() {
+            return eprintln!("there is no H.264 here");
+        }
+        // SAFETY: the entry makes a transform.
+        let it: IMFTransform = unsafe { found[0].ActivateObject() }.expect("a transform");
+        let transform = Transform::from(platform, it);
+        transform.media_type(&MFVideoFormat_H264).unwrap();
+        println!("a graphics card: {}", card(platform).is_some());
     }
 
     /// Wine ignores most of them, so this only shows that none of them breaks something.

@@ -5,7 +5,8 @@ needs no administrator, and the setup undoes itself.
 
 **What has been tested.** `roamer.exe`, the viewer and FreeRDP have run the tests of
 the Linux client in Wine: menus, dialogs, the clipboard, sound, games, connecting
-again and saved passwords. Wine is not Windows. The window of Roamer has only been
+again and saved passwords. Wine is not Windows. It has no HEVC, no AV1 and no graphics card
+that decodes, so [none of that has ever run](#hevc-and-av1). The window of Roamer has only been
 opened on Windows Server, by the CI. Go through [Check it](#check-it) once before you
 rely on it.
 
@@ -28,6 +29,23 @@ downloads, and uses no others.
 
 [Pair](using.md#pair) and [use](using.md#use) it as on Linux. The
 commands are the same.
+
+## HEVC and AV1
+
+A Linux host can send games as HEVC or AV1, which look better on a slow network. **This has
+never run on a real Windows**, so a host uses H.264 for Windows clients unless its owner
+[chooses another codec](linux-host.md#hevc-and-av1).
+
+Windows decodes H.264 on its own. For the others it needs an extension from the Microsoft
+Store. Many computers already have them:
+
+- [AV1 Video Extension](https://apps.microsoft.com/detail/9MVZQVXJBQ9V)
+- HEVC Video Extensions. It may cost a little.
+
+Without the extension, or if a decoder fails or shows wrong colors in a test, the host sends
+H.264. `roamer-viewer decoders`, next to `roamer.exe`, shows what works. The graphics card
+decodes these two, and [`ROAMER_DECODER`](using.md#decoding-with-the-graphics-card) turns
+that off.
 
 ## By hand
 
@@ -97,6 +115,43 @@ Do these in order with a Linux host, and note everything that differs. Then do s
     apps stay, and no console window appears.**
 11. With a Windows host, run `roamer launch`, enter the password, and launch again.
     **It does not ask a second time.**
+
+### Check the decoders
+
+Nothing of this has run on a real Windows. Do it with a Linux host that has a GPU, and a
+game that you know well, such as Minecraft. On the host, `roamer agent encoder` says which
+codecs its GPU has.
+
+1. In PowerShell, go to `%LOCALAPPDATA%\Programs\Roamer` and run
+   `$env:ROAMER_LOG = 'debug'; .\roamer-viewer.exe decoders`. **It ends within 4 seconds**
+   and has a line such as `hevc gpu 2500 microseconds` for each newer codec that works. If
+   one is missing, the lines before say why. Install its extension, and run it again.
+2. Run it again after `$env:ROAMER_DECODER = 'gpu'`. **There is a line for `h264 gpu`, too.**
+   Then run `$env:ROAMER_DECODER = $null`.
+3. Set `$env:RUST_LOG = 'roamer_core=debug'` and `$env:ROAMER_LOG = 'info'`, and launch the
+   game with nothing changed on the host. **The log says `decodes H.264 on the CPU`, and the game is as smooth as
+   before.** Play for a minute, and note how it feels. This is what the others have to reach.
+4. On the host, run `roamer agent encoder --codec hevc`. End the game and launch it again.
+   **The log says `decodes HEVC on the graphics card, with Direct3D`.** Look at the colors
+   next to those on the host, turn around fast with the mouse, and play for five minutes.
+   **It is as smooth as in step 3, does not feel later, and grass looks sharper.**
+5. While it runs, open the Task Manager and look at the GPU. **The part Video Decode is
+   busy, and `roamer-viewer.exe` takes less of the CPU than in step 3.**
+6. Resize the window, open a menu, and launch a text editor as a second app. **Nothing is
+   shifted, has a green or black edge, or stays empty.**
+7. Press Win+Ctrl+Shift+B, which starts the driver of the graphics card again. **After a
+   moment the game goes on.** The log says `could not go on with`, and then
+   `decodes H.264 on the CPU`.
+8. Do steps 4 to 6 with `--codec av1`, if the host has it.
+9. Set `$env:ROAMER_DECODER = 'gpu'` and do steps 4 to 6 with `--codec h264`.
+10. Set `$env:ROAMER_DECODER = 'cpu'` and launch the game with `--codec hevc` on the host.
+    **It still shows.** It may be less smooth.
+11. Without the extension for HEVC, launch the game with `--codec hevc` on the host. **It
+    shows as H.264.**
+12. End with `roamer agent encoder --codec automatic` on the host.
+
+If something is wrong, `roamer agent encoder --codec h264` on the host brings back what
+worked. Please note the lines of step 1, the graphics card, and the version of Windows.
 
 ### Check the window
 

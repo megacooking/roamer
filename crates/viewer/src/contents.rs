@@ -56,7 +56,7 @@ pub struct Contents {
 }
 
 type Places = fn(Codec, (u16, u16)) -> &'static [Place];
-type Open = fn(Codec, Place) -> Option<Box<dyn Decode>>;
+type Open = fn(Codec, Place, (u16, u16)) -> Option<Box<dyn Decode>>;
 
 impl Default for Contents {
     fn default() -> Self {
@@ -219,7 +219,7 @@ impl Contents {
             if *place == Place::Gpu && self.lost_gpu {
                 continue;
             }
-            let Some(mut decoder) = (self.open)(new.codec, *place) else {
+            let Some(mut decoder) = (self.open)(new.codec, *place, video.size) else {
                 continue;
             };
             video.waiting = [areas.to_vec()].into();
@@ -497,7 +497,7 @@ mod tests {
     fn that_breaks() -> Contents {
         Contents::new(
             |_, _| &[Place::Gpu, Place::Cpu],
-            |_, place| fake(place, if place == Place::Gpu { 2 } else { 9 }),
+            |_, place, _| fake(place, if place == Place::Gpu { 2 } else { 9 }),
         )
     }
 
@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn a_codec_that_nothing_decodes_is_given_up() {
-        let mut contents = Contents::new(|_, _| &[Place::Cpu], |_, _| None);
+        let mut contents = Contents::new(|_, _| &[Place::Cpu], |_, _, _| None);
         assert!(!take(&mut contents, Codec::Hevc, 0, true));
         assert_eq!(contents.renew.take(), Some(Some(Codec::Hevc)));
         // There is nothing else to ask for.
@@ -556,7 +556,7 @@ mod tests {
 
     #[test]
     fn a_broken_video_begins_again_but_not_for_ever() {
-        let mut contents = Contents::new(|_, _| &[Place::Cpu], |_, place| fake(place, 1));
+        let mut contents = Contents::new(|_, _| &[Place::Cpu], |_, place, _| fake(place, 1));
         for round in 0..5 {
             assert!(take(&mut contents, Codec::H264, 0, true));
             assert!(!take(&mut contents, Codec::H264, 1, false));
