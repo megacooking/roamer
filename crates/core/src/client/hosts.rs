@@ -1,14 +1,18 @@
 //! The hosts this client is paired with.
 
-use std::{collections::BTreeMap, net::Ipv6Addr, path::Path};
+use std::{collections::BTreeMap, fs::File, net::Ipv6Addr, path::Path};
 
 use roamer_protocol::{
     files::PrivateDirectory,
     identity::{Fingerprint, Identity},
 };
+use roamer_setup::Shortcuts;
 use serde::{Deserialize, Serialize};
 
-use crate::{client::viewer::Backend, state::StoreError};
+use crate::{
+    client::viewer::Backend,
+    state::{Side, StoreError},
+};
 
 /// The UDP port that agents listen on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 47600;
@@ -27,19 +31,26 @@ pub struct Host {
 
 /// Paired hosts by the name the user gave them.
 #[derive(Debug, Clone)]
-pub struct Hosts(PrivateDirectory);
+pub struct Hosts {
+    files: PrivateDirectory,
+    /// The directory is the one that Roamer uses if nobody chooses another.
+    is_usual: bool,
+}
 
 impl Hosts {
     pub fn open(directory: &Path) -> Result<Self, StoreError> {
-        Ok(Self(PrivateDirectory::open(directory)?))
+        Ok(Self {
+            files: PrivateDirectory::open(directory)?,
+            is_usual: Side::Client.directory().as_deref() == Some(directory),
+        })
     }
 
     pub fn identity(&self) -> Result<Identity, StoreError> {
-        Ok(self.0.identity()?)
+        Ok(self.files.identity()?)
     }
 
     pub fn all(&self) -> Result<BTreeMap<String, Host>, StoreError> {
-        Ok(self.0.read(HOSTS)?)
+        Ok(self.files.read(HOSTS)?)
     }
 
     pub fn get(&self, name: &str) -> Result<Option<Host>, StoreError> {
@@ -47,16 +58,36 @@ impl Hosts {
     }
 
     pub fn save(&self, name: &str, host: Host) -> Result<(), StoreError> {
-        Ok(self.0.update(HOSTS, |hosts: &mut BTreeMap<String, Host>| {
-            hosts.insert(name.to_owned(), host);
-        })?)
+        Ok(self
+            .files
+            .update(HOSTS, |hosts: &mut BTreeMap<String, Host>| {
+                hosts.insert(name.to_owned(), host);
+            })?)
     }
 
-    /// Returns false if there was no such host.
+    /// The apps of these hosts in the menu of the desktop. An entry there names only a host
+    /// and an app, so it works only for the usual directory.
+    pub fn shortcuts(&self) -> Result<Option<Shortcuts>, StoreError> {
+        let shortcuts = self.is_usual.then(Shortcuts::for_user).transpose();
+        shortcuts.map_err(StoreError::Menu)
+    }
+
+    /// Only one process at a time has this, and the others wait until it drops it. It looks
+    /// what runs, and starts what does not.
+    pub fn launching(&self) -> Result<File, StoreError> {
+        Ok(self.files.lock("launching")?)
+    }
+
+    /// Also removes its apps from the menu. Returns false if there was no such host.
     pub fn forget(&self, name: &str) -> Result<bool, StoreError> {
-        Ok(self.0.update(HOSTS, |hosts: &mut BTreeMap<String, Host>| {
-            hosts.remove(name).is_some()
-        })?)
+        if let Some(shortcuts) = self.shortcuts()? {
+            shortcuts.remove_host(name).map_err(StoreError::Menu)?;
+        }
+        Ok(self
+            .files
+            .update(HOSTS, |hosts: &mut BTreeMap<String, Host>| {
+                hosts.remove(name).is_some()
+            })?)
     }
 }
 

@@ -2,7 +2,7 @@
 //!
 //! Each side has a directory of its own, because each has a key of its own.
 
-use std::path::PathBuf;
+use std::{io, path::PathBuf};
 
 use roamer_protocol::{files::FileError, identity::IdentityError, pairing::Rejected};
 
@@ -40,6 +40,8 @@ pub enum StoreError {
     File(#[from] FileError),
     #[error(transparent)]
     Identity(#[from] IdentityError),
+    #[error("could not change the menu of your desktop: {0}")]
+    Menu(#[source] io::Error),
     /// Only the agent checks codes.
     #[error(transparent)]
     Pairing(#[from] Rejected),

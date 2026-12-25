@@ -10,6 +10,9 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::identity::{Identity, IdentityError};
 
+/// Whoever changes the files has this one.
+const LOCK: &str = "lock";
+
 #[derive(Debug, thiserror::Error)]
 pub enum FileError {
     #[error("could not read or write {path}: {source}")]
@@ -45,7 +48,7 @@ impl PrivateDirectory {
 
     pub fn identity(&self) -> Result<Identity, IdentityError> {
         // Two processes must not both make one.
-        let _lock = self.lock().map_err(IdentityError::Directory)?;
+        let _lock = self.lock(LOCK).map_err(IdentityError::Directory)?;
         Identity::load_or_create(&self.0)
     }
 
@@ -65,7 +68,7 @@ impl PrivateDirectory {
         name: &str,
         change: impl FnOnce(&mut T) -> R,
     ) -> Result<R, FileError> {
-        let _lock = self.lock()?;
+        let _lock = self.lock(LOCK)?;
         let mut value = self.read(name)?;
         let result = change(&mut value);
         let path = self.0.join(name);
@@ -79,9 +82,9 @@ impl PrivateDirectory {
         Ok(result)
     }
 
-    // Dropping the file releases the lock.
-    fn lock(&self) -> Result<File, FileError> {
-        let path = self.0.join("lock");
+    /// Waits until no other process has this file. Dropping it releases it.
+    pub fn lock(&self, name: &str) -> Result<File, FileError> {
+        let path = self.0.join(name);
         let failed = |source| failed(&path, source);
         let file = private_file().open(&path).map_err(failed)?;
         file.lock().map_err(failed)?;
