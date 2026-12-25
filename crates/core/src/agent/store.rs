@@ -14,6 +14,7 @@ use roamer_protocol::{
     identity::{Fingerprint, Identity},
     message::AppId,
     pairing::{Code, Offer, Rejected},
+    video::Settings,
 };
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +58,7 @@ const ACCOUNT: &str = "account.json";
 #[cfg(windows)]
 const STREAMING: &str = "streaming.json";
 const ENCODER: &str = "encoder.json";
+const ENCODER_SETTINGS: &str = "encoder-settings.json";
 const SNAPPING: &str = "snapping.json";
 
 #[derive(Debug, Clone)]
@@ -120,6 +122,16 @@ impl Store {
     pub fn set_encoder(&self, encoder: Option<String>) -> Result<(), StoreError> {
         let set = |stored: &mut Option<String>| *stored = encoder;
         Ok(self.0.update(ENCODER, set)?)
+    }
+
+    /// How that encoder does its work.
+    pub fn encoder_settings(&self) -> Result<Settings, StoreError> {
+        Ok(self.0.read(ENCODER_SETTINGS)?)
+    }
+
+    pub fn set_encoder_settings(&self, settings: Settings) -> Result<(), StoreError> {
+        let set = |stored: &mut Settings| *stored = settings;
+        Ok(self.0.update(ENCODER_SETTINGS, set)?)
     }
 
     pub fn snapping(&self) -> Result<Snapping, StoreError> {

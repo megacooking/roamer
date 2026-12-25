@@ -6,6 +6,7 @@
 //! - [`identity`]: the certificate each side is known by.
 //! - [`transport`]: QUIC settings that pin those certificates.
 //! - [`pairing`]: how a one-time code makes both sides trust each other.
+//! - [`video`]: how the host encodes video, as its owner has set it.
 //! - [`rdp`]: the connection details of the one backend there is so far.
 
 pub mod files;
@@ -19,6 +20,7 @@ pub mod pipe;
 pub mod rdp;
 pub mod stream;
 pub mod transport;
+pub mod video;
 
 /// The protocol version this build speaks.
 ///
