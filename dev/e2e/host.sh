@@ -42,7 +42,7 @@ if [ "$PART" = sync ]; then
 	# So it says who syncs explicitly.
 	HOST_LOG=info,roamer_compositor=debug
 fi
-as_dev $agent --compositor /bin-host/roamer-compositor encoder "$ENCODER"
+as_dev $agent --compositor /bin-host/roamer-compositor encoder "$ENCODER" $ENCODER_SETTINGS
 as_dev $agent snapping ${SNAPPING:-}
 as_dev $agent apps
 as_dev $agent pair | sed -n 's/Pairing code: //p' > /share/code

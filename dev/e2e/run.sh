@@ -5,12 +5,17 @@
 #   dev/e2e/run.sh [use] [background] [window] [owner] [setup] [cut] [share] [sound] [play] [edges]
 #                  [host-use] [host-snap] [host-corners]
 #                  [stream-use] [stream-background] ... [stream-desk]
+#                  [late-stream-use] [late-stream-play]
 #
 # The parts with stream- show the apps with roamer-viewer in the desktop of dev/desk, the
 # others with xfreerdp3 in Openbox.
 #
 # In the parts with host- the host moves and snaps the windows, and not the client's
 # window manager. The same checks count.
+#
+# In the parts with late- the CPU encodes with B-frames, so every picture comes later. The
+# same checks count. ENCODER_SETTINGS='--preset slow', for example, sets the encoder up in
+# the other parts.
 #
 # With GPU=1 the sessions can use this computer's GPU. The part share then fails,
 # because it looks for the processes of another user. ENCODER=nvenc, for example,
@@ -31,7 +36,7 @@ if [ $# -eq 0 ]; then
 	if [ -n "${WINDOWS:-}" ]; then
 		set -- "$@" stream-edges host-stream-use host-stream-snap host-stream-corners
 	else  # Wine cannot draw the window.
-		set -- "$@" window owner setup stream-desk stream-snap host-stream-snap
+		set -- "$@" window owner setup stream-desk stream-snap host-stream-snap late-stream-use late-stream-play
 	fi
 fi
 [ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
@@ -56,7 +61,9 @@ part() {
 		--bind "$PWD/target/host/debug:/bin-host" --bind "$share:/share")
 	[ -z "${GPU:-}" ] || gpu=(--gpu --setenv GPU=1)
 	[[ $1 != host-* ]] || snapping=(--setenv SNAPPING=host)
-	timeout 110 dev/container/run.sh --user root "${gpu[@]}" "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" --setenv "ENCODER=${ENCODER:-auto}" --setenv "HOST_LOG=${HOST_LOG:-}" --setenv "PART=$1" "${snapping[@]}" \
+	local encoder=${ENCODER:-auto} settings=${ENCODER_SETTINGS:-}
+	[[ $1 != late-* ]] || encoder=x264 settings='--b-frames 2 --preset fast'
+	timeout 110 dev/container/run.sh --user root "${gpu[@]}" "${common[@]}" --setenv "AGENT_OPTIONS=${AGENT_OPTIONS:-}" --setenv "ENCODER=$encoder" --setenv "ENCODER_SETTINGS=$settings" --setenv "HOST_LOG=${HOST_LOG:-}" --setenv "PART=$1" "${snapping[@]}" \
 		host sh /e2e/host.sh > "$share/host.log" 2>&1 &
 	host=$!
 	for _ in $(seq 100); do [ -s "$share/code" ] && break; sleep 0.1; done

@@ -162,6 +162,30 @@ pub fn row(
         .child(h_flex().flex_shrink_0().gap_2().child(buttons))
 }
 
+/// A setting: its name, what it does, and something to change it with.
+pub fn choice(
+    name: &'static str,
+    about: impl Into<SharedString>,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .w_full()
+        .py_2()
+        .gap_4()
+        .justify_between()
+        .border_b_1()
+        .border_color(cx.theme().border.opacity(0.6))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_sm().font_weight(BODY).child(name))
+                .child(quiet(cx).child(about.into())),
+        )
+        .child(h_flex().flex_shrink_0().child(control))
+}
+
 /// Small text for what is good to know.
 pub fn quiet(cx: &App) -> Div {
     div()

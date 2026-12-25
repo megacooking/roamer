@@ -125,6 +125,50 @@ The session's log says so.
 If the service has its own `--gpu` option, give the command the same one. The
 window always looks for encoders with `--gpu auto`.
 
+## Set up the video encoder
+
+The defaults suit a fast network at home. To change how the encoder works:
+
+```sh
+roamer agent encoder                                              # what is set now
+roamer agent encoder --rate-control constant --bitrate 20000      # 20 Mbit/s
+roamer agent encoder --preset slow --qp 20                        # looks better
+roamer agent encoder --reset                                      # back to the defaults
+```
+
+| Setting | Default | What it does |
+|---|---|---|
+| `--rate-control` | `quality` | `quality` gives every picture the bits that it needs. `constant` and `variable` keep to a bitrate |
+| `--qp` | 23 | The quality, from 1 to 51. Lower looks better and takes more bits |
+| `--bitrate` | 20000 | In kbit/s, for each window |
+| `--max-bitrate` | 40000 | In kbit/s, for `variable` |
+| `--buffer` | 100 | In milliseconds. How long a picture may go over the bitrate |
+| `--min-qp`, `--max-qp` | 0, 51 | The best and the worst quality, for a bitrate |
+| `--preset` | `automatic` | From `slowest` to `fastest`. Automatic is `faster` with NVENC, `fastest` with x264, and what the driver takes with VAAPI |
+| `--b-frames` | 0 | From 0 to 4. See below |
+| `--keyframe-interval` | 0 | In pictures. With 0 only the first one is a keyframe |
+| `--profile` | `automatic` | `baseline`, `main` or `high` |
+| `--coder` | `automatic` | `cabac` takes fewer bits, `cavlc` less work |
+| `--references` | 0 | How many older pictures a new one can build on, up to 16 |
+| `--adaptive-quantization` | `automatic` | `on` gives more bits to flat areas. Not with VAAPI, and with x264 only for a bitrate |
+| `--lookahead` | 0 | In pictures, up to 32, for a bitrate. Not with VAAPI |
+| `--threads` | 0 | For each window, if the CPU encodes |
+| `--options` | | Any other option of the encoder in FFmpeg, for example `--options "multipass=qres temporal-aq=1"` with `nvenc` |
+
+`ffmpeg -h encoder=h264_nvenc`, `h264_vaapi` or `libx264` lists what `--options` can have.
+The names differ, so choose the encoder as well.
+
+**B-frames and lookahead add delay**, because the encoder waits for later pictures. With
+x264, everything is seen at least as many pictures later as there are B-frames, and
+lookahead adds its own number. NVENC makes B-frames without that delay, but its lookahead
+costs 5 pictures more than its number. A GPU without B-frames ignores the setting. FreeRDP
+cannot show pictures that come later, so both count only for Roamer's own protocol.
+
+All of this counts for apps that start from now on. The same settings are on the page
+**This computer** of [the window](../README.md#the-window), behind **Settings**. If an
+encoder does not take them, the command and the page say why, and it works with the
+defaults. What shines through always has the default quality.
+
 ## Choose who snaps windows
 
 When you drag a window of an app, the desktop of the client moves it, and snaps it as it

@@ -189,6 +189,22 @@ the password of that account. `roamer login pc` changes them.
 - If somebody else is signed in, `roamer launch` asks before it goes on. Windows
   then asks once more.
 
+## Set up the video encoder
+
+Without a password, Media Foundation encodes everything as H.264. As an administrator:
+
+```powershell
+roamer agent encoder                                              # what is set now
+roamer agent encoder --rate-control constant --bitrate 20000      # 20 Mbit/s
+roamer agent encoder --reset                                      # back to the defaults
+```
+
+The settings are [those of a Linux host](linux-host.md#set-up-the-video-encoder), but
+without `--adaptive-quantization`, `--lookahead` and `--options`, which Windows does not
+have. There are at most 2 B-frames, and `--qp` counts from 16 on. They are also on the
+page **This computer** of the window, behind **Settings**. They count from the next time
+that a client connects. Remote Desktop has its own video, and ignores them.
+
 ## Check it
 
 Do these in order. Next to each is what should happen. Please note everything
@@ -242,6 +258,11 @@ Turn on **Without a password** in the setup, click **Set up**, and run
 11. Drag an app that draws its own title bar, such as Windows Terminal, to the edge of the
     client's screen. **It snaps as the client's own windows do, and does not move on the
     PC.**
+12. Run `roamer agent encoder --rate-control constant --bitrate 1000` as an administrator,
+    connect again and play a video. **It looks clearly worse.** Then run
+    `roamer agent encoder --reset --b-frames 2`, and connect again. **Moving things do not
+    jump back and forth, and the last letter that you type appears.** End with
+    `roamer agent encoder --reset`.
 
 ### With Remote Desktop
 

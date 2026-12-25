@@ -15,6 +15,7 @@ use roamer_core::{
 use roamer_protocol::{
     message::{App, AppId},
     pairing::Offer,
+    video::Settings,
 };
 
 pub use roamer_core::agent::setup::{Choices, is_set_up, steps as setup_steps};
@@ -57,6 +58,7 @@ pub struct Overview {
     pub clients: Vec<Client>,
     /// The chosen encoder for video. Without one, the first that works is used.
     pub encoder: Option<String>,
+    pub encoder_settings: Settings,
     pub snapping: Snapping,
     /// Who runs the apps on Windows.
     pub account: Option<String>,
@@ -123,6 +125,7 @@ impl Agent {
             apps,
             clients: self.store.clients()?,
             encoder: self.store.encoder()?,
+            encoder_settings: self.store.encoder_settings()?,
             snapping: self.store.snapping()?,
             account: system::account(&self.store)?,
         })
@@ -146,6 +149,10 @@ impl Agent {
 
     pub fn set_encoder(&self, encoder: Option<String>) -> Result<()> {
         Ok(self.store.set_encoder(encoder)?)
+    }
+
+    pub fn set_encoder_settings(&self, settings: Settings) -> Result<()> {
+        Ok(self.store.set_encoder_settings(settings)?)
     }
 
     pub fn set_snapping(&self, snapping: Snapping) -> Result<()> {

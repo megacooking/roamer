@@ -18,6 +18,7 @@ mod agent;
 mod client;
 mod computer;
 mod dialogs;
+mod encoder_settings;
 mod look;
 mod roamer;
 mod setup;

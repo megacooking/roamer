@@ -179,6 +179,13 @@ For apps without explicit sync the compositor waits for the fences of the kernel
 each one and says what works. The agent shows that list and stores the name that
 the owner chooses. If the chosen one fails later, the compositor takes the next.
 
+**Settings of the encoder.** `roamer_protocol::video` has one type for all of them, and one
+table with the name, the limits and the explanation of each. The command makes its options
+from that table, and the window its fields. The agent stores the settings and gives them to
+the compositor as JSON, or on Windows to the program that shows the apps. Only these two know
+what an encoder calls them. If an encoder refuses them, it gets the defaults, because apps
+without a picture would be worse.
+
 **Pace.** An app gets the signal to draw its next picture when the client can
 take one. A slow network lowers the frame rate and does not build up a delay.
 
@@ -264,6 +271,12 @@ GPUs encode only a few videos at the same time.
 Some decoders give a picture only when the next one or two have come. So the host sends
 the last picture twice more once a window stands still. For a window with text, that is
 about 100 bytes each.
+
+**B-frames** make the encoder of the host late, too: it gives nothing for some pictures and
+then several at once. The host sends one with each new picture, so they are shown one after
+the other. With each it names the areas of all pictures that are on the way. Once a window
+stands still, it sends the last picture as many times more as the encoder holds back. The
+viewer needs to know nothing about it.
 
 **Windows.** Each window of an app is a Wayland window of the desktop, and each
 menu a popup. The desktop decides where they are, as with all its apps, and draws
@@ -376,7 +389,8 @@ stand still. An app that hands over to a program that ran before, as Notepad doe
 found by the name of its program.
 
 Media Foundation encodes the video. If it cannot, as on Windows N without the Media
-Feature Pack, the agent does not offer this way.
+Feature Pack, the agent does not offer this way. It takes most of the
+[settings](linux-host.md#set-up-the-video-encoder) of the owner.
 
 Not done yet: Windows.Graphics.Capture would be faster than `PrintWindow` for videos and
 games.

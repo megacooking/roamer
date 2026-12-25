@@ -129,6 +129,8 @@ def encoder():
     [used] = re.findall("video is encoded by (.*)", log)
     print(f"video is encoded by {used}", flush=True)
     names = {"vaapi": "VAAPI", "nvenc": "NVENC", "x264": "CPU", "auto": ""}
+    if os.environ["ENCODER_SETTINGS"] and "the encoder takes them all" not in log:
+        return ["the settings do not count"]
     return [] if names[os.environ["ENCODER"]] in used else [f"{used} encodes video"]
 
 

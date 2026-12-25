@@ -133,8 +133,8 @@ Both sides need the same version of Roamer Stream, so update them together.
 - **Other computers**, at the left: pair with one, launch its apps, show them
   again, disconnect and end them.
 - **This computer** manages the agent here: start and stop it, choose the apps
-  that others may start, the video encoder and who snaps windows, get a pairing
-  code, and remove paired computers.
+  that others may start, set up the video encoder, choose who snaps windows,
+  get a pairing code, and remove paired computers.
 - **Set up Roamer** installs both sides, repairs and updates them, and removes them.
 
 **Closing the window keeps the apps open.** They disconnect when `roamer-gui`

@@ -175,7 +175,8 @@ jobs:
         run: |
           status=0
           for part in use background window owner setup cut share sound play edges host-use host-snap host-corners \
-            stream-{use,background,cut,share,sound,play,snap,desk} host-stream-snap; do
+            stream-{use,background,cut,share,sound,play,snap,desk} late-stream-{use,play} \
+            host-stream-snap; do
             dev/e2e/run.sh "$part" || status=1
           done
           exit $status

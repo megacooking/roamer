@@ -11,7 +11,7 @@ os.environ["DISPLAY"] = ":0"
 # Says where it hangs before run.sh ends it.
 faulthandler.dump_traceback_later(95, exit=True)
 WINDOWS = "WINDOWS" in os.environ
-NAME = sys.argv[1].removeprefix("host-")
+NAME = sys.argv[1].removeprefix("host-").removeprefix("late-")
 STREAM = NAME.startswith("stream-")
 PART = NAME.removeprefix("stream-")
 CLI = ["wine", "/bin-win/roamer.exe"] if WINDOWS else ["/bin-debug/roamer"]
@@ -966,7 +966,10 @@ def owner():
         file.write(SYSTEMCTL)
     # The real one needs the libraries of the host.
     with open("/tmp/bin/roamer-compositor", "w") as file:
-        file.write("#!/bin/sh\nprintf 'vaapi\\tIntel and AMD GPUs\\t\\nnvenc\\tNVIDIA GPUs\\tno driver\\nx264\\tThe CPU\\t\\n'\n")
+        file.write(r"""#!/bin/sh
+case "$*" in *no-such*) wrong="no such option\tsettings" ;; esac
+printf "vaapi\tIntel and AMD GPUs\t$wrong\nnvenc\tNVIDIA GPUs\tno driver\nx264\tThe CPU\t$wrong\n"
+""")
     for name in ("systemctl", "roamer-compositor"):
         os.chmod(f"/tmp/bin/{name}", 0o755)
     apps = os.path.expanduser("~/.local/share/applications")
@@ -1011,6 +1014,55 @@ def owner():
     gui.click('label:"Automatic (VAAPI)" role:menuitem')
     gui.wait('id:encoder label:"Automatic (VAAPI)"')
     assert encoder() is None
+
+    def settings():
+        return json.load(open("/tmp/own/encoder-settings.json"))
+
+    gui.click("id:encoder-settings")
+    gui.wait("id:qp")
+    gui.wait("id:bitrate", gone=True)
+    gui.shot("8-encoder-settings")
+    gui.click("id:rate-control")
+    gui.click('label:"Constant bitrate"')
+    gui.wait("id:qp", gone=True)
+    gui.fill("id:bitrate", "8000")
+    gui.click("id:preset")
+    gui.click("label:Slow")
+    gui.do("scroll 700 400 0 -400")
+    gui.fill("id:b-frames", "9")
+    gui.wait('label:"it is a number from 0 to 4"')
+    gui.shot("8-encoder-settings-wrong")
+    assert settings()["b-frames"] == 0, settings()
+    gui.fill("id:b-frames", "2")
+
+    def stored(**wanted):
+        end = time.time() + 5
+        while (now := {name: settings()[name.replace("_", "-")] for name in wanted}) != wanted:
+            assert time.time() < end, now
+            time.sleep(0.1)
+
+    stored(rate_control="constant", bitrate=8000, preset="slow", b_frames=2)
+    told = run("agent", "--state", "/tmp/own", "--compositor", "/tmp/bin/roamer-compositor", "encoder", "--bitrate", "9000")
+    assert re.search("--bitrate +9000 +changed from 20000", told) and re.search("--b-frames +2", told), told
+    # The window looks every three seconds. Then its own change must keep that of the command.
+    gui.do("wait 4000")
+    gui.fill("id:b-frames", "1")
+    stored(bitrate=9000, b_frames=1)
+    told = run("agent", "--state", "/tmp/own", "--compositor", "/tmp/bin/roamer-compositor", "encoder", "--options", "no-such=1")
+    assert "The settings do not work" in told, told
+    gui.do("scroll 700 400 0 4000")
+    gui.do("wait 4000")
+    gui.shot("8-encoder-settings-refused")
+    while not gui.all("id:reset-encoder"):
+        gui.do("scroll 700 400 0 -200")
+    gui.shot("8-encoder-settings-end")
+    gui.click("id:reset-encoder")
+    stored(options="", rate_control="quality", b_frames=0)
+    gui.do("scroll 700 400 0 4000")
+    gui.wait('id:encoder label:"Automatic (VAAPI)"')
+    gui.click("id:encoder-settings")
+    gui.wait("id:qp", gone=True)
+    passed("the window and the command change how the encoder works")
     # As after a GPU was taken out.
     with open("/tmp/own/encoder.json", "w") as file:
         file.write('"nvenc"')

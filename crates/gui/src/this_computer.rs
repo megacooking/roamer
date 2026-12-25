@@ -20,11 +20,16 @@ use roamer_core::agent::{
     backend::Encoder,
     store::{Client, Snapping},
 };
-use roamer_protocol::{computer_name, message::AppId};
+use roamer_protocol::{
+    computer_name,
+    message::AppId,
+    video::{COUNTS, Settings},
+};
 
 use crate::{
     agent::{self, Agent, Installed, Overview, Service},
     dialogs::{CodeView, Then, confirm},
+    encoder_settings::{Changed, EncoderSettings},
     look::{
         button, main_button, note, page, problem, quiet, row, search, section, sentence, title,
         waiting,
@@ -43,7 +48,10 @@ pub struct ThisComputer {
     overview: Option<Result<Overview, SharedString>>,
     /// What can encode video here. `None` before all of them have been tried.
     encoders: Option<Result<Vec<Encoder>, SharedString>>,
-    /// Tries the encoders. Done once each time the page is opened.
+    encoder_settings: Entity<EncoderSettings>,
+    /// Whether they can be seen.
+    shows_settings: bool,
+    /// Tries the encoders. Done each time the page is opened, or the settings change.
     trying: Option<Task<()>>,
     /// The switches that have been flipped, until the next look.
     changing: BTreeSet<AppId>,
@@ -57,6 +65,7 @@ pub struct ThisComputer {
     /// Runs while the page is open.
     watching: Option<Task<()>>,
     _search: Subscription,
+    _settings: Subscription,
 }
 
 impl ThisComputer {
@@ -67,11 +76,22 @@ impl ThisComputer {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let encoder_settings = cx.new(|cx| EncoderSettings::new(window, cx));
         Self {
             state,
             agent: None,
             overview: None,
             encoders: None,
+            _settings: cx.subscribe_in(
+                &encoder_settings,
+                window,
+                |this, _, changed, window, cx| {
+                    let Changed(settings) = changed;
+                    this.set_encoder_settings(settings.clone(), window, cx);
+                },
+            ),
+            encoder_settings,
+            shows_settings: false,
             trying: None,
             changing: BTreeSet::new(),
             unfinished: 0,
@@ -115,6 +135,11 @@ impl ThisComputer {
     fn keep(&mut self, looked: anyhow::Result<(Agent, Overview)>, cx: &mut Context<Self>) {
         let overview = match looked {
             Ok((agent, overview)) => {
+                if let Some(Ok(old)) = &self.overview
+                    && old.encoder_settings != overview.encoder_settings
+                {
+                    self.trying = None;
+                }
                 if self.trying.is_none() {
                     self.try_encoders(agent.clone(), cx);
                 }
@@ -198,6 +223,23 @@ impl ThisComputer {
     ) {
         if let Some(agent) = self.agent.clone() {
             self.change(async move { agent.set_encoder(encoder) }, window, cx);
+        }
+    }
+
+    fn set_encoder_settings(
+        &mut self,
+        settings: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(agent) = self.agent.clone() {
+            // Once they are stored, all encoders are tried with them.
+            self.trying = None;
+            if let Some(Ok(overview)) = &mut self.overview {
+                overview.encoder_settings = settings.clone();
+            }
+            let change = async move { agent.set_encoder_settings(settings) };
+            self.change(change, window, cx);
         }
     }
 
@@ -333,37 +375,67 @@ impl ThisComputer {
         row(installed.app.name.clone(), detail, switch, cx)
     }
 
-    /// Nothing on Windows, where Remote Desktop chooses by itself.
-    fn render_encoder(&self, chosen: Option<&str>, cx: &mut Context<Self>) -> Option<Div> {
-        let encoders = match &self.encoders {
-            None if cfg!(windows) => return None,
-            Some(Ok(encoders)) if encoders.is_empty() => return None,
-            None => {
-                return Some(section(
-                    ENCODER,
-                    "",
-                    waiting("Trying the encoders…", cx),
-                    cx,
-                ));
+    fn render_encoder(&self, chosen: Option<&str>, cx: &mut Context<Self>) -> Div {
+        let (picker, about) = match &self.encoders {
+            // Windows has only one.
+            Some(Ok(encoders)) if encoders.is_empty() => (None, note(what_for(), cx)),
+            None if cfg!(windows) => (None, note(what_for(), cx)),
+            None => (None, waiting("Trying the encoders…", cx)),
+            Some(Err(error)) => (None, note(error.clone(), cx)),
+            Some(Ok(encoders)) => {
+                let (picker, about) = Self::render_encoders(encoders.clone(), chosen, cx);
+                (Some(picker), note(about, cx))
             }
-            Some(Err(error)) => return Some(section(ENCODER, "", note(error.clone(), cx), cx)),
-            Some(Ok(encoders)) => encoders.clone(),
         };
+        let shows = self.shows_settings;
+        let label = if shows {
+            "Hide the settings"
+        } else {
+            "Settings"
+        };
+        let settings = button("encoder-settings", label)
+            .small()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.shows_settings = !this.shows_settings;
+                cx.notify();
+            }));
+        let buttons = h_flex().gap_2().child(settings).children(picker);
+        let content = v_flex()
+            .child(about)
+            .children(shows.then(|| self.encoder_settings.clone()));
+        section(ENCODER, buttons, content, cx)
+    }
+
+    /// What to choose from, and what is good to know about it.
+    fn render_encoders(
+        encoders: Vec<Encoder>,
+        chosen: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, String) {
         let first = encoders.iter().find(|encoder| encoder.problem.is_none());
+        let works = first.is_some();
+        let first = first.or_else(|| encoders.iter().find(|encoder| encoder.only_settings));
         let first = first.map_or("none".to_owned(), |encoder| shown_name(&encoder.name));
-        let problem = encoders.iter().find_map(|encoder| {
-            let problem = encoder
-                .problem
-                .as_ref()
-                .filter(|_| chosen == Some(&encoder.name))?;
-            let name = shown_name(&encoder.name);
-            Some(format!(
-                "{name} does not work here, so {first} is used: {problem}"
-            ))
+        let mut problems = encoders.iter().filter_map(|encoder| {
+            let problem = encoder.problem.as_ref()?;
+            Some((encoder, shown_name(&encoder.name), problem))
         });
-        let about = problem.unwrap_or_else(|| {
-            "For videos and games. It counts for apps that start from now on.".to_owned()
-        });
+        let about = if works {
+            let problem = problems.find(|(encoder, ..)| chosen == Some(&encoder.name));
+            problem.map(|(encoder, name, problem)| {
+                if encoder.only_settings {
+                    format!("{name} does not take the settings, so they do not count: {problem}")
+                } else {
+                    format!("{name} does not work here, so {first} is used: {problem}")
+                }
+            })
+        } else {
+            // The CPU always works, so it is the settings.
+            problems.next_back().map(|(.., problem)| {
+                format!("No encoder takes the settings, so they do not count: {problem}")
+            })
+        };
+        let about = about.unwrap_or_else(what_for);
         let automatic = format!("Automatic ({first})");
         let label = chosen.map_or_else(|| automatic.clone(), shown_name);
         let chosen = chosen.map(str::to_owned);
@@ -384,13 +456,13 @@ impl ThisComputer {
                 let menu = menu.item(item(automatic.clone(), None));
                 encoders.iter().fold(menu, |menu, encoder| {
                     let name = shown_name(&encoder.name);
-                    let missing = encoder.problem.is_some();
+                    let missing = encoder.problem.is_some() && !encoder.only_settings;
                     let ending = if missing { ", not available here" } else { "" };
                     let label = format!("{name}: {}{ending}", encoder.hardware);
                     menu.item(item(label, Some(encoder.name.clone())).disabled(missing))
                 })
             });
-        Some(section(ENCODER, picker, note(about, cx), cx))
+        (picker.into_any_element(), about)
     }
 
     #[expect(clippy::unused_self, reason = "like the other sections")]
@@ -508,7 +580,7 @@ impl ThisComputer {
                     .children(clients),
                 cx,
             ))
-            .children(self.render_encoder(overview.encoder.as_deref(), cx))
+            .child(self.render_encoder(overview.encoder.as_deref(), cx))
             .children(cfg!(not(windows)).then(|| self.render_snapping(overview.snapping, cx)))
             .child(section(
                 "Apps they may start",
@@ -529,6 +601,10 @@ impl ThisComputer {
     }
 }
 
+fn what_for() -> String {
+    format!("For the video of apps, which is H.264. {COUNTS}")
+}
+
 /// Most encoders are called by an abbreviation.
 fn shown_name(encoder: &str) -> String {
     match encoder {
@@ -547,7 +623,12 @@ fn name_of(client: &Client) -> String {
 }
 
 impl Render for ThisComputer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(Ok(overview)) = &self.overview {
+            let stored = &overview.encoder_settings;
+            self.encoder_settings
+                .update(cx, |settings, cx| settings.follow(stored, window, cx));
+        }
         let content = match &self.overview {
             None => waiting("Looking at the agent…", cx),
             Some(Ok(overview)) => self.render_overview(overview, cx),
