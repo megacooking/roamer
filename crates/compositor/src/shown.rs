@@ -24,6 +24,9 @@ const SIZE_HOLD: Duration = Duration::from_millis(1200);
 /// it has heard of it. What it says about the place before that may be from an
 /// earlier order.
 const PLACING: Duration = Duration::from_millis(500);
+/// The same for a size, which a busy window manager can take much later. Until then the
+/// client may still say the size from before.
+const RESIZING: Duration = Duration::from_secs(5);
 /// The same for a client that has not shown the window yet.
 const UNHEARD: Duration = Duration::from_secs(10);
 /// The client says more often than this where a window is that the user drags.
@@ -127,6 +130,8 @@ pub struct Told {
     /// later place, xfreerdp3 takes this size again.
     ordered: Option<Size<i32, Logical>>,
     sized: Instant,
+    /// The size that this order has replaced, until the client chooses one.
+    replaced: Option<Size<i32, Logical>>,
     /// The client may have taken another size since, without saying so.
     size_unsure: bool,
     /// The client may have the window elsewhere. At this time it gets an order
@@ -147,10 +152,18 @@ impl Told {
         // The client's window manager puts a new window somewhere, and then the
         // client moves it to where we want it, but tells only the first.
         let patience = self.answer.map_or(UNHEARD, |answer| answer + PLACING);
-        let counts = self.placed.is_none_or(|at| time >= at + patience);
+        let is_placed = self.placed.is_none_or(|at| time >= at + patience);
+        // xfreerdp3 says where the window is now, but the size from an earlier event of the
+        // X server. A user who wants the old size back moves the window, too.
+        let has_old_size = self.is_xfreerdp
+            && self.replaced == Some(area.size)
+            && self.shown.area.loc == area.loc
+            && time < self.sized + RESIZING;
+        let counts = is_placed && !has_old_size;
         if counts {
             if self.shown.area.size != area.size {
                 self.ordered = None;
+                self.replaced = None;
             }
             self.size_unsure = false;
             self.shown.area = area;
@@ -197,6 +210,7 @@ pub fn update(
         begun: time,
         answer: None,
         ordered: None,
+        replaced: None,
         size_unsure: false,
         sized: time,
         unsure: None,
@@ -235,6 +249,9 @@ pub fn update(
     if old.shown.area.size != area.size || (is_placed && has_other_size) {
         if is_new || time >= old.sized + SIZE_HOLD {
             set_size(&mut state, area.size, is_xfreerdp);
+            if old.shown.area.size != area.size {
+                old.replaced = Some(old.shown.area.size);
+            }
             old.ordered = Some(area.size);
             old.size_unsure = false;
             old.sized = time;
@@ -548,6 +565,43 @@ mod tests {
         let (order, _) = update(1, &mut told, &moved, time + MOVING);
         assert_eq!(order, None);
         assert!(update(1, &mut told, &moved, time + HANDED).0.is_some());
+    }
+
+    #[test]
+    fn a_late_answer_with_the_old_size_does_not_undo_an_order() {
+        let time = Instant::now();
+        let mut told = None;
+        update(1, &mut told, &shown(200), time);
+        told.as_mut().expect("told").seen_by_client(time);
+        // The app is slow, so the place goes first.
+        let time = time + SIZE_HOLD;
+        let mut snapped = shown(200);
+        snapped.area.loc.x = 700;
+        update(1, &mut told, &snapped, time);
+        let old = snapped.area;
+        let time = time + PLACING;
+        snapped.area.size.w = 700;
+        let (order, _) = update(1, &mut told, &snapped, time);
+        assert!(state(order).1.window_size.is_some());
+        let late = time + Duration::from_millis(800);
+        let told_client = told.as_mut().expect("told");
+        assert!(!told_client.moved_by_client(old, late));
+        assert_eq!(told_client.shown.area, snapped.area);
+        // The user can put it at the other edge, where it has the old size.
+        assert!(told_client.moved_by_client(shown(200).area, late));
+    }
+
+    #[test]
+    fn a_window_manager_that_keeps_the_old_size_gets_its_way() {
+        let time = Instant::now();
+        let mut told = None;
+        update(1, &mut told, &shown(200), time);
+        told.as_mut().expect("told").seen_by_client(time);
+        let time = time + SIZE_HOLD;
+        update(1, &mut told, &shown(700), time);
+        let told = told.as_mut().expect("told");
+        assert!(!told.moved_by_client(shown(200).area, time + PLACING));
+        assert!(told.moved_by_client(shown(200).area, time + RESIZING));
     }
 
     #[test]
