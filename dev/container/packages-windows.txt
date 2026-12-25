@@ -11,6 +11,10 @@ passwd
 util-linux
 wine
 wine64
+# H.264 for Wine
+gstreamer1.0-libav
+gstreamer1.0-plugins-bad
+gstreamer1.0-plugins-ugly
 iproute2
 procps
 python3

@@ -1,7 +1,7 @@
 //! H.264 with the FFmpeg of the system, which is loaded when it is needed.
 //!
 //! Nothing of FFmpeg is there when this is built, so one program works with every
-//! version below, and also without any. The host then sends no video.
+//! version below. Without any, `roamer` shows apps in another way.
 
 #![expect(unsafe_code, reason = "FFmpeg is a C library")]
 

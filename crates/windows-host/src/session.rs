@@ -128,7 +128,7 @@ pub fn run(apps: Apps, from: File, to: File, ready: impl FnOnce()) -> anyhow::Re
     let Some(hello) = hello(&mut pipe)? else {
         return Ok(());
     };
-    info!(desktop = ?hello.desktop, hello.frames, hello.video, "a viewer connects");
+    info!(desktop = ?hello.desktop, hello.frames, "a viewer connects");
     let out = pipe.out.clone();
     let clipboard = Clipboard::of(window);
     let clipboard = clipboard.inspect_err(|error| warn!(%error, "there is no clipboard"));
@@ -137,7 +137,7 @@ pub fn run(apps: Apps, from: File, to: File, ready: impl FnOnce()) -> anyhow::Re
         windows: BTreeMap::new(),
         last_id: 0,
         client_draws_bars: hello.frames,
-        camera: Camera::start(out.clone(), hello.video)?,
+        camera: Camera::start(out.clone())?,
         sound: Sound::start(out.clone()),
         cursor: Cursor::default(),
         clipboard: clipboard.ok(),

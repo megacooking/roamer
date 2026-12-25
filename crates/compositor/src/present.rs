@@ -15,6 +15,7 @@ use std::{
 };
 
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+use roamer_protocol::stream;
 use smithay::{
     backend::{
         allocator::{Format, dmabuf::Dmabuf},
@@ -34,8 +35,9 @@ use crate::{
     pixels::{Canvas, Image, Layer, Pixels},
     rdp::Shown,
     state::State,
+    stream::Out,
     title::{self, Painter, TitleBar},
-    video::{self, Backend, Choice, Encoder},
+    video::{self, Backend, Choice, Encoder, Shows},
 };
 
 const MAX_THREADS: usize = 8;
@@ -82,14 +84,20 @@ pub struct Done {
     pub held: Duration,
 }
 
+pub struct Started {
+    pub presenter: mpsc::Sender<ToPresenter>,
+    /// The formats of the buffers that apps can share with the GPU.
+    pub formats: Vec<Format>,
+    pub can_encode: bool,
+}
+
 /// `gpu` draws the windows of apps that use it too, and encodes video, if it can.
 /// `encoder` is the one that the owner has chosen for that.
-/// The formats are those of the buffers that apps can share with it.
 pub fn start(
     to_main: Sender<FromPresenter>,
     gpu: Option<PathBuf>,
     encoder: Option<Choice>,
-) -> anyhow::Result<(mpsc::Sender<ToPresenter>, Vec<Format>)> {
+) -> anyhow::Result<Started> {
     // More of them wait for memory rather than do more, and the apps need cores too.
     let cores = thread::available_parallelism()?.get();
     rayon::ThreadPoolBuilder::new()
@@ -108,10 +116,16 @@ pub fn start(
                 gpu.inspect_err(|error| warn!(%error, "apps cannot use the GPU"))
                     .ok()
             });
-            let _ = found.send(gpu.as_ref().map(Gpu::formats).unwrap_or_default());
+            let formats = gpu.as_ref().map(Gpu::formats).unwrap_or_default();
+            let _ = found.send((formats, backend.is_some()));
             Presenter::new(to_main, backend, gpu).run(&receiver);
         })?;
-    Ok((sender, formats.recv()?))
+    let (formats, can_encode) = formats.recv()?;
+    Ok(Started {
+        presenter: sender,
+        formats,
+        can_encode,
+    })
 }
 
 /// The new part of a window as video.
@@ -147,11 +161,25 @@ struct Window {
     title_bar: Option<(TitleBar, Arc<Image>)>,
     /// Waits until the client is ready, since that time.
     waiting: Option<(Frame, Instant)>,
-    encoder: Option<Encoder>,
+    /// For each video of the window: which part it shows, and the size of its pictures.
+    parts: Vec<(Rectangle<i32, Logical>, Size<i32, Logical>)>,
+    /// For each of the parts, once there is video.
+    colors: Vec<Encoder>,
+    /// For each of the parts, once something shines through. RDP has no such videos.
+    opacity: Vec<Encoder>,
     lossy: Lossy,
+    repeat: Option<Repeat>,
     /// The number of its first frame, until the client has shown it.
     first: Option<u32>,
     was_sent: bool,
+}
+
+/// Sends the same as video again. [`stream::Picture`] says why.
+struct Repeat {
+    damage: Areas,
+    opaque: Areas,
+    at: Instant,
+    left: u32,
 }
 
 impl Presenter {
@@ -247,8 +275,12 @@ impl Presenter {
             let start = match waiting {
                 Some(_) => now,
                 None => {
-                    let rough = self.windows.values().filter_map(|it| it.lossy.next());
-                    rough.min()?
+                    let windows = self.windows.values();
+                    let again = |it: &Window| {
+                        let repeat = it.repeat.as_ref().map(|repeat| repeat.at);
+                        repeat.into_iter().chain(it.lossy.next()).min()
+                    };
+                    windows.filter_map(again).min()?
                 }
             };
             if let Some(link) = &self.link {
@@ -268,22 +300,38 @@ impl Presenter {
         }
     }
 
-    /// Sends some of what the client has only roughly and has not changed for a
-    /// while.
+    /// Sends again what the client may not have yet, or has only roughly.
     fn refine(&mut self) {
         let now = Instant::now();
         let time = timestamp(self.started);
         for (id, window) in &mut self.windows {
-            let calm = window.lossy.take_calm(now, EXACT_TILES);
-            if let (Some(link), Some(surface), false) =
-                (&self.link, window.surface, calm.is_empty())
-            {
-                let sent = window.send_exactly(*id, link, self.gpu.as_mut(), surface, &calm, time);
-                if let Some((frame, work)) = sent {
-                    self.flow.sent(frame, work, now, Instant::now());
+            let (Some(link), Some(surface)) = (&self.link, window.surface) else {
+                continue;
+            };
+            let gpu = self.gpu.as_mut();
+            let sent = if let Some(out) = link.stream() {
+                let Some(it) = window.repeat.take_if(|repeat| repeat.at <= now) else {
+                    continue;
+                };
+                let backend = &mut self.backend;
+                let sent = window.send_video(*id, out, backend, gpu, &it.damage, &it.opaque);
+                window.repeat = (it.left > 1).then(|| Repeat {
+                    at: now + stream::CALM,
+                    left: it.left - 1,
+                    ..it
+                });
+                sent
+            } else {
+                let calm = window.lossy.take_calm(now, EXACT_TILES);
+                if calm.is_empty() {
+                    continue;
                 }
-                break;
+                window.send_exactly(link, gpu, surface, &calm, time)
+            };
+            if let Some((frame, work)) = sent {
+                self.flow.sent(frame, work, now, Instant::now());
             }
+            break;
         }
     }
 
@@ -314,14 +362,14 @@ impl Presenter {
             window.on_screen = frame.on_screen;
             window.canvas.resize(frame.size);
             window.lossy.resize(frame.size);
-            window.encoder = None;
+            window.split(link.stream().is_some());
             window.on_gpu = None;
             frame.damage = vec![whole];
         }
-        let Some(surface) = window.surface else {
+        if window.surface.is_none() {
             debug!(id, "the client takes no graphics now");
             return self.done(id, held);
-        };
+        }
         let mut damage: Vec<_> = frame
             .damage
             .iter()
@@ -359,42 +407,22 @@ impl Presenter {
             // The app gets its buffers back before the rest is done.
             drop(frame.layers);
         }
-        let time = timestamp(self.started);
-        let mut exact = damage;
-        if let Some(backend) = &self.backend
-            && window.lossy.is_video(&exact, now)
-            && video::fits(frame.size)
-            && link.takes_video()
-        {
-            match window.encode(backend, self.gpu.as_mut(), &exact, &opaque) {
-                Ok(video) => {
-                    let to = (id, surface);
-                    let sent = link.video(to, frame.size, &video.areas, &video.encoded, time);
-                    if let Some(sent) = sent {
-                        window.sent(sent);
-                        let work = Work::Video(frame.size.w * frame.size.h);
-                        self.flow.sent(sent, work, now, Instant::now());
-                        for area in video.areas {
-                            window.lossy.sent_roughly(area, now);
-                        }
-                        exact = video.rest;
-                    } else {
-                        // The client misses a picture that others build on.
-                        window.encoder = None;
-                    }
-                }
-                Err(error) => {
-                    warn!(%error, "no more video, because it could not be encoded");
-                    window.encoder = None;
-                    self.backend = None;
-                }
+        if let Some(out) = link.stream() {
+            let (backend, gpu) = (&mut self.backend, self.gpu.as_mut());
+            if let Some(sent) = window.send_video(id, out, backend, gpu, &damage, &opaque) {
+                window.sent(sent.0);
+                self.flow.sent(sent.0, sent.1, now, Instant::now());
+                // With several videos, another one may still owe something.
+                let is_one = window.parts.len() == 1;
+                window.repeat = Some(Repeat {
+                    damage: if is_one { damage } else { vec![whole] },
+                    opaque,
+                    at: now + stream::CALM,
+                    left: stream::REPEATS,
+                });
             }
-        }
-        let started = Instant::now();
-        let sent = window.send_exactly(id, link, self.gpu.as_mut(), surface, &exact, time);
-        if let Some((frame, work)) = sent {
-            window.sent(frame);
-            self.flow.sent(frame, work, started, Instant::now());
+        } else {
+            self.present_over_rdp(id, damage, &opaque, now);
         }
         if let Some((done, layers)) = in_use {
             // It has only read them for a moment, most likely long ago.
@@ -409,6 +437,52 @@ impl Presenter {
         }
         self.done(id, held);
     }
+
+    /// What moves goes as video, and the rest without loss.
+    fn present_over_rdp(&mut self, id: u32, mut exact: Areas, opaque: &Areas, now: Instant) {
+        let time = timestamp(self.started);
+        let Some(window) = self.windows.get_mut(&id) else {
+            return;
+        };
+        let (Some(link), Some(surface)) = (&self.link, window.surface) else {
+            return;
+        };
+        let size = window.canvas.size();
+        if let Some(backend) = &self.backend
+            && window.lossy.is_video(&exact, now)
+            && video::fits(size)
+            && link.takes_video()
+        {
+            match window.encode(backend, self.gpu.as_mut(), &exact, opaque) {
+                Ok(video) => {
+                    let sent = link.video(surface, &video.areas, &video.encoded, time);
+                    if let Some(sent) = sent {
+                        window.sent(sent);
+                        let work = Work::Video(size.w * size.h);
+                        self.flow.sent(sent, work, now, Instant::now());
+                        for area in video.areas {
+                            window.lossy.sent_roughly(area, now);
+                        }
+                        exact = video.rest;
+                    } else {
+                        // The client misses a picture that others build on.
+                        window.colors.clear();
+                    }
+                }
+                Err(error) => {
+                    warn!(%error, "no more video, because it could not be encoded");
+                    window.colors.clear();
+                    self.backend = None;
+                }
+            }
+        }
+        let started = Instant::now();
+        let sent = window.send_exactly(link, self.gpu.as_mut(), surface, &exact, time);
+        if let Some((frame, work)) = sent {
+            window.sent(frame);
+            self.flow.sent(frame, work, started, Instant::now());
+        }
+    }
 }
 
 impl Window {
@@ -416,6 +490,36 @@ impl Window {
         if !self.was_sent {
             self.first = Some(frame);
             self.was_sent = true;
+        }
+    }
+
+    /// Decides which videos show the window, now that it has another size.
+    fn split(&mut self, is_stream: bool) {
+        let size = self.canvas.size();
+        if !is_stream {
+            // Two rows or columns share their colors.
+            let even = (size.w + size.w % 2, size.h + size.h % 2);
+            self.parts = vec![(Rectangle::from_size(size), even.into())];
+            self.colors.clear();
+            return;
+        }
+        // Nothing larger gets a surface.
+        let short = |length: i32| u16::try_from(length).unwrap_or(u16::MAX);
+        let parts = stream::parts((short(size.w), short(size.h)));
+        let both = |part: stream::Area| {
+            let [x, y, width, height] = part.map(i32::from);
+            let (video_width, video_height) = stream::video_size(part);
+            let video = (video_width.into(), video_height.into());
+            let part = Rectangle::new((x, y).into(), (width, height).into());
+            (part, video.into())
+        };
+        self.parts = parts.into_iter().map(both).collect();
+        for encoders in [&mut self.colors, &mut self.opacity] {
+            let mut pairs = encoders.iter_mut().zip(&self.parts);
+            let all_fit = pairs.all(|(encoder, (part, size))| encoder.takes(*part, *size));
+            if !all_fit || encoders.len() != self.parts.len() {
+                encoders.clear();
+            }
         }
     }
 
@@ -431,65 +535,174 @@ impl Window {
             Some(canvas) => canvas,
             None => {
                 *damage = vec![Rectangle::from_size(size)];
-                self.on_gpu.insert(gpu.canvas(size)?)
+                // The encoder can read it there only if there is one.
+                let video = match self.parts[..] {
+                    [(_, video)] => video,
+                    _ => size,
+                };
+                self.on_gpu.insert(gpu.canvas(size, video)?)
             }
         };
         gpu.draw(canvas, layers, damage)
     }
 
-    /// Makes video of the damage, but not where a window is translucent.
-    fn encode(
+    /// Which of the tiles are opaque.
+    fn find_opaque(
         &mut self,
-        backend: &Backend,
         gpu: Option<&mut Gpu>,
-        damage: &Areas,
+        tiles: &Areas,
         opaque: &Areas,
-    ) -> anyhow::Result<Video> {
-        let size = self.canvas.size();
-        let tiles: Vec<_> = damage.iter().flat_map(|area| lossy::tiles(*area)).collect();
-        let mut on_gpu = gpu.zip(self.on_gpu.as_mut());
+    ) -> anyhow::Result<Vec<bool>> {
         let known: Vec<_> = tiles
             .iter()
             .map(|tile| opaque.iter().any(|area| area.contains_rect(*tile)))
             .collect();
-        let opaque = if known.iter().all(|known| *known) {
-            known
-        } else if let Some((gpu, contents)) = &mut on_gpu {
+        if known.iter().all(|known| *known) {
+            return Ok(known);
+        }
+        if let Some((gpu, contents)) = gpu.zip(self.on_gpu.as_mut()) {
             let opaque = gpu.opaque_tiles(contents)?;
-            let columns = lossy::grid(size).0;
+            let columns = lossy::grid(self.canvas.size()).0;
             let is_opaque = |area: &Rectangle<i32, Logical>| {
                 let tile = area.loc.y / lossy::TILE * columns + area.loc.x / lossy::TILE;
                 usize::try_from(tile).is_ok_and(|tile| opaque.get(tile) == Some(&true))
             };
-            tiles.iter().map(is_opaque).collect()
-        } else {
-            let canvas = &self.canvas;
-            let is_opaque = |area: &Rectangle<i32, Logical>| canvas.is_opaque(*area);
-            tiles.par_iter().map(is_opaque).collect()
+            return Ok(tiles.iter().map(is_opaque).collect());
+        }
+        let canvas = &self.canvas;
+        let is_opaque = |area: &Rectangle<i32, Logical>| canvas.is_opaque(*area);
+        Ok(tiles.par_iter().map(is_opaque).collect())
+    }
+
+    /// The colors of the window, for each of its parts.
+    fn encode_colors(
+        &mut self,
+        gpu: Option<&mut Gpu>,
+        damage: &Areas,
+    ) -> anyhow::Result<Vec<Vec<u8>>> {
+        if let Some((gpu, contents)) = gpu.zip(self.on_gpu.as_mut()) {
+            if let [encoder] = &mut self.colors[..] {
+                let is_new = !encoder.is_shared();
+                if let Ok(planes) = encoder.shared() {
+                    // Otherwise anything could be beyond the window.
+                    let all = vec![Rectangle::from_size(self.parts[0].1)];
+                    gpu.convert(contents, planes, if is_new { &all } else { damage })?;
+                    return Ok(vec![encoder.encode_shared()?]);
+                }
+            }
+            gpu.read(contents, damage, &mut self.canvas)?;
+        }
+        encode_parts(&mut self.colors, &self.canvas, damage)
+    }
+
+    /// Sends the damage to Roamer's own viewer. Returns the frame, if there is one.
+    fn send_video(
+        &mut self,
+        id: u32,
+        out: &Out,
+        backend: &mut Option<Backend>,
+        gpu: Option<&mut Gpu>,
+        damage: &Areas,
+        opaque: &Areas,
+    ) -> Option<(u32, Work)> {
+        if damage.is_empty() {
+            return None;
+        }
+        let videos = self.videos(backend, gpu, damage, opaque);
+        let videos = videos.inspect_err(|error| {
+            warn!(%error, "could not encode a window");
+            // The next frame begins from nothing.
+            self.surface = None;
+        });
+        let size = self.canvas.size();
+        let frame = out.picture(id, size, damage, &videos.ok()?);
+        Some((frame, Work::Video(size.w * size.h)))
+    }
+
+    /// Makes all videos of a window for Roamer's own viewer. If this fails once, only
+    /// the CPU encodes from then on.
+    fn videos(
+        &mut self,
+        backend: &mut Option<Backend>,
+        mut gpu: Option<&mut Gpu>,
+        damage: &Areas,
+        opaque: &Areas,
+    ) -> anyhow::Result<Vec<Vec<u8>>> {
+        let backend = backend.get_or_insert(Backend::Software);
+        let encoded = self.try_videos(backend, gpu.as_deref_mut(), damage, opaque);
+        encoded.or_else(|error| {
+            self.colors.clear();
+            self.opacity.clear();
+            if matches!(backend, Backend::Software) {
+                return Err(error);
+            }
+            warn!(%error, "{backend} does not encode any more, so the CPU does");
+            *backend = Backend::Software;
+            self.try_videos(backend, gpu, damage, opaque)
+        })
+    }
+
+    fn try_videos(
+        &mut self,
+        backend: &Backend,
+        mut gpu: Option<&mut Gpu>,
+        damage: &Areas,
+        opaque: &Areas,
+    ) -> anyhow::Result<Vec<Vec<u8>>> {
+        let tiles: Vec<_> = damage.iter().flat_map(|area| lossy::tiles(*area)).collect();
+        let is_opaque = self.find_opaque(gpu.as_deref_mut(), &tiles, opaque)?;
+        let make = |shows| {
+            let parts = self.parts.iter();
+            let encoders =
+                parts.map(|(part, size)| Encoder::suitable(backend, *part, *size, shows));
+            encoders.collect::<anyhow::Result<Vec<_>>>()
         };
+        if self.colors.is_empty() {
+            self.colors = make(Shows::Colors)?;
+        }
+        let shines_through = is_opaque.contains(&false);
+        if shines_through && self.opacity.is_empty() {
+            self.opacity = make(Shows::Opacity)?;
+        }
+        let mut videos = self.encode_colors(gpu.as_deref_mut(), damage)?;
+        if shines_through {
+            let is_only_there = self.colors.iter().any(Encoder::is_shared);
+            if let Some((gpu, contents)) = gpu.zip(self.on_gpu.as_mut())
+                && is_only_there
+            {
+                gpu.read(contents, damage, &mut self.canvas)?;
+            }
+            let opacity = encode_parts(&mut self.opacity, &self.canvas, damage)?;
+            videos.extend(opacity);
+        }
+        Ok(videos)
+    }
+
+    /// Makes video of the damage for RDP, but not where a window is translucent.
+    fn encode(
+        &mut self,
+        backend: &Backend,
+        mut gpu: Option<&mut Gpu>,
+        damage: &Areas,
+        opaque: &Areas,
+    ) -> anyhow::Result<Video> {
+        let tiles: Vec<_> = damage.iter().flat_map(|area| lossy::tiles(*area)).collect();
+        let opaque = self.find_opaque(gpu.as_deref_mut(), &tiles, opaque)?;
         let pick = |wanted| {
             let tiles = tiles.iter().zip(&opaque);
             let tiles = tiles.filter(|(_, opaque)| **opaque == wanted);
             lossy::join(tiles.map(|(area, _)| *area))
         };
         let (areas, rest) = (pick(true), pick(false));
-
-        let whole = vec![Rectangle::from_size(size)];
-        let (encoder, new) = match &mut self.encoder {
-            Some(encoder) => (encoder, &areas),
-            None => (self.encoder.insert(Encoder::new(backend, size)?), &whole),
-        };
-        let encoded = if let Some((gpu, contents)) = &mut on_gpu {
-            if let Ok(planes) = encoder.shared() {
-                gpu.convert(contents, planes, new)?;
-                encoder.encode_shared()?
-            } else {
-                gpu.read(contents, new, &mut self.canvas)?;
-                encoder.encode(&self.canvas, new)?
-            }
+        let whole = vec![Rectangle::from_size(self.canvas.size())];
+        let new = if self.colors.is_empty() {
+            let (part, size) = self.parts[0];
+            self.colors = vec![Encoder::new(backend, part, size, Shows::Colors)?];
+            &whole
         } else {
-            encoder.encode(&self.canvas, new)?
+            &areas
         };
+        let encoded = self.encode_colors(gpu, new)?.concat();
         Ok(Video {
             encoded,
             areas,
@@ -500,7 +713,6 @@ impl Window {
     /// Without any loss. Returns the frame, if there is one.
     fn send_exactly(
         &mut self,
-        id: u32,
         link: &Link,
         gpu: Option<&mut Gpu>,
         surface: Surface,
@@ -522,7 +734,7 @@ impl Window {
             warn!(%error, "could not read a window from the GPU");
             return None;
         }
-        let frame = link.exact((id, surface), &self.canvas, areas, time)?;
+        let frame = link.exact(surface, &self.canvas, areas, time)?;
         Some((frame, work))
     }
 
@@ -544,6 +756,23 @@ impl Window {
             opaque: vec![area],
         }
     }
+}
+
+/// A part without damage gets nothing.
+fn encode_parts(
+    encoders: &mut [Encoder],
+    canvas: &Canvas,
+    damage: &Areas,
+) -> anyhow::Result<Vec<Vec<u8>>> {
+    let encode = |encoder: &mut Encoder| {
+        let part = encoder.part();
+        if damage.iter().any(|area| area.overlaps(part)) {
+            encoder.encode(canvas, damage)
+        } else {
+            Ok(Vec::new())
+        }
+    };
+    encoders.iter_mut().map(encode).collect()
 }
 
 fn timestamp(started: Instant) -> u32 {

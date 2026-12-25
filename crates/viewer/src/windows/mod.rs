@@ -147,11 +147,11 @@ impl Showing for Window {
         self.known.as_ref()
     }
 
-    fn take(&mut self, picture: &Picture, data: &[u8]) -> bool {
+    fn take(&mut self, picture: &Picture, videos: &[&[u8]]) -> Vec<Area> {
         let before = self.contents.size;
-        let is_new = self.contents.take(picture, data);
+        let new = self.contents.take(picture, videos);
         self.is_resized |= self.contents.size != before;
-        is_new
+        new
     }
 }
 
@@ -216,7 +216,9 @@ thread_local! {
 
 /// Whether this desktop can show the windows.
 pub fn check() -> anyhow::Result<()> {
-    Helper::new().map(drop).context("there is no desktop")
+    Helper::new().context("there is no desktop")?;
+    let decoder = Decoder::new().map(drop);
+    decoder.context("it shows apps as video, which needs the Media Feature Pack of Windows")
 }
 
 /// Shows the windows until the host ends the connection.
@@ -256,7 +258,6 @@ pub fn show(app: String) -> anyhow::Result<()> {
         keymap: None,
         keyboard_layout: native::keyboard_layout(),
         frames: true,
-        video: false,
         screens: app.screens.clone(),
     };
     let has_clipboard = app.clipboard.is_some();

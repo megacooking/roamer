@@ -11,10 +11,9 @@ use std::{
 
 use anyhow::{Context, bail};
 use ironrdp_server::{DesktopSize, DisplayUpdate};
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use roamer_protocol::{
     lanes::{self, Message, read_message, write_message},
-    stream::{self, Edge, Hello, Kind, Picture, SOUND_RATE, ToClient, ToHost},
+    stream::{self, Edge, Hello, Picture, SOUND_RATE, ToClient, ToHost},
 };
 use smithay::{
     backend::input::Axis,
@@ -35,7 +34,6 @@ use crate::{
     drag::{Drag, Preview},
     input::BUTTON_LEFT,
     link::Link,
-    pixels::Canvas,
     play::Hold,
     rdp::{Client, FromClient, Shown},
     shown::{Mode, Role},
@@ -65,7 +63,6 @@ pub struct Out {
     messages: mpsc::UnboundedSender<Message>,
     counts: Arc<Counts>,
     frames: bool,
-    video: bool,
     places: bool,
 }
 
@@ -86,10 +83,6 @@ impl Out {
     pub fn tell(&self, message: &ToClient) {
         let text = serde_json::to_vec(message).expect("it is plain data");
         self.send(stream::CONTROL, text);
-    }
-
-    pub fn takes_video(&self) -> bool {
-        self.video
     }
 
     /// The client's desktop draws the title bars.
@@ -156,67 +149,26 @@ impl Out {
         sent.saturating_sub(self.counts.shown.load(Ordering::Relaxed))
     }
 
-    /// Returns its number.
+    /// Sends the new videos of a window. Returns the number of the picture.
     pub fn picture(
         &self,
         window: u32,
-        kind: Kind,
         size: Size<i32, Logical>,
         areas: &Areas,
-        data: &[u8],
+        videos: &[Vec<u8>],
     ) -> u32 {
         let short = |value: i32| u16::try_from(value).expect("inside a window");
         let area =
             |it: &Rectangle<i32, Logical>| [it.loc.x, it.loc.y, it.size.w, it.size.h].map(short);
         let frame = self.counts.sent.fetch_add(1, Ordering::Relaxed);
         let picture = Picture {
-            kind,
             frame,
             size: (short(size.w), short(size.h)),
             areas: areas.iter().map(area).collect(),
         };
-        self.send(window, picture.write(data));
+        self.send(window, picture.write(videos));
         frame
     }
-
-    pub fn exact(
-        &self,
-        window: u32,
-        canvas: &Canvas,
-        areas: impl IntoIterator<Item = Rectangle<i32, Logical>>,
-    ) -> u32 {
-        let areas: Vec<_> = areas.into_iter().flat_map(bands).collect();
-        let parts: Vec<_> = areas.par_iter().map(|area| pack(canvas, *area)).collect();
-        let mut data = Vec::with_capacity(parts.iter().map(|part| part.len() + 4).sum());
-        for part in parts {
-            let length = u32::try_from(part.len()).expect("a band is small");
-            data.extend(length.to_le_bytes());
-            data.extend(part);
-        }
-        self.picture(window, Kind::Exact, canvas.size(), &areas, &data)
-    }
-}
-
-/// Splits an area, so that several cores can pack and unpack it.
-fn bands(area: Rectangle<i32, Logical>) -> impl Iterator<Item = Rectangle<i32, Logical>> {
-    const ROWS: i32 = 128;
-    let rows = area.loc.y..area.loc.y + area.size.h;
-    rows.step_by(128).filter_map(move |y| {
-        Rectangle::new((area.loc.x, y).into(), (area.size.w, ROWS).into()).intersection(area)
-    })
-}
-
-/// `area` must lie in the canvas.
-fn pack(canvas: &Canvas, area: Rectangle<i32, Logical>) -> Vec<u8> {
-    let positive = |value| usize::try_from(value).expect("inside the canvas");
-    let (x, y) = (positive(area.loc.x), positive(area.loc.y));
-    let (width, height) = (positive(area.size.w), positive(area.size.h));
-    let mut pixels = Vec::with_capacity(width * height * 4);
-    for y in y..y + height {
-        pixels.extend_from_slice(canvas.row(y, x..x + width));
-    }
-    stream::pack(&mut pixels, width);
-    zstd::bulk::compress(&pixels, 1).expect("there is enough room")
 }
 
 // ---- One client ----
@@ -243,14 +195,13 @@ pub async fn serve(
     let Some(ToHost::Hello(hello)) = message(&mut from_client, to_main).await? else {
         bail!("it did not say hello");
     };
-    info!(desktop = ?hello.desktop, hello.frames, hello.video, "a viewer connects");
+    info!(desktop = ?hello.desktop, hello.frames, "a viewer connects");
     let (messages, mut outgoing) = mpsc::unbounded_channel();
     let screens = screens(&hello.screens);
     let out = Out {
         messages,
         counts: Arc::default(),
         frames: hello.frames,
-        video: hello.video,
         places: !screens.is_empty(),
     };
     let _playing = speakers.map(|speakers| speakers.play_on(out.clone()));
@@ -611,7 +562,6 @@ mod tests {
             keymap: None,
             keyboard_layout: 0,
             frames: true,
-            video: false,
             screens: Vec::new(),
         })
     }
@@ -667,7 +617,7 @@ mod tests {
         };
         assert_eq!((client.desktop.width, client.desktop.height), (1, 600));
         let out = client.link.stream().unwrap();
-        assert!(out.draws_frames() && !out.takes_video());
+        assert!(out.draws_frames());
 
         let unknown = br#"{"from":"the future"}"#;
         write_message(&mut pipe, stream::CONTROL, unknown)
@@ -705,7 +655,7 @@ mod tests {
         let out = client.link.stream().unwrap();
         let whole = [Rectangle::from_size((10, 10).into())];
         for _ in 0..3 {
-            out.picture(1, Kind::Video, (10, 10).into(), &whole, b"video");
+            out.picture(1, (10, 10).into(), &whole, &[b"video".to_vec()]);
         }
         assert_eq!(out.in_flight(), 3);
         let second = vec![0; 2 * MAX_SOUND as usize / 10];
@@ -745,14 +695,5 @@ mod tests {
             Some((stream::SOUND, b"loud".to_vec())),
             "what came too late was dropped"
         );
-    }
-
-    #[test]
-    fn bands_cover_the_area() {
-        let area = Rectangle::new((5, 10).into(), (600, 300).into());
-        let bands: Vec<_> = bands(area).collect();
-        assert_eq!(bands.len(), 3);
-        let last = Rectangle::new((5, 266).into(), (600, 44).into());
-        assert_eq!(bands[2], last);
     }
 }

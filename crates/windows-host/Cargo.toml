@@ -37,4 +37,3 @@ windows = { workspace = true, features = [
 # The macro in `windows` for COM objects needs it by this name.
 windows-core = "0.101"
 yuv = "0.8.23"
-zstd = "0.14"

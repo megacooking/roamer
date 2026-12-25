@@ -133,9 +133,12 @@ impl Gpu {
         self.renderer.import_dmabuf(buffer, None).is_ok()
     }
 
-    pub fn canvas(&mut self, size: Size<i32, Logical>) -> anyhow::Result<Canvas> {
-        // Video needs even numbers.
-        let even = (size.w + size.w % 2, size.h + size.h % 2);
+    /// `video` is the size of the video of it, which cannot be smaller.
+    pub fn canvas(
+        &mut self,
+        size: Size<i32, Logical>,
+        video: Size<i32, Logical>,
+    ) -> anyhow::Result<Canvas> {
         let mut make = |size: (i32, i32)| -> anyhow::Result<GlesTexture> {
             let mut texture = self.renderer.create_buffer(Fourcc::Argb8888, size.into())?;
             let mut target = self.renderer.bind(&mut texture)?;
@@ -148,7 +151,7 @@ impl Gpu {
             Ok(texture)
         };
         Ok(Canvas {
-            texture: make(even)?,
+            texture: make((video.w, video.h))?,
             opacity: make(lossy::grid(size))?,
             size,
         })

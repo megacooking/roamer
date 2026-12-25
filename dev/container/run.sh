@@ -55,5 +55,6 @@ exec unshare --map-auto --map-root-user \
 	--cap-add ALL --clearenv --setenv PATH /usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
 	--setenv HOME "$home" --setenv USER "$user" --setenv LOGNAME "$user" --setenv LANG C.UTF-8 \
 	--setenv XDG_RUNTIME_DIR "/run/user/$uid" \
+	--setenv GST_PLUGIN_FEATURE_RANK x264enc:NONE,openh264enc:MAX \
 	"${extra[@]}" \
 	/bin/sh -c 'uid=$1; shift; [ "$uid" = 0 ] && cd && exec "$@"; chown "$uid:$uid" "$XDG_RUNTIME_DIR"; cd "$HOME"; exec setpriv --reuid "$uid" --regid "$uid" --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs "$@"' sh "$uid" "$@"

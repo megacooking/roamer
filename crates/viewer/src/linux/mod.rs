@@ -131,7 +131,9 @@ fn screens(globals: &GlobalList, handle: &QueueHandle<App>) -> BTreeMap<u32, Scr
 /// Whether this desktop can show the windows.
 pub fn check() -> anyhow::Result<()> {
     let (nobody, _) = mpsc::channel();
-    connect(Out::new(nobody), String::new()).map(drop)
+    connect(Out::new(nobody), String::new())?;
+    let decoder = Decoder::new().map(drop);
+    decoder.context("it shows apps as video, which needs FFmpeg 5 to 9 (libavcodec)")
 }
 
 /// Shows the windows until the host ends the connection.
@@ -209,7 +211,6 @@ impl App {
             keymap: self.input.keymap.take(),
             keyboard_layout: 0,
             frames: self.decorations.is_some(),
-            video: false,
             // In Wayland a program cannot place its windows.
             screens: Vec::new(),
         }

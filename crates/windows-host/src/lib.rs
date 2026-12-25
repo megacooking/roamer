@@ -17,4 +17,4 @@ mod session;
 mod sound;
 mod window;
 
-pub use self::{apps::Apps, session::run};
+pub use self::{apps::Apps, pictures::can_encode, session::run};

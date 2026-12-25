@@ -1,7 +1,9 @@
 //! What is in a window, made from the pictures of the host.
 
+use std::collections::VecDeque;
+
 use rayon::prelude::*;
-use roamer_protocol::stream::{self, Area, Kind, Picture};
+use roamer_protocol::stream::{self, Area, Picture};
 use yuv::{
     YuvBiPlanarImage, YuvConversionMode, YuvPlanarImage, YuvRange, YuvStandardMatrix,
     yuv_nv12_to_bgra, yuv420_to_bgra,
@@ -18,28 +20,59 @@ const LARGEST: u16 = 8192;
 /// So many rows of a video go to one core at a time. It is even, because two rows share
 /// their colors.
 const BAND: usize = 64;
+/// What a video changes an opacity by.
+const NEARLY: u8 = 8;
 
 /// BGRA with multiplied alpha.
 #[derive(Default)]
 pub struct Contents {
     pub size: (usize, usize),
     pub pixels: Vec<u8>,
+    /// Those of the colors, and then those of the opacity.
+    videos: Vec<Video>,
+}
+
+#[derive(Default)]
+struct Video {
+    size: (u16, u16),
     decoder: Option<Decoder>,
+    /// The areas of each picture that the decoder has got, but has not given yet.
+    waiting: VecDeque<Vec<Area>>,
+    /// How many pictures the decoder needs before it gives the first.
+    late: usize,
 }
 
 impl Contents {
-    /// Takes the areas of a picture. Returns whether that was possible.
-    #[must_use]
-    pub fn take(&mut self, picture: &Picture, data: &[u8]) -> bool {
+    /// Takes a picture. Returns the areas that are new now.
+    pub fn take(&mut self, picture: &Picture, videos: &[&[u8]]) -> Vec<Area> {
         if picture.size.0 > LARGEST || picture.size.1 > LARGEST {
-            return false;
+            return Vec::new();
         }
-        self.resize((picture.size.0.into(), picture.size.1.into()));
-        match picture.kind {
-            Kind::Exact => self.take_exact(&picture.areas, data),
-            Kind::Video => self.take_video(&picture.areas, data),
+        let size = (picture.size.0.into(), picture.size.1.into());
+        // The window has to get its new size even if the video comes later. Otherwise it
+        // looks as if the user wants the old one.
+        let is_resized = self.size != size && self.size != (0, 0);
+        self.resize(size);
+        let parts = stream::parts(picture.size);
+        self.videos.resize_with(2 * parts.len(), Video::default);
+        let mut all = Vec::new();
+        if is_resized {
+            all.push([0, 0, picture.size.0, picture.size.1]);
         }
-        .is_some()
+        for (number, data) in videos.iter().enumerate().filter(|(_, it)| !it.is_empty()) {
+            let (part, shows) = if number < parts.len() {
+                (parts[number], Shows::Colors)
+            } else {
+                (parts[number - parts.len()], Shows::Opacity)
+            };
+            let new = self.take_video(number, part, shows, &picture.areas, data);
+            for area in new.unwrap_or_default() {
+                if !all.contains(&area) {
+                    all.push(area);
+                }
+            }
+        }
+        all
     }
 
     /// What was there stays, because the first picture of the new size may have only
@@ -57,75 +90,136 @@ impl Contents {
             }
         }
         self.size = size;
-        self.decoder = None;
-    }
-
-    fn take_exact(&mut self, areas: &[Area], mut data: &[u8]) -> Option<()> {
-        let mut parts = Vec::with_capacity(areas.len());
-        for area in areas {
-            let (length, rest) = data.split_first_chunk()?;
-            let length = usize::try_from(u32::from_le_bytes(*length)).ok()?;
-            let (part, rest) = rest.split_at_checked(length)?;
-            parts.push((area, part));
-            data = rest;
-        }
-        let unpack = |(area, part): &(&Area, &[u8])| {
-            let [_, _, width, height] = area.map(usize::from);
-            let length = width * height * BYTES;
-            let mut pixels = zstd::bulk::decompress(part, length).ok()?;
-            (pixels.len() == length).then_some(())?;
-            stream::unpack(&mut pixels, width);
-            Some(pixels)
-        };
-        let unpacked: Option<Vec<_>> = match parts.as_slice() {
-            // Most pictures are small, and not worth waking other cores for.
-            [part] => unpack(part).map(|pixels| vec![pixels]),
-            parts => parts.par_iter().map(unpack).collect(),
-        };
-        let stride = self.size.0 * BYTES;
-        for (area, new) in areas.iter().zip(unpacked?) {
-            let [x, y, width, _] = area.map(usize::from);
-            for (row, new) in new.chunks_exact(width * BYTES).enumerate() {
-                let start = (y + row) * stride + x * BYTES;
-                self.pixels[start..start + new.len()].copy_from_slice(new);
+        for video in &mut self.videos {
+            for areas in &mut video.waiting {
+                areas.retain_mut(|[x, y, width, height]| {
+                    let rest = |length: usize, at: u16| length.saturating_sub(at.into()) as u16;
+                    *width = rest(size.0, *x).min(*width);
+                    *height = rest(size.1, *y).min(*height);
+                    *width > 0 && *height > 0
+                });
             }
         }
-        Some(())
     }
 
-    fn take_video(&mut self, areas: &[Area], data: &[u8]) -> Option<()> {
-        let (width, height) = self.size;
-        let decoder = match &mut self.decoder {
+    /// Returns what it has shown, if there is a picture.
+    fn take_video(
+        &mut self,
+        number: usize,
+        part: Area,
+        shows: Shows,
+        areas: &[Area],
+        data: &[u8],
+    ) -> Option<Vec<Area>> {
+        let video = &mut self.videos[number];
+        let size = stream::video_size(part);
+        if video.size != size {
+            // The host has a new encoder, too.
+            *video = Video {
+                size,
+                ..Video::default()
+            };
+        }
+        let Video {
+            decoder,
+            waiting,
+            late,
+            ..
+        } = video;
+        let decoder = match decoder {
             Some(decoder) => decoder,
-            None => self.decoder.insert(Decoder::new()?),
+            None => decoder.insert(Decoder::new()?),
         };
-        let picture = decoder.decode(data)?;
-        if picture.size.0 < width || picture.size.1 < height {
+        waiting.push_back(areas.to_vec());
+        let Some(video) = decoder.decode(data) else {
+            *late = (*late + 1).min(stream::REPEATS as usize);
+            if waiting.len() > stream::REPEATS as usize {
+                // The video is broken. If it goes on, all of it is new.
+                *waiting = [vec![part]].into();
+            }
+            return None;
+        };
+        let [left, top, width, height] = part.map(usize::from);
+        if video.size.0 < width || video.size.1 < height {
             return None;
         }
-        let stride = width * BYTES;
-        let bands = self.pixels.par_chunks_mut(stride * BAND).enumerate();
+        // It is not known which of them this is. The last ones are drawn again later.
+        let mut new = Vec::new();
+        for area in waiting.iter().flatten() {
+            if !new.contains(area) {
+                new.push(*area);
+            }
+        }
+        waiting.drain(..waiting.len().saturating_sub(*late));
+        let stride = self.size.0 * BYTES;
+        let rows = &mut self.pixels[top * stride..(top + height) * stride];
+        let bands = rows.par_chunks_mut(stride * BAND).enumerate();
         bands.for_each(|(band, pixels)| {
-            let top = band * BAND;
-            let rows = top..top + pixels.len() / stride;
-            let areas = areas.iter().map(|area| area.map(usize::from));
-            let areas = areas.filter(|[_, y, _, height]| *y < rows.end && y + height > rows.start);
-            let areas: Vec<_> = areas.collect();
+            // From here on all places are those in the video.
+            let first = band * BAND;
+            let last = first + pixels.len() / stride;
+            let inside = |area: &Area| {
+                let [x, y, area_width, area_height] = area.map(usize::from);
+                let columns = x.max(left)..(x + area_width).min(left + width);
+                let rows = y.max(top + first)..(y + area_height).min(top + last);
+                let is_there = !columns.is_empty() && !rows.is_empty();
+                is_there.then(|| {
+                    let columns = columns.start - left..columns.end - left;
+                    (columns, rows.start - top..rows.end - top)
+                })
+            };
+            let areas: Vec<_> = new.iter().filter_map(inside).collect();
             if areas.is_empty() {
                 return;
             }
-            let Some(new) = convert(&picture, width, top, rows.len()) else {
+            let converted = match shows {
+                Shows::Colors => convert(&video, width, first, last - first),
+                Shows::Opacity => Some(Vec::new()),
+            };
+            let Some(converted) = converted else {
                 return;
             };
-            for [x, y, width, height] in areas {
-                for row in y.max(rows.start)..(y + height).min(rows.end) {
-                    let start = (row - top) * stride + x * BYTES;
-                    let part = start..start + width * BYTES;
-                    pixels[part.clone()].copy_from_slice(&new[part]);
+            for (columns, rows) in areas {
+                for row in rows {
+                    let start = (row - first) * stride + left * BYTES;
+                    let row_of_window = &mut pixels[start..start + width * BYTES];
+                    let to = &mut row_of_window[columns.start * BYTES..columns.end * BYTES];
+                    match shows {
+                        Shows::Colors => {
+                            let start = (row - first) * width * BYTES;
+                            let from = start + columns.start * BYTES..start + columns.end * BYTES;
+                            to.copy_from_slice(&converted[from]);
+                        }
+                        Shows::Opacity => {
+                            let (brightness, stride) = video.brightness;
+                            let start = row * stride;
+                            let from = start + columns.start..start + columns.end;
+                            shine_through(to, &brightness[from]);
+                        }
+                    }
                 }
             }
         });
-        Some(())
+        Some(new)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Shows {
+    Colors,
+    Opacity,
+}
+
+/// Video is never quite exact, but what is opaque or cannot be seen has to stay so. A
+/// color that is multiplied with the opacity cannot be brighter than that.
+fn shine_through(pixels: &mut [u8], opacity: &[u8]) {
+    for (pixel, opacity) in pixels.as_chunks_mut::<BYTES>().0.iter_mut().zip(opacity) {
+        let opacity = match *opacity {
+            0..NEARLY => 0,
+            opacity if opacity > u8::MAX - NEARLY => u8::MAX,
+            opacity => opacity,
+        };
+        *pixel = pixel.map(|part| part.min(opacity));
     }
 }
 
@@ -139,7 +233,7 @@ fn part((bytes, stride): Plane<'_>, first: usize, rows: usize) -> Option<(&[u8],
 }
 
 /// Some rows of a video as pixels. `top` must be even.
-fn convert(video: &video::Picture, width: usize, top: usize, rows: usize) -> Option<Vec<u8>> {
+fn convert(video: &video::Picture<'_>, width: usize, top: usize, rows: usize) -> Option<Vec<u8>> {
     let number = |value: usize| u32::try_from(value).ok();
     let color = |plane| part(plane, top / 2, rows.div_ceil(2));
     let (y_plane, y_stride) = part(video.brightness, top, rows)?;
@@ -185,52 +279,6 @@ fn convert(video: &video::Picture, width: usize, top: usize, rows: usize) -> Opt
 mod tests {
     use super::*;
 
-    fn exact(size: (u16, u16), areas: &[(Area, u8)]) -> (Picture, Vec<u8>) {
-        let mut data = Vec::new();
-        for ([_, _, width, height], color) in areas {
-            let mut pixels = vec![*color; usize::from(*width) * usize::from(*height) * BYTES];
-            stream::pack(&mut pixels, usize::from(*width));
-            let packed = zstd::bulk::compress(&pixels, 1).unwrap();
-            data.extend(u32::try_from(packed.len()).unwrap().to_le_bytes());
-            data.extend(packed);
-        }
-        let picture = Picture {
-            kind: Kind::Exact,
-            frame: 1,
-            size,
-            areas: areas.iter().map(|(area, _)| *area).collect(),
-        };
-        (picture, data)
-    }
-
-    fn pixel(contents: &Contents, x: usize, y: usize) -> u8 {
-        contents.pixels[(y * contents.size.0 + x) * BYTES]
-    }
-
-    #[test]
-    fn areas_go_where_they_belong() {
-        let mut contents = Contents::default();
-        let (picture, data) = exact((8, 4), &[([0, 0, 8, 4], 1)]);
-        assert!(contents.take(&picture, &data));
-        let (picture, data) = exact((8, 4), &[([1, 1, 2, 2], 2), ([7, 3, 1, 1], 3)]);
-        assert!(contents.take(&picture, &data));
-        let places = [(0, 0), (1, 1), (2, 2), (3, 2), (1, 3), (7, 3)];
-        let found = places.map(|(x, y)| pixel(&contents, x, y));
-        assert_eq!(found, [1, 2, 2, 1, 1, 3]);
-    }
-
-    #[test]
-    fn a_new_size_keeps_what_was_there() {
-        let mut contents = Contents::default();
-        let (picture, data) = exact((4, 4), &[([0, 0, 4, 4], 1)]);
-        assert!(contents.take(&picture, &data));
-        let (picture, data) = exact((6, 2), &[([5, 0, 1, 2], 2)]);
-        assert!(contents.take(&picture, &data));
-        assert_eq!(contents.pixels.len(), 6 * 2 * BYTES);
-        let found = [(3, 1), (4, 1), (5, 1)].map(|(x, y)| pixel(&contents, x, y));
-        assert_eq!(found, [1, 0, 2]);
-    }
-
     /// Decoders often give more rows than the picture has.
     #[test]
     fn a_video_with_an_odd_height_keeps_its_last_row() {
@@ -260,22 +308,48 @@ mod tests {
     }
 
     #[test]
+    fn a_new_size_keeps_what_was_there() {
+        let mut contents = Contents::default();
+        contents.resize((4, 4));
+        contents.pixels.fill(1);
+        contents.resize((6, 2));
+        assert_eq!(contents.pixels.len(), 6 * 2 * BYTES);
+        let found = [3, 4, 9, 10].map(|pixel| contents.pixels[pixel * BYTES]);
+        assert_eq!(found, [1, 0, 1, 0]);
+    }
+
+    #[test]
+    fn what_is_opaque_or_invisible_stays_so() {
+        let mut pixels = [[200, 100, 90, 255]; 4].concat();
+        shine_through(&mut pixels, &[252, 3, 95, 200]);
+        let expected = [
+            [200, 100, 90, 255],
+            [0; 4],
+            [95, 95, 90, 95],
+            [200, 100, 90, 200],
+        ];
+        assert_eq!(pixels, expected.concat());
+    }
+
+    #[test]
     fn broken_pictures_are_refused() {
         let mut contents = Contents::default();
-        let (picture, data) = exact((4, 4), &[([0, 0, 4, 4], 1)]);
-        assert!(!contents.take(&picture, &data[..data.len() - 1]));
-        assert!(!contents.take(&picture, &[9; 40]));
-        let (_, small) = exact((4, 4), &[([0, 0, 2, 2], 1)]);
-        assert!(!contents.take(&picture, &small));
-        let video = Picture {
-            kind: Kind::Video,
-            ..picture
+        let picture = Picture {
+            frame: 1,
+            size: (4, 4),
+            areas: vec![[0, 0, 4, 4]],
         };
-        assert!(!contents.take(&video, b"no video"));
+        assert!(contents.take(&picture, &[b"no video"]).is_empty());
+        let wider = Picture {
+            size: (8, 4),
+            ..picture.clone()
+        };
+        let new = contents.take(&wider, &[b"no video"]);
+        assert_eq!(new, [[0, 0, 8, 4]], "the window has a new size anyway");
         let huge = Picture {
             size: (u16::MAX, u16::MAX),
-            ..video
+            ..picture
         };
-        assert!(!contents.take(&huge, b""));
+        assert!(contents.take(&huge, &[]).is_empty());
     }
 }

@@ -31,6 +31,10 @@ libsecret-tools
 # Runs the Windows agent, and makes the certificate of its stand-in for Remote Desktop
 wine
 wine64
+# H.264 for Wine
+gstreamer1.0-libav
+gstreamer1.0-plugins-bad
+gstreamer1.0-plugins-ugly
 openssl
 # Something to play sound on, and to listen with
 pipewire

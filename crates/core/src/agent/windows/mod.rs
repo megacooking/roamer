@@ -100,7 +100,8 @@ impl WindowsBackend {
         let last = started.apps.last().ok_or(BackendError::UnknownSession)?;
         let names: Vec<_> = started.apps.iter().map(|app| app.name.as_str()).collect();
         let mut connections = Vec::new();
-        let can_stream = self.allows_streaming()?;
+        let is_allowed = self.allows_streaming()?;
+        let can_stream = is_allowed && roamer_windows_host::can_encode();
         if registry::remote_desktop_is_on() {
             match over_rdp(last, account) {
                 Ok(details) => connections.push(details.into_connection()),
@@ -116,7 +117,12 @@ impl WindowsBackend {
             connections.push(details.into_connection());
         }
         if connections.is_empty() {
-            let text = "Remote Desktop is off on the host. Turn it on in Settings there";
+            let text = if is_allowed {
+                "Remote Desktop is off on the host, and its Windows cannot encode video. Turn \
+                 Remote Desktop on in Settings there, or install the Media Feature Pack"
+            } else {
+                "Remote Desktop is off on the host. Turn it on in Settings there"
+            };
             return Err(BackendError::Failed(text.to_owned()));
         }
         Ok(Session {

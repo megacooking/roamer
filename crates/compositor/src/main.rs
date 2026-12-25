@@ -171,7 +171,11 @@ fn main() -> anyhow::Result<()> {
 
     let (to_main, done) = channel::channel::<FromPresenter>();
     let gpu = find_gpu(&arguments.gpu);
-    let (presenter, formats) = present::start(to_main, gpu.clone(), arguments.encoder)?;
+    let present::Started {
+        presenter,
+        formats,
+        can_encode,
+    } = present::start(to_main, gpu.clone(), arguments.encoder)?;
     let insert_failed = |error: &dyn std::fmt::Display| anyhow::anyhow!("event loop: {error}");
     handle
         .insert_source(done, |event, (), state| match event {
@@ -244,12 +248,12 @@ fn main() -> anyhow::Result<()> {
         speakers,
     )?;
 
-    // Whoever started this waits for a line with the X display, if there is one.
-    let xwayland = xwayland::start(&handle, &state.display, |display| {
-        match display {
-            Some(number) => println!("ready :{number}"),
-            None => println!("ready"),
-        }
+    // Whoever started this waits for a line with the X display, if there is one. The line
+    // also says so if Roamer's own viewer would get nothing, because that is all video.
+    let xwayland = xwayland::start(&handle, &state.display, move |display| {
+        let display = display.map(|number| format!(" :{number}"));
+        let video = if can_encode { "" } else { " no-video" };
+        println!("ready{}{video}", display.unwrap_or_default());
         let _ = std::io::stdout().flush();
     });
     // Ends on SIGTERM.

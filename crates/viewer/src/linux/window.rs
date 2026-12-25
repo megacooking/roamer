@@ -110,9 +110,9 @@ impl Showing for Window {
         self.known.as_ref()
     }
 
-    fn take(&mut self, picture: &Picture, data: &[u8]) -> bool {
+    fn take(&mut self, picture: &Picture, videos: &[&[u8]]) -> Vec<Area> {
         let before = self.contents.size;
-        let is_new = self.contents.take(picture, data);
+        let new = self.contents.take(picture, videos);
         if self.contents.size != before {
             // The window may get its old size back, but these miss what comes until then.
             self.buffers.retain_mut(|buffer| {
@@ -120,17 +120,14 @@ impl Showing for Window {
                 buffer.busy
             });
         }
-        if !is_new {
-            return false;
-        }
         for buffer in &mut self.buffers {
             // What is covered anyway needs no copy. Otherwise a client that is late has
             // more to copy, and gets even later.
-            let is_covered = |old: &Area| picture.areas.iter().any(|new| covers(new, old));
+            let is_covered = |old: &Area| new.iter().any(|new| covers(new, old));
             buffer.stale.retain(|old| !is_covered(old));
-            buffer.stale.extend(&picture.areas);
+            buffer.stale.extend(&new);
         }
-        true
+        new
     }
 }
 

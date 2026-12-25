@@ -8,7 +8,7 @@ use ironrdp_egfx::pdu::{Avc420Region, PixelFormat};
 use ironrdp_rail::RailPdu;
 use ironrdp_server::DisplayUpdate;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
-use roamer_protocol::stream::{Kind as Way, ToClient};
+use roamer_protocol::stream::ToClient;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 use tracing::warn;
 
@@ -97,11 +97,9 @@ impl Link {
         }
     }
 
+    /// Whether RDP can carry H.264.
     pub fn takes_video(&self) -> bool {
-        match self {
-            Self::Rdp(link) => link.graphics(|server| server.supports_avc420()),
-            Self::Stream(out) => out.takes_video(),
-        }
+        matches!(self, Self::Rdp(link) if link.graphics(|server| server.supports_avc420()))
     }
 
     /// Replaces the surface that the window had. Gives nothing if the client is not
@@ -142,21 +140,9 @@ impl Link {
         }
     }
 
-    /// Sends H.264 for these parts of a window. Returns the number of the frame.
-    pub fn video(
-        &self,
-        (window, surface): (u32, Surface),
-        size: Size<i32, Logical>,
-        areas: &Areas,
-        encoded: &[u8],
-        time: u32,
-    ) -> Option<u32> {
-        let link = match self {
-            Self::Rdp(link) => link,
-            Self::Stream(out) => {
-                return Some(out.picture(window, Way::Video, size, areas, encoded));
-            }
-        };
+    /// Sends H.264 for these parts of a window over RDP. Returns the number of the frame.
+    pub fn video(&self, surface: Surface, areas: &Areas, encoded: &[u8], time: u32) -> Option<u32> {
+        let Self::Rdp(link) = self else { return None };
         let regions: Vec<_> = areas.iter().map(|area| region(*area)).collect();
         let sent = link
             .graphics(|server| server.try_send_avc420_frame(surface.0, encoded, &regions, time));
@@ -164,18 +150,15 @@ impl Link {
             .ok()
     }
 
-    /// Sends these parts of a window without loss. Returns the number of the frame.
+    /// Sends these parts of a window over RDP, without loss. Returns the number of the frame.
     pub fn exact(
         &self,
-        (window, surface): (u32, Surface),
+        surface: Surface,
         canvas: &Canvas,
         areas: Vec<Rectangle<i32, Logical>>,
         time: u32,
     ) -> Option<u32> {
-        let link = match self {
-            Self::Rdp(link) => link,
-            Self::Stream(out) => return Some(out.exact(window, canvas, areas)),
-        };
+        let Self::Rdp(link) = self else { return None };
         let tiles: Vec<_> = areas.into_iter().flat_map(planar::tiles).collect();
         let regions: Vec<_> = tiles
             .into_par_iter()

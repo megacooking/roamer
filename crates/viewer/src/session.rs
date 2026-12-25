@@ -12,7 +12,7 @@ use roamer_protocol::{
 };
 use tracing::{debug, trace, warn};
 
-use crate::{desktop::Decoder, speakers::Speakers};
+use crate::speakers::Speakers;
 
 /// Pictures may come before their window, but not this much.
 const ORPHANED: Duration = Duration::from_secs(30);
@@ -51,9 +51,8 @@ pub trait Desktop {
     /// The host has sent what an app here wants to paste.
     fn pasted_here(&mut self, answer: Vec<u8>);
 
-    fn hello(&mut self, mut hello: Hello, has_clipboard: bool) {
-        hello.video = Decoder::new().is_some();
-        debug!(desktop = ?hello.desktop, hello.frames, hello.video, "hello");
+    fn hello(&mut self, hello: Hello, has_clipboard: bool) {
+        debug!(desktop = ?hello.desktop, hello.frames, "hello");
         self.replies().tell(&ToHost::Hello(hello));
         // From here on the host says what its apps copy.
         if has_clipboard {
@@ -99,7 +98,7 @@ pub trait Desktop {
     }
 
     fn picture(&mut self, id: u32, message: &[u8], arrived: Instant) {
-        let Some((picture, data)) = Picture::read(message) else {
+        let Some((picture, videos)) = Picture::read(message) else {
             return warn!(id, "a picture is broken");
         };
         let began = Instant::now();
@@ -107,12 +106,12 @@ pub trait Desktop {
             .windows()
             .entry(id)
             .or_insert_with(|| Self::Window::new(arrived));
-        if window.take(&picture, data) {
-            self.show(id);
-            self.draw(id, &picture.areas);
+        let new = window.take(&picture, &videos);
+        if new.is_empty() {
+            debug!(id, "a picture did not show anything new");
         } else {
-            // The host soon sends the same place again, without loss.
-            debug!(id, kind = ?picture.kind, "could not use a picture");
+            self.show(id);
+            self.draw(id, &new);
         }
         let micros = |time: Duration| u32::try_from(time.as_micros()).unwrap_or(u32::MAX);
         let shown = Shown {
@@ -120,7 +119,7 @@ pub trait Desktop {
             waited: micros(began - arrived),
             took: micros(began.elapsed()),
         };
-        trace!(id, bytes = message.len(), kind = ?picture.kind, ?shown);
+        trace!(id, bytes = message.len(), ?shown);
         self.replies().tell(&ToHost::Shown(shown));
         // Either the host has never said what it is, or the window is gone and its last
         // picture came later.
@@ -135,8 +134,8 @@ pub trait Showing {
     fn since(&self) -> Instant;
     /// What the host has said about it. A picture may come first.
     fn known(&self) -> Option<&stream::Window>;
-    /// Returns whether there is something new to draw.
-    fn take(&mut self, picture: &Picture, data: &[u8]) -> bool;
+    /// Returns what is new to draw.
+    fn take(&mut self, picture: &Picture, videos: &[&[u8]]) -> Vec<Area>;
 }
 
 /// Tells who has started this that there is something to see.

@@ -1,14 +1,11 @@
-//! Finds what has changed in a window, and packs it for the client.
-//!
-//! What changes now and then is sent without loss. If much of a window keeps changing,
-//! that becomes H.264, and is sent again without loss once it stands still.
+//! Finds what has changed in a window, and encodes it for the client.
 
-use std::time::{Duration, Instant};
+use std::{borrow::Cow, sync::OnceLock, time::Instant};
 
 use rayon::prelude::*;
-use roamer_protocol::stream::{self, Area, Kind};
+use roamer_protocol::stream::{self, Area};
 use roamer_windows_desktop::h264::Encoder;
-use tracing::debug;
+use tracing::warn;
 use yuv::{
     BufferStoreMut, YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix,
     bgra_to_yuv_nv12,
@@ -17,15 +14,8 @@ use yuv::{
 pub const BYTES: usize = 4;
 /// The width and height of the parts that are compared.
 const TILE: usize = 64;
-/// So many rows go to one core at a time. The viewer unpacks them like that, too.
-const BAND: usize = 2 * TILE;
 /// Pictures per second.
 pub const RATE: u32 = 60;
-/// How long something that was video has to stand still.
-const STILL: Duration = Duration::from_millis(300);
-/// How many of the last 16 pictures have to change much to make it a video.
-const BUSY: u32 = 6;
-
 /// BGRA, row by row.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Frame {
@@ -82,8 +72,7 @@ impl Frame {
                 // The same place in the row above makes one larger area with it.
                 let above = areas.iter_mut().rev().find(|above| {
                     let is_same = (above[0], above[2]) == (area[0], area[2]);
-                    let is_next = above[1] + above[3] == area[1];
-                    is_same && is_next && usize::from(above[3]) < BAND
+                    is_same && above[1] + above[3] == area[1]
                 });
                 match above {
                     Some(above) => above[3] += area[3],
@@ -94,43 +83,38 @@ impl Frame {
         areas
     }
 
-    fn pack(&self, areas: &[Area]) -> Vec<u8> {
-        let pack = |area: &Area| {
-            let [x, y, width, height] = area.map(usize::from);
-            let mut pixels = Vec::with_capacity(width * height * BYTES);
-            for y in y..y + height {
-                let start = y * self.stride() + x * BYTES;
-                pixels.extend(&self.pixels[start..start + width * BYTES]);
-            }
-            stream::pack(&mut pixels, width);
-            zstd::bulk::compress(&pixels, 1).expect("there is enough room")
-        };
-        let parts: Vec<_> = areas.par_iter().map(pack).collect();
-        let mut data = Vec::with_capacity(parts.iter().map(|part| part.len() + 4).sum());
-        for part in parts {
-            data.extend((part.len() as u32).to_le_bytes());
-            data.extend(part);
-        }
-        data
-    }
-
-    /// The brightness, and then the colors. An encoder wants even lengths.
-    fn for_encoder(&self) -> Option<Vec<u8>> {
-        let (width, height) = even(self);
+    /// A part of it in the size of its video: the brightness, and then the colors.
+    fn for_encoder(&self, part: Area) -> Option<Vec<u8>> {
+        let (width, height) = stream::video_size(part);
+        let (width, height) = (usize::from(width), usize::from(height));
         let mut picture = vec![0; width * height * 3 / 2];
         let (brightness, colors) = picture.split_at_mut(width * height);
+        // Beyond the part it stays black.
+        colors.fill(128);
+        let [x, y, part_width, part_height] = part;
+        let start = usize::from(x) * BYTES;
+        let rows = self.pixels.chunks_exact(self.stride());
+        let rows = rows.skip(y.into()).take(part_height.into());
+        // The converter leaves out a last row that does not begin at the left.
+        let is_whole = usize::from(part_width) == self.width;
+        let pixels = if is_whole {
+            Cow::Borrowed(&self.pixels[usize::from(y) * self.stride()..])
+        } else {
+            let of_part = |row: &[u8]| row[start..][..usize::from(part_width) * BYTES].to_vec();
+            Cow::Owned(rows.flat_map(of_part).collect())
+        };
         let mut image = YuvBiPlanarImageMut {
             y_plane: BufferStoreMut::Borrowed(brightness),
             y_stride: width as u32,
             uv_plane: BufferStoreMut::Borrowed(colors),
             uv_stride: width as u32,
-            width: self.width as u32,
-            height: self.height as u32,
+            width: part_width.into(),
+            height: part_height.into(),
         };
         bgra_to_yuv_nv12(
             &mut image,
-            &self.pixels,
-            self.stride() as u32,
+            &pixels,
+            u32::from(part_width) * BYTES as u32,
             YuvRange::Full,
             YuvStandardMatrix::Bt709,
             YuvConversionMode::Balanced,
@@ -140,106 +124,111 @@ impl Frame {
     }
 }
 
-fn even(frame: &Frame) -> (usize, usize) {
-    (
-        frame.width.next_multiple_of(2),
-        frame.height.next_multiple_of(2),
-    )
+/// Whether apps can be shown at all, because everything that is sent is video.
+pub fn can_encode() -> bool {
+    static CAN_ENCODE: OnceLock<bool> = OnceLock::new();
+    *CAN_ENCODE.get_or_init(|| {
+        let (width, height) = stream::video_size([0; 4]);
+        let can = Encoder::new((width.into(), height.into()), RATE).is_some();
+        if !can {
+            warn!("this Windows cannot encode video, so apps are shown only over RDP");
+        }
+        can
+    })
 }
 
 /// What goes to the client.
 pub struct Update {
-    pub kind: Kind,
     pub size: (u16, u16),
     pub areas: Vec<Area>,
-    pub data: Vec<u8>,
+    pub videos: Vec<Vec<u8>>,
 }
 
 /// What the client has of one window.
 #[derive(Default)]
 pub struct Sent {
     last: Option<Frame>,
-    /// The tiles that have come as video.
-    blurred: Vec<bool>,
-    /// One bit for each of the last pictures: whether much of it was new.
-    busy: u16,
-    busy_at: Option<Instant>,
-    encoder: Option<Encoder>,
-    /// It holds pictures back, or there is none.
-    no_encoder: bool,
+    repeat: Option<Repeat>,
+    /// For each part of the window, with the size of its video.
+    encoders: Vec<((u16, u16), Encoder)>,
+}
+
+/// Sends the same again. [`stream::Picture`] says why.
+struct Repeat {
+    areas: Vec<Area>,
+    at: Instant,
+    left: u32,
 }
 
 impl Sent {
-    /// Returns nothing if the client has all of it.
-    pub fn next(&mut self, new: Frame, takes_video: bool, now: Instant) -> Option<Update> {
+    /// Returns nothing if there is nothing to send.
+    pub fn next(&mut self, new: Frame, now: Instant) -> Option<Update> {
         let old = self.last.take();
         let old = old.filter(|old| (old.width, old.height) == (new.width, new.height));
-        let Some(old) = old else {
-            // The viewer begins again as well.
-            self.encoder = None;
-            let all = vec![true; new.columns() * new.height.div_ceil(TILE)];
-            self.blurred = vec![false; all.len()];
-            return Some(self.exact(new, all));
+        let changed = match &old {
+            Some(old) => new.differs(old),
+            None => vec![true; new.columns() * new.height.div_ceil(TILE)],
         };
-        let mut changed = new.differs(&old);
-        let count = changed.iter().filter(|changed| **changed).count();
-        // Typing changes a line, but a video a quarter or more.
-        let is_much = count >= 8 && count * 4 >= changed.len();
-        self.busy = self.busy << 1 | u16::from(is_much);
-        if is_much {
-            self.busy_at = Some(now);
-        }
-        if is_much && takes_video && !self.no_encoder && self.busy.count_ones() >= BUSY {
-            if let Some(data) = self.encode(&new) {
-                for (blurred, changed) in self.blurred.iter_mut().zip(&changed) {
-                    *blurred |= changed;
-                }
-                let areas = new.areas(&changed);
-                return Some(self.update(Kind::Video, new, areas, data));
-            }
-            debug!("there is no quick encoder for this window");
-            (self.encoder, self.no_encoder) = (None, true);
-        }
-        let is_still = self.busy_at.is_none_or(|at| now - at >= STILL);
-        if is_still && self.blurred.contains(&true) {
-            for (changed, blurred) in changed.iter_mut().zip(&self.blurred) {
-                *changed |= blurred;
-            }
-        }
-        if !changed.contains(&true) {
-            self.last = Some(new);
+        let size = (new.width as u16, new.height as u16);
+        let (areas, left) = if changed.contains(&true) {
+            (new.areas(&changed), stream::REPEATS)
+        } else {
+            let Some(repeat) = self.repeat.take_if(|repeat| repeat.at <= now) else {
+                self.last = Some(new);
+                return None;
+            };
+            (repeat.areas, repeat.left - 1)
+        };
+        let Some(videos) = self.encode(&new, &areas) else {
+            // The next picture then begins from nothing.
+            warn!("could not encode a window");
+            self.encoders.clear();
             return None;
-        }
-        Some(self.exact(new, changed))
-    }
-
-    fn encode(&mut self, frame: &Frame) -> Option<Vec<u8>> {
-        if self.encoder.is_none() {
-            let (width, height) = even(frame);
-            self.encoder = Encoder::new((width as u32, height as u32), RATE);
-        }
-        self.encoder.as_mut()?.encode(&frame.for_encoder()?)
-    }
-
-    fn exact(&mut self, frame: Frame, tiles: Vec<bool>) -> Update {
-        for (blurred, sent) in self.blurred.iter_mut().zip(&tiles) {
-            *blurred &= !sent;
-        }
-        let areas = frame.areas(&tiles);
-        let data = frame.pack(&areas);
-        self.update(Kind::Exact, frame, areas, data)
-    }
-
-    fn update(&mut self, kind: Kind, frame: Frame, areas: Vec<Area>, data: Vec<u8>) -> Update {
-        let size = (frame.width as u16, frame.height as u16);
-        self.last = Some(frame);
-        Update {
-            kind,
+        };
+        self.last = Some(new);
+        // With several videos, another one may still owe something.
+        let is_one = self.encoders.len() == 1;
+        let whole = || vec![[0, 0, size.0, size.1]];
+        self.repeat = (left > 0).then(|| Repeat {
+            areas: if is_one { areas.clone() } else { whole() },
+            at: now + stream::CALM,
+            left,
+        });
+        Some(Update {
             size,
             areas,
-            data,
-        }
+            videos,
+        })
     }
+
+    /// A part without a change gets nothing.
+    fn encode(&mut self, frame: &Frame, areas: &[Area]) -> Option<Vec<Vec<u8>>> {
+        let parts = stream::parts((frame.width as u16, frame.height as u16));
+        let sizes = || parts.iter().map(|part| stream::video_size(*part));
+        if !self.encoders.iter().map(|(size, _)| *size).eq(sizes()) {
+            let make = |size: (u16, u16)| {
+                let encoder = Encoder::new((size.0.into(), size.1.into()), RATE)?;
+                Some((size, encoder))
+            };
+            self.encoders = sizes().map(make).collect::<Option<_>>()?;
+        }
+        let encode = |(part, (_, encoder)): (&Area, &mut (_, Encoder))| {
+            if areas.iter().any(|area| overlap(area, part)) {
+                encoder.encode(&frame.for_encoder(*part)?)
+            } else {
+                Some(Vec::new())
+            }
+        };
+        parts.iter().zip(&mut self.encoders).map(encode).collect()
+    }
+}
+
+fn overlap(one: &Area, other: &Area) -> bool {
+    let meet = |at: usize| {
+        let (first, second) = (u32::from(one[at]), u32::from(other[at]));
+        first < second + u32::from(other[at + 2]) && second < first + u32::from(one[at + 2])
+    };
+    meet(0) && meet(1)
 }
 
 #[cfg(test)]
@@ -261,64 +250,64 @@ mod tests {
 
     #[test]
     fn only_what_has_changed_is_sent() {
-        let now = Instant::now();
-        let mut sent = Sent::default();
         let mut window = frame(150, 300);
-        let first = sent.next(window.clone(), false, now).unwrap();
-        assert_eq!(first.size, (150, 300));
-        // As large as the viewer unpacks at a time.
-        let whole = [[0, 0, 150, 128], [0, 128, 150, 128], [0, 256, 150, 44]];
-        assert_eq!(first.areas, whole);
-        assert!(sent.next(window.clone(), false, now).is_none());
-
+        assert!(window.areas(&[true; 15]) == [[0, 0, 150, 300]]);
+        let old = window.clone();
         paint(&mut window, 149, 299);
         paint(&mut window, 0, 63);
         paint(&mut window, 10, 64);
-        let next = sent.next(window.clone(), false, now).unwrap();
-        assert_eq!(next.areas, [[0, 0, 64, 128], [128, 256, 22, 44]]);
-        assert!(sent.next(window, false, now).is_none());
-        assert_eq!(sent.next(frame(10, 10), false, now).unwrap().areas.len(), 1);
+        let areas = window.areas(&window.differs(&old));
+        assert_eq!(areas, [[0, 0, 64, 128], [128, 256, 22, 44]]);
     }
 
     #[test]
-    fn the_client_can_unpack_it() {
-        let mut window = frame(100, 70);
-        paint(&mut window, 70, 66);
-        let areas = [[64, 64, 36, 6]];
-        let data = window.pack(&areas);
-        let (length, part) = data.split_first_chunk::<4>().unwrap();
-        assert_eq!(u32::from_le_bytes(*length) as usize, part.len());
-        let mut pixels = zstd::bulk::decompress(part, 36 * 6 * BYTES).unwrap();
-        stream::unpack(&mut pixels, 36);
-        assert_eq!(pixels[(2 * 36 + 6) * BYTES], 201);
-        assert_eq!(
-            pixels.iter().filter(|byte| **byte == 200).count(),
-            36 * 6 * 4 - 1
-        );
-    }
-
-    #[test]
-    fn what_was_video_is_sent_again_once_it_stands_still() {
-        let start = Instant::now();
+    fn every_change_becomes_video() {
+        if Encoder::new((192, 192), RATE).is_none() {
+            return eprintln!("there is no H.264 here");
+        }
+        let mut now = Instant::now();
         let mut sent = Sent::default();
-        let mut window = frame(640, 480);
-        sent.next(window.clone(), true, start);
-        let mut videos = 0;
-        for _ in 0..20 {
-            for pixel in &mut window.pixels[..640 * 320 * BYTES] {
-                *pixel ^= 9;
+        let mut window = frame(150, 300);
+        let first = sent.next(window.clone(), now).expect("a picture");
+        assert_eq!((first.size, first.areas.len()), ((150, 300), 1));
+        assert!(sent.next(window.clone(), now).is_none());
+        for _ in 0..stream::REPEATS {
+            now += stream::CALM;
+            let again = sent.next(window.clone(), now).expect("the same again");
+            assert_eq!(again.areas, first.areas);
+        }
+        now += stream::CALM;
+        assert!(sent.next(window.clone(), now).is_none(), "it is enough");
+        for y in 0..20 {
+            paint(&mut window, 10, y);
+            let next = sent.next(window.clone(), now).expect("a picture");
+            assert_eq!(next.areas, [[0, 0, 64, 64]]);
+            assert!(!next.videos[0].is_empty());
+        }
+        assert_eq!(sent.next(frame(10, 10), now).unwrap().size, (10, 10));
+    }
+
+    #[test]
+    fn a_part_has_only_its_own_pixels() {
+        let mut window = frame(5000, 10);
+        for y in 0..10 {
+            for x in 4096..5000 {
+                window.pixels[(y * 5000 + x) * BYTES..][..BYTES].fill(100);
             }
-            let update = sent.next(window.clone(), true, start).unwrap();
-            videos += u32::from(update.kind == Kind::Video);
         }
-        if videos == 0 {
-            // It is still sent, but without an encoder.
-            return assert!(sent.no_encoder);
+        let parts = stream::parts((5000, 10));
+        for (part, expected) in [(parts[0], 200), (parts[1], 100)] {
+            let picture = window.for_encoder(part).unwrap();
+            let rows = picture.chunks(stream::video_size(part).0.into());
+            for row in rows.take(10) {
+                assert!(row[0].abs_diff(expected) < 3, "{} of {expected}", row[0]);
+            }
         }
-        assert!(sent.next(window.clone(), true, start).is_none());
-        let again = sent.next(window.clone(), true, start + STILL).unwrap();
-        assert_eq!(again.kind, Kind::Exact);
-        assert_eq!(again.areas.iter().map(|area| area[3]).sum::<u16>(), 320);
-        assert!(sent.next(window, true, start + STILL).is_none());
+    }
+
+    #[test]
+    fn areas_that_only_touch_do_not_overlap() {
+        assert!(overlap(&[0, 0, 10, 10], &[9, 9, 5, 5]));
+        assert!(!overlap(&[0, 0, 10, 10], &[10, 0, 5, 5]));
     }
 }

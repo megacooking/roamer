@@ -105,6 +105,8 @@ struct Processes {
     marks: Marks,
     /// The number of the X11 display, for example `:1`. Empty if there is none.
     display: String,
+    /// Something here encodes video.
+    can_stream: bool,
     // Fields are dropped in this order, so the directory goes last.
     app: Option<Child>,
     /// Missing if the host has no PipeWire. Apps are silent then.
@@ -134,6 +136,7 @@ impl Running {
         let mut processes = Processes {
             marks: Marks::new(&id, &path),
             display: String::new(),
+            can_stream: true,
             app: None,
             sound: None,
             bus: None,
@@ -151,18 +154,19 @@ impl Running {
             // The compositor has no login. The agent decides who may connect.
             account: None,
         };
+        let streamed = || {
+            let details = stream::Details {
+                version: stream::VERSION,
+                on_request: false,
+            };
+            details.into_connection()
+        };
         let running = Arc::new(Self {
             session: Session {
                 id: SessionId::try_from(id).expect("hexadecimal digits are valid"),
                 app: launcher.app,
                 connection: details.into_connection(),
-                also: vec![
-                    stream::Details {
-                        version: stream::VERSION,
-                        on_request: false,
-                    }
-                    .into_connection(),
-                ],
+                also: processes.can_stream.then(streamed).into_iter().collect(),
             },
             rdp_socket,
             current: Mutex::new(None),
@@ -258,14 +262,19 @@ impl Processes {
         let mut ready = BufReader::new(ready);
         let read = timeout(START_TIMEOUT, ready.read_line(&mut line)).await;
         let problem = match read {
-            Ok(Ok(_)) if line.trim_end() == "ready" => {
-                warn!("this session has no Xwayland, so X11 apps cannot run");
-                return Ok(());
-            }
-            Ok(Ok(_)) if line.starts_with("ready :") => {
-                line["ready ".len()..]
-                    .trim_end()
-                    .clone_into(&mut self.display);
+            Ok(Ok(_)) if line.starts_with("ready") => {
+                for word in line.split_whitespace().skip(1) {
+                    match word {
+                        "no-video" => self.can_stream = false,
+                        display => display.clone_into(&mut self.display),
+                    }
+                }
+                if self.display.is_empty() {
+                    warn!("this session has no Xwayland, so X11 apps cannot run");
+                }
+                if !self.can_stream {
+                    warn!("nothing here encodes video, so apps are shown only over RDP");
+                }
                 return Ok(());
             }
             Ok(_) => "the compositor did not start",

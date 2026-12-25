@@ -1,4 +1,4 @@
-//! H.264, for windows that move too much for lossless pictures.
+//! H.264: everything for Roamer's own viewer, and what moves a lot for FreeRDP.
 //!
 //! FFmpeg does the work, with the encoder of the GPU if there is one. This is
 //! the only place that talks to it.
@@ -32,14 +32,17 @@ use crate::{
     pixels::{BYTES, Canvas},
 };
 
-/// Lower is better and larger. This shows a little loss while something moves.
-/// What stops is sent again without any.
+/// Lower is better and larger. This shows a little loss.
 pub const QUALITY: u8 = 23;
 /// Rows that one thread converts at a time.
 const BAND: usize = 64;
+/// Neither blue nor red.
+const GRAY: u8 = 128;
 /// Encoders of GPUs take no smaller pictures.
 const MIN_SIZE: i32 = 160;
 const MAX_SIZE: i32 = 4096;
+/// A GPU encodes only a few videos at a time, so the CPU does those with fewer pixels.
+const SMALL: i32 = 640 * 480;
 
 /// Calls a function of FFmpeg that returns a negative number if it fails.
 macro_rules! check {
@@ -197,8 +200,9 @@ impl Backend {
         let mut canvas = Canvas::default();
         let size = Size::from((320, 240));
         canvas.resize(size);
-        let mut encoder = Encoder::new(&self, size)?;
-        encoder.encode(&canvas, &[Rectangle::from_size(size)])?;
+        let whole = Rectangle::from_size(size);
+        let mut encoder = Encoder::new(&self, whole, size, Shows::Colors)?;
+        encoder.encode(&canvas, &[whole])?;
         Ok(self)
     }
 
@@ -273,8 +277,17 @@ impl Device {
     }
 }
 
-/// Encodes the pictures of one window, which all have the same size.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Shows {
+    Colors,
+    /// As the brightness.
+    Opacity,
+}
+
+/// Encodes the pictures of one window, or of a part of it, which all have the same size.
 pub struct Encoder {
+    part: Rectangle<i32, Logical>,
+    shows: Shows,
     codec: Owned<ff::AVCodecContext>,
     packet: Owned<ff::AVPacket>,
     /// In the memory of the CPU, as NV12.
@@ -294,9 +307,33 @@ pub fn fits(size: Size<i32, Logical>) -> bool {
 }
 
 impl Encoder {
-    pub fn new(backend: &Backend, size: Size<i32, Logical>) -> anyhow::Result<Self> {
-        // Two rows or columns share their colors.
-        let (width, height) = (size.w + size.w % 2, size.h + size.h % 2);
+    /// Takes the one that suits such a video, or else another one.
+    pub fn suitable(
+        backend: &Backend,
+        part: Rectangle<i32, Logical>,
+        size: Size<i32, Logical>,
+        shows: Shows,
+    ) -> anyhow::Result<Self> {
+        let is_for_cpu = shows == Shows::Opacity || size.w * size.h < SMALL;
+        let (first, second) = if is_for_cpu {
+            (&Backend::Software, backend)
+        } else {
+            (backend, &Backend::Software)
+        };
+        Self::new(first, part, size, shows).or_else(|error| {
+            debug!(?size, "{first} does not encode this: {error:#}");
+            Self::new(second, part, size, shows)
+        })
+    }
+
+    /// `size` is that of the video. It must be even, and no smaller than the part.
+    pub fn new(
+        backend: &Backend,
+        part: Rectangle<i32, Logical>,
+        size: Size<i32, Logical>,
+        shows: Shows,
+    ) -> anyhow::Result<Self> {
+        let (width, height) = (size.w, size.h);
         let (name, options) = backend.options();
         // SAFETY: the name ends with a zero.
         let codec = unsafe { ff::avcodec_find_encoder_by_name(name.as_ptr()) };
@@ -361,7 +398,9 @@ impl Encoder {
             picture.height = height;
         }
         check!("make a picture", ff::av_frame_get_buffer(picture.ptr(), 0));
-        Ok(Self {
+        let mut it = Self {
+            part,
+            shows,
             codec: context,
             packet,
             picture,
@@ -369,7 +408,23 @@ impl Encoder {
             shared: None,
             width: usize::try_from(width)?,
             height: usize::try_from(height)?,
-        })
+        };
+        // Otherwise anything could be beyond the part.
+        let (lumas, colors, _) = it.planes()?;
+        lumas.fill(0);
+        colors.fill(GRAY);
+        Ok(it)
+    }
+
+    pub fn part(&self) -> Rectangle<i32, Logical> {
+        self.part
+    }
+
+    /// Goes on with another part, if the video can stay as it is.
+    pub fn takes(&mut self, part: Rectangle<i32, Logical>, size: Size<i32, Logical>) -> bool {
+        let is_same = |ours: usize, new: i32| usize::try_from(new).is_ok_and(|new| new == ours);
+        self.part = part;
+        is_same(self.width, size.w) && is_same(self.height, size.h)
     }
 
     /// Encodes the canvas. Only `damage` is new since the last time.
@@ -403,6 +458,10 @@ impl Encoder {
             None => self.share()?,
         };
         Ok(&mut self.shared.insert(shared).1)
+    }
+
+    pub fn is_shared(&self) -> bool {
+        self.shared.is_some()
     }
 
     fn share(&self) -> anyhow::Result<(Owned<ff::AVFrame>, Planes)> {
@@ -455,38 +514,50 @@ impl Encoder {
         self.submit(picture.ptr())
     }
 
-    fn convert(
-        &mut self,
-        canvas: &Canvas,
-        damage: &[Rectangle<i32, Logical>],
-    ) -> anyhow::Result<()> {
+    /// The brightness and the colors of the picture, and how long their rows are.
+    fn planes(&mut self) -> anyhow::Result<(&mut [u8], &mut [u8], [usize; 2])> {
         check!(
             "write to a picture",
             ff::av_frame_make_writable(self.picture.ptr())
         );
         // SAFETY: nobody else has the picture, and FFmpeg has made it with these
         // strides and this many rows.
-        let (lumas, colors, strides) = unsafe {
+        unsafe {
             let picture = &*self.picture.ptr();
             let strides = [
                 usize::try_from(picture.linesize[0])?,
                 usize::try_from(picture.linesize[1])?,
             ];
-            (
+            Ok((
                 slice::from_raw_parts_mut(picture.data[0], strides[0] * self.height),
                 slice::from_raw_parts_mut(picture.data[1], strides[1] * self.height / 2),
                 strides,
-            )
-        };
-        let (width, height) = (self.width, self.height);
+            ))
+        }
+    }
+
+    fn convert(
+        &mut self,
+        canvas: &Canvas,
+        damage: &[Rectangle<i32, Logical>],
+    ) -> anyhow::Result<()> {
+        let (width, height, shows, part) = (self.width, self.height, self.shows, self.part);
+        let positive = |value: i32| usize::try_from(value).unwrap_or(0);
+        let (part_x, part_y) = (positive(part.loc.x), positive(part.loc.y));
+        let damage: Vec<_> = damage
+            .iter()
+            .filter_map(|area| area.intersection(part))
+            .map(|area| Rectangle::new(area.loc - part.loc, area.size))
+            .collect();
+        let (lumas, colors, strides) = self.planes()?;
         lumas
             .par_chunks_mut(strides[0] * BAND)
             .zip(colors.par_chunks_mut(strides[1] * BAND / 2))
             .enumerate()
             .for_each(|(band, (luma, color))| {
                 let first = band * BAND;
-                for area in damage {
-                    let edge = |value: i32| usize::try_from(value).unwrap_or(0);
+                for area in &damage {
+                    let edge = positive;
                     // Colors are shared, so this begins and ends at even places.
                     let left = edge(area.loc.x) & !1;
                     let right = ((edge(area.loc.x + area.size.w) + 1) & !1).min(width);
@@ -496,28 +567,22 @@ impl Encoder {
                     if left >= right || top >= bottom {
                         continue;
                     }
-                    let (from, stride) = canvas.from(left, top);
-                    let mut to = YuvBiPlanarImageMut {
-                        y_plane: BufferStoreMut::Borrowed(
-                            &mut luma[(top - first) * strides[0] + left..],
-                        ),
-                        y_stride: u32::try_from(strides[0]).unwrap_or(0),
-                        uv_plane: BufferStoreMut::Borrowed(
-                            &mut color[(top - first) / 2 * strides[1] + left..],
-                        ),
-                        uv_stride: u32::try_from(strides[1]).unwrap_or(0),
-                        width: u32::try_from(right - left).unwrap_or(0),
-                        height: u32::try_from(bottom - top).unwrap_or(0),
-                    };
-                    let converted = bgra_to_yuv_nv12(
-                        &mut to,
-                        from,
-                        u32::try_from(stride * BYTES).unwrap_or(0),
-                        YuvRange::Full,
-                        YuvStandardMatrix::Bt709,
-                        YuvConversionMode::Balanced,
-                    );
-                    debug_assert!(converted.is_ok(), "{converted:?}");
+                    let (from, stride) = canvas.from(part_x + left, part_y + top);
+                    if shows == Shows::Opacity {
+                        for row in 0..bottom - top {
+                            let start = (top - first + row) * strides[0] + left;
+                            let to = &mut luma[start..start + right - left];
+                            let from = &from[row * stride * BYTES..];
+                            for (to, from) in to.iter_mut().zip(from.as_chunks::<BYTES>().0) {
+                                *to = from[3];
+                            }
+                        }
+                        continue;
+                    }
+                    let luma = &mut luma[(top - first) * strides[0] + left..];
+                    let color = &mut color[(top - first) / 2 * strides[1] + left..];
+                    let size = (right - left, bottom - top);
+                    convert((from, stride), (luma, color, strides), size);
                 }
             });
         Ok(())
@@ -566,6 +631,63 @@ pub fn first_gpu() -> Option<PathBuf> {
     nodes.into_iter().next()
 }
 
+/// Converts an area of BGRA with even lengths. All slices begin at its corner.
+fn convert(
+    (from, stride): (&[u8], usize),
+    (luma, color, strides): (&mut [u8], &mut [u8], [usize; 2]),
+    (width, height): (usize, usize),
+) {
+    let is_whole = from.len() >= height * stride * BYTES
+        && luma.len() >= height * strides[0]
+        && color.len() >= height / 2 * strides[1];
+    if is_whole {
+        return convert_whole((from, stride), (luma, color, strides), (width, height));
+    }
+    // The converter leaves out a last row that ends with the area and not with its stride.
+    let above = height - 2;
+    convert_whole((from, stride), (luma, color, strides), (width, above));
+    let mut last = vec![0; 2 * width * BYTES];
+    for (row, to) in last.chunks_exact_mut(width * BYTES).enumerate() {
+        let start = (above + row) * stride * BYTES;
+        to.copy_from_slice(&from[start..start + width * BYTES]);
+    }
+    let (mut last_luma, mut last_color) = (vec![0; 2 * width], vec![0; width]);
+    let to = (&mut last_luma[..], &mut last_color[..], [width; 2]);
+    convert_whole((&last, width), to, (width, 2));
+    for (row, from) in last_luma.chunks_exact(width).enumerate() {
+        luma[(above + row) * strides[0]..][..width].copy_from_slice(from);
+    }
+    color[above / 2 * strides[1]..][..width].copy_from_slice(&last_color);
+}
+
+fn convert_whole(
+    (from, stride): (&[u8], usize),
+    (luma, color, strides): (&mut [u8], &mut [u8], [usize; 2]),
+    (width, height): (usize, usize),
+) {
+    if height == 0 {
+        return;
+    }
+    let short = |length: usize| u32::try_from(length).unwrap_or(0);
+    let mut to = YuvBiPlanarImageMut {
+        y_plane: BufferStoreMut::Borrowed(luma),
+        y_stride: short(strides[0]),
+        uv_plane: BufferStoreMut::Borrowed(color),
+        uv_stride: short(strides[1]),
+        width: short(width),
+        height: short(height),
+    };
+    let converted = bgra_to_yuv_nv12(
+        &mut to,
+        from,
+        short(stride * BYTES),
+        YuvRange::Full,
+        YuvStandardMatrix::Bt709,
+        YuvConversionMode::Balanced,
+    );
+    debug_assert!(converted.is_ok(), "{converted:?}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,13 +699,59 @@ mod tests {
         // Both are odd.
         let size = Size::from((333, 201));
         canvas.resize(size);
-        let mut encoder = Encoder::new(&backend, size).expect("an encoder");
         let whole = Rectangle::from_size(size);
+        let even = Size::from((334, 202));
+        let encoder = Encoder::new(&backend, whole, even, Shows::Colors);
+        let mut encoder = encoder.expect("an encoder");
         let first = encoder.encode(&canvas, &[whole]).expect("a picture");
         assert_eq!(first[..4], [0, 0, 0, 1], "it begins with a start code");
         let small = Rectangle::new((101, 51).into(), (3, 3).into());
         let second = encoder.encode(&canvas, &[small]).expect("a picture");
         assert!(second.len() < first.len());
+    }
+
+    #[test]
+    fn a_change_anywhere_reaches_the_encoder() {
+        let size = Size::from((200, 130));
+        let whole = Rectangle::from_size(size);
+        let mut canvas = Canvas::default();
+        canvas.resize(size);
+        let make = || Encoder::new(&Backend::Software, whole, size, Shows::Colors).unwrap();
+        let mut encoder = make();
+        encoder.convert(&canvas, &[whole]).unwrap();
+        // It ends where a band does, and where the picture does.
+        for area in [(10, 50, 6, 14), (10, 64, 6, 66), (190, 100, 10, 30)] {
+            let (x, y, width, height) = area;
+            let area = Rectangle::new((x, y).into(), (width, height).into());
+            let length = usize::try_from(width * height).unwrap();
+            canvas.write(area, &vec![200; length * BYTES]);
+            encoder.convert(&canvas, &[area]).unwrap();
+        }
+        let mut expected = make();
+        expected.convert(&canvas, &[whole]).unwrap();
+        let (luma, colors, [stride, _]) = encoder.planes().unwrap();
+        let (expected_luma, expected_colors, _) = expected.planes().unwrap();
+        for (row, (is, should)) in luma
+            .chunks(stride)
+            .zip(expected_luma.chunks(stride))
+            .enumerate()
+        {
+            assert_eq!(is[..200], should[..200], "row {row}");
+        }
+        for (is, should) in colors.chunks(stride).zip(expected_colors.chunks(stride)) {
+            assert_eq!(is[..200], should[..200]);
+        }
+    }
+
+    #[test]
+    fn a_video_stays_while_its_size_does() {
+        let backend = Backend::Software;
+        let part = |width: i32| Rectangle::from_size((width, 100).into());
+        let size = Size::from((256, 192));
+        let mut encoder = Encoder::suitable(&backend, part(200), size, Shows::Opacity).unwrap();
+        assert!(encoder.takes(part(256), size));
+        assert_eq!(encoder.part(), part(256));
+        assert!(!encoder.takes(part(257), (320, 192).into()));
     }
 
     #[test]

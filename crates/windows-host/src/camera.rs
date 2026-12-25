@@ -65,11 +65,11 @@ impl Drop for Camera {
 }
 
 impl Camera {
-    pub fn start(out: Out, takes_video: bool) -> std::io::Result<Self> {
+    pub fn start(out: Out) -> std::io::Result<Self> {
         let shared = Arc::<Shared>::default();
         let its = shared.clone();
         let thread = thread::Builder::new().name("camera".to_owned());
-        let thread = thread.spawn(move || watch(&its, &out, takes_video))?;
+        let thread = thread.spawn(move || watch(&its, &out))?;
         Ok(Self {
             shared,
             thread: Some(thread),
@@ -108,7 +108,7 @@ struct Watched {
     next: Instant,
 }
 
-fn watch(shared: &Shared, out: &Out, takes_video: bool) {
+fn watch(shared: &Shared, out: &Out) {
     let mut lens = Lens::default();
     let mut watched = BTreeMap::<u32, Watched>::new();
     let mut frame = 0;
@@ -147,7 +147,7 @@ fn watch(shared: &Shared, out: &Out, takes_video: bool) {
                 continue;
             }
             let new = lens.take(&target);
-            let update = new.and_then(|new| it.sent.next(new, takes_video, now));
+            let update = new.and_then(|new| it.sent.next(new, now));
             it.pause = match update {
                 Some(_) => PAUSE,
                 None => (it.pause * 3 / 2).min(LONGEST_PAUSE),
@@ -155,14 +155,13 @@ fn watch(shared: &Shared, out: &Out, takes_video: bool) {
             it.next = now + it.pause;
             if let Some(update) = update {
                 let picture = Picture {
-                    kind: update.kind,
                     frame,
                     size: update.size,
                     areas: update.areas,
                 };
                 frame = frame.wrapping_add(1);
                 shared.on_the_way.fetch_add(1, Ordering::Relaxed);
-                out.send(id, picture.write(&update.data));
+                out.send(id, picture.write(&update.videos));
             }
         }
     }

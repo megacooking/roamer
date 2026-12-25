@@ -4,6 +4,8 @@
 //! The lanes [`SOUND`], [`CURSOR`] and [`CLIPBOARD`] have plain bytes. Every other lane
 //! has the pictures of the window with that number. See [`Picture`].
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -13,7 +15,7 @@ use crate::message::Connection;
 pub const BACKEND: &str = "stream";
 
 /// Changes when an older viewer would not understand something.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// A viewer writes this line to its standard error output with its first picture.
 pub const SHOWN: &str = "shown";
@@ -199,8 +201,6 @@ pub struct Hello {
     pub keyboard_layout: u32,
     /// The client's desktop draws title bars.
     pub frames: bool,
-    /// The client can show H.264.
-    pub video: bool,
     /// The monitors, the main one first. Empty if the viewer cannot put its windows where
     /// it wants.
     #[serde(default)]
@@ -237,34 +237,66 @@ pub struct Shown {
 /// A part of a window: x, y, width and height.
 pub type Area = [u16; 4];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    /// For each area the length of its data as u32, and the data: BGRA with multiplied
-    /// alpha, after [`pack`], compressed with Zstandard.
-    Exact = 0,
-    /// H.264 of the whole window, of which only the areas count.
-    Video = 1,
+/// Decoders take no larger pictures. A larger window is more than one video.
+const LARGEST_VIDEO: (u16, u16) = (4096, 2304);
+/// Encoders of GPUs take no smaller pictures.
+const SMALLEST_VIDEO: u16 = 192;
+/// Within such a step, a window can change its size and keep its videos.
+const STEP: u16 = 64;
+
+/// See [`Picture`].
+pub const CALM: Duration = Duration::from_millis(50);
+/// See [`Picture`].
+pub const REPEATS: u32 = 2;
+
+/// The part of a window that each of its videos shows.
+pub fn parts((width, height): (u16, u16)) -> Vec<Area> {
+    let split = |length: u16, most: u16| {
+        let starts = (0..length).step_by(most.into());
+        starts.map(move |start| (start, most.min(length - start)))
+    };
+    let rows = split(height, LARGEST_VIDEO.1);
+    rows.flat_map(|(y, height)| {
+        split(width, LARGEST_VIDEO.0).map(move |(x, width)| [x, y, width, height])
+    })
+    .collect()
 }
 
-/// The header of a message with a picture. The data follows it.
+/// The size of the video that shows such a part. What is beyond the part means nothing.
+pub fn video_size([_, _, width, height]: Area) -> (u16, u16) {
+    let length = |it: u16| it.next_multiple_of(STEP).max(SMALLEST_VIDEO);
+    (length(width), length(height))
+}
+
+/// The header of a message with a picture.
 ///
 /// ```text
-/// kind u8, frame u32, width u16, height u16, number of areas u16, areas
+/// frame u32, width u16, height u16, number of areas u16, areas, and for each video the
+/// length of its data as u32, and the data
 /// ```
+///
+/// The videos are H.264, one for each of the [`parts`] of the window. If something shines
+/// through in one of the areas, as many follow whose brightness is the opacity. Otherwise
+/// all areas are opaque. The colors are multiplied with the opacity. Without data, a video
+/// has no new picture, because none of the areas is in its part.
+///
+/// Some decoders give a picture only when they get the next one or two. So whenever a
+/// window has stood still for [`CALM`], the host sends its last areas again, but not more
+/// than [`REPEATS`] times.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
-    pub kind: Kind,
     pub frame: u32,
     pub size: (u16, u16),
+    /// What is new. The rest of each video does not count.
     pub areas: Vec<Area>,
 }
 
-const HEADER: usize = 11;
+const HEADER: usize = 10;
 
 impl Picture {
-    pub fn write(&self, data: &[u8]) -> Vec<u8> {
-        let mut message = Vec::with_capacity(HEADER + 8 * self.areas.len() + data.len());
-        message.push(self.kind as u8);
+    pub fn write(&self, videos: &[Vec<u8>]) -> Vec<u8> {
+        let data: usize = videos.iter().map(|video| 4 + video.len()).sum();
+        let mut message = Vec::with_capacity(HEADER + 8 * self.areas.len() + data);
         message.extend(self.frame.to_le_bytes());
         let count = u16::try_from(self.areas.len()).unwrap_or(u16::MAX);
         for number in [self.size.0, self.size.1, count] {
@@ -273,21 +305,20 @@ impl Picture {
         for number in self.areas.iter().take(count.into()).flatten() {
             message.extend(number.to_le_bytes());
         }
-        message.extend(data);
+        for video in videos {
+            let length = u32::try_from(video.len()).expect("a picture is not that large");
+            message.extend(length.to_le_bytes());
+            message.extend(video);
+        }
         message
     }
 
-    /// Returns also the data. Nothing if the message is broken.
-    pub fn read(message: &[u8]) -> Option<(Self, &[u8])> {
+    /// Returns also the videos. Nothing if the message is broken.
+    pub fn read(message: &[u8]) -> Option<(Self, Vec<&[u8]>)> {
         let (header, rest) = message.split_at_checked(HEADER)?;
         let short = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
-        let kind = match header[0] {
-            0 => Kind::Exact,
-            1 => Kind::Video,
-            _ => return None,
-        };
-        let size = (short(5), short(7));
-        let (areas, data) = rest.split_at_checked(usize::from(short(9)) * 8)?;
+        let size = (short(4), short(6));
+        let (areas, mut data) = rest.split_at_checked(usize::from(short(8)) * 8)?;
         let area = |it: &[u8; 8]| -> Area {
             [0, 2, 4, 6].map(|at| u16::from_le_bytes([it[at], it[at + 1]]))
         };
@@ -298,32 +329,21 @@ impl Picture {
             };
             fits(*x, *width, size.0) && fits(*y, *height, size.1)
         };
+        let mut videos = Vec::new();
+        while let Some((length, rest)) = data.split_first_chunk() {
+            let length = usize::try_from(u32::from_le_bytes(*length)).ok()?;
+            let (video, rest) = rest.split_at_checked(length)?;
+            videos.push(video);
+            data = rest;
+        }
+        let parts = parts(size).len();
+        let is_whole = data.is_empty() && [parts, 2 * parts].contains(&videos.len());
         let picture = Self {
-            kind,
-            frame: u32::from_le_bytes([header[1], header[2], header[3], header[4]]),
+            frame: u32::from_le_bytes([header[0], header[1], header[2], header[3]]),
             size,
             areas,
         };
-        picture
-            .areas
-            .iter()
-            .all(is_inside)
-            .then_some((picture, data))
-    }
-}
-
-/// Neighbours are often alike, so this leaves mostly zeros. `width` is in pixels.
-pub fn pack(pixels: &mut [u8], width: usize) {
-    let stride = width * 4;
-    for at in (stride..pixels.len()).rev() {
-        pixels[at] ^= pixels[at - stride];
-    }
-}
-
-pub fn unpack(pixels: &mut [u8], width: usize) {
-    let stride = width * 4;
-    for at in stride..pixels.len() {
-        pixels[at] ^= pixels[at - stride];
+        (is_whole && picture.areas.iter().all(is_inside)).then_some((picture, videos))
     }
 }
 
@@ -343,36 +363,51 @@ mod tests {
     #[test]
     fn a_picture_comes_back_as_it_was() {
         let picture = Picture {
-            kind: Kind::Video,
             frame: 70_000,
             size: (640, 480),
             areas: vec![[0, 0, 640, 128], [600, 470, 40, 10]],
         };
-        let message = picture.write(b"data");
-        assert_eq!(Picture::read(&message), Some((picture, &b"data"[..])));
-        assert_eq!(Picture::read(&message[..20]), None);
+        let videos = [b"colors".to_vec(), b"opacity".to_vec()];
+        let message = picture.write(&videos);
+        let read = Picture::read(&message);
+        assert_eq!(
+            read,
+            Some((picture.clone(), vec![&videos[0][..], &videos[1]]))
+        );
+        for broken in [&message[..20], &message[..message.len() - 1]] {
+            assert_eq!(Picture::read(broken), None);
+        }
+        for count in [0, 3] {
+            let videos = vec![Vec::new(); count];
+            assert_eq!(Picture::read(&picture.write(&videos)), None, "{count}");
+        }
     }
 
     #[test]
     fn an_area_outside_of_the_window_is_refused() {
         for area in [[1, 0, 640, 10], [0, 471, 10, 10], [0, 0, 0, 1], [65_535; 4]] {
             let picture = Picture {
-                kind: Kind::Exact,
                 frame: 1,
                 size: (640, 480),
                 areas: vec![area],
             };
-            assert_eq!(Picture::read(&picture.write(b"")), None, "{area:?}");
+            assert_eq!(Picture::read(&picture.write(&[vec![1]])), None, "{area:?}");
         }
     }
 
     #[test]
-    fn packing_is_undone() {
-        let pixels: Vec<u8> = (0..200_u8).collect();
-        let mut packed = pixels.clone();
-        pack(&mut packed, 5);
-        assert_ne!(packed, pixels);
-        unpack(&mut packed, 5);
-        assert_eq!(packed, pixels);
+    fn every_window_fits_into_videos() {
+        assert_eq!(parts((1920, 1080)), [[0, 0, 1920, 1080]]);
+        assert_eq!(video_size([0, 0, 1920, 1080]), (1920, 1088));
+        assert_eq!(video_size([0, 0, 1, 1]), (192, 192));
+        let large = parts((5120, 2880));
+        let sizes = [
+            [0, 0, 4096, 2304],
+            [4096, 0, 1024, 2304],
+            [0, 2304, 4096, 576],
+            [4096, 2304, 1024, 576],
+        ];
+        assert_eq!(large, sizes);
+        assert_eq!(video_size(large[0]), (4096, 2304));
     }
 }
