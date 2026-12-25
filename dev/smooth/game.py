@@ -91,7 +91,7 @@ glBindVertexArray(glGenVertexArrays(1))
 print(glGetString(GL_RENDERER).decode(), file=open("/share/renderer", "w"), flush=True)
 drawn = open("/share/drawn", "w", 1 << 20)
 event, width, height = SDL_Event(), ctypes.c_int(), ctypes.c_int()
-number, held = 0, False
+number, held, start = 0, False, time.monotonic()
 while True:
     begun = time.time_ns()
     moved, middle = 0, (width.value // 2, height.value // 2)
@@ -112,7 +112,7 @@ while True:
     SDL_GL_GetDrawableSize(window, width, height)
     glViewport(0, 0, width.value, height.value)
     glUniform1i(number_at, number)
-    glUniform1f(time_at, 0.0 if os.environ.get("STILL") else number / 60)
+    glUniform1f(time_at, 0.0 if os.environ.get("STILL") else time.monotonic() - start)
     glUniform2f(size_at, width.value, height.value)
     glDrawArrays(GL_TRIANGLES, 0, 3)
     SDL_GL_SwapWindow(window)

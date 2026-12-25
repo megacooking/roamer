@@ -7,7 +7,7 @@ from desk import Desk
 SECONDS, MOUSE = float(os.environ["SECONDS_LONG"]), float(os.environ["MOUSE"])
 CLI = "/bin-client/roamer"
 os.environ["WAYLAND_DISPLAY"] = "wayland-7"
-screen = Desk(1920, 1080)
+screen = Desk(1920, 1080, refresh=float(os.environ["HZ"]))
 for script in (["net.py", "client", os.environ["WAY"]], ["usage.py", "client"]):
     subprocess.Popen([sys.executable, f"/smooth/{script[0]}", *script[1:]])
 end = time.time() + 20

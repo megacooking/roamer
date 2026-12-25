@@ -40,6 +40,8 @@ def measure(run):
                 back += 1
             new.append((when, number))
             last = number
+    ticks = [b[0] - a[0] for a, b in zip(seen, seen[1:])]
+    refresh = statistics.median(ticks)
     gaps = [1000 * (b[0] - a[0]) for a, b in zip(new, new[1:])]
     late = [1000 * (when - drawn[number][0]) for when, number in new if number in drawn]
     inside = lambda when: begin <= when <= end
@@ -50,13 +52,16 @@ def measure(run):
         "drawn fps": sum(inside(when) for when, _ in drawn.values()) / long,
         "drawn gap p99": at(made, 0.99),
         "new fps": len(new) / long,
+        # Without those that the desktop of the test itself has missed.
+        "refreshes without new %": 100 - 100 * len(new) / len(seen),
+        "gaps > 1.5 refreshes %": 100 * sum(gap > 1500 * refresh for gap in gaps) / max(len(gaps), 1),
         "gap p50": at(gaps, 0.5), "gap p95": at(gaps, 0.95), "gap p99": at(gaps, 0.99), "gap max": max(gaps, default=float("nan")),
         "gaps > 50 ms": sum(gap > 50 for gap in gaps),
         "late p50": at(late, 0.5), "late p95": at(late, 0.95), "late p99": at(late, 0.99),
         "back or unread": back + unread,
         # How even the game gets the mouse, which moves at the same speed all the time.
         "mouse p5": at(hand, 0.05), "mouse p50": at(hand, 0.5), "mouse p95": at(hand, 0.95),
-        "ticks > 25 ms": sum(b[0] - a[0] > 0.025 for a, b in zip(seen, seen[1:])),
+        "ticks > 1.5 refreshes": sum(tick > 1.5 * refresh for tick in ticks),
     }
     sent = {it["frame"]: (when, it) for when, it in lines(f"{run}/compositor.log", "sent") if "encoding" in it}
     got = {it["frame"]: (when, it) for when, it in lines(f"{run}/client.log", "waited") if "took" in it}

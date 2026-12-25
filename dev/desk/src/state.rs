@@ -611,6 +611,22 @@ impl State {
 
     // ---- What it looks like ----
 
+    /// From one refresh of the screen to the next.
+    pub fn frame(&self) -> Duration {
+        let mode = self.output.current_mode().expect("it was set at the start");
+        Duration::from_secs(1000) / mode.refresh as u32
+    }
+
+    /// The screen shows something new so often in a second from now on.
+    fn set_refresh(&self, hertz: f64) {
+        let mut mode = self.output.current_mode().expect("it was set at the start");
+        self.output.delete_mode(mode);
+        mode.refresh = (hertz * 1000.0).max(1000.0) as i32;
+        self.output
+            .change_current_state(Some(mode), None, None, None);
+        self.output.set_preferred(mode);
+    }
+
     /// Shows what is there, and lets every app that shows something draw its next picture.
     pub fn draw_again(&mut self) {
         let number = self.windows.last().map(|window| number(window.surface()));
@@ -680,6 +696,7 @@ impl State {
             ("push", &[x, y]) => self.push((x, y).into()),
             ("button", &[code, down]) => self.button(code as u32, down != 0.0),
             ("key", &[code, down]) => self.key(code as u32, down != 0.0),
+            ("refresh", &[hertz]) => self.set_refresh(hertz),
             ("windows", []) => answer = self.windows_as_json(),
             ("watch", []) => {
                 let seen = self.seen.replace(Vec::new());

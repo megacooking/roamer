@@ -14,11 +14,12 @@ class Desk(Waiting):
 
     wine = False
 
-    def __init__(self, width, height, socket="wayland-7"):
+    def __init__(self, width, height, socket="wayland-7", refresh=60):
         os.environ.setdefault("XDG_RUNTIME_DIR", "/tmp")
         program = ["/bin-host/roamer-test-desk", socket, str(width), str(height)]
         self.process = subprocess.Popen(program, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         assert self.process.stdout.readline() == b"ready\n", "the desktop does not start"
+        self.do("refresh", refresh)
 
     def say(self, *words):
         self.process.stdin.write((" ".join(map(str, words)) + "\n").encode())
