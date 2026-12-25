@@ -444,6 +444,10 @@ async fn view(
     let fingerprint = known.fingerprint;
     let choice = way.backend.unwrap_or_else(|| known.backend.into());
     let viewers = viewers(fingerprint, choice.backend());
+    // Ctrl+C also reaches FreeRDP. If that ends first, Windows would end this program as well,
+    // before it says that the app keeps running, unless something still listens.
+    #[cfg(windows)]
+    let _listening = tokio::signal::windows::ctrl_c()?;
     let shown = loop {
         let showing = async {
             match way.background {
