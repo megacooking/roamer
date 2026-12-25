@@ -618,7 +618,8 @@ impl Window {
     }
 
     /// Lets Windows move the window with the pointer, as if the user had its title bar.
-    pub fn start_drag(&self, edge: Option<Edge>) {
+    /// `pressed` is where the pointer was when the button went down.
+    pub fn start_drag(&self, edge: Option<Edge>, pressed: (i32, i32)) {
         let what = match edge {
             None => HTCAPTION,
             Some(Edge::Left) => HTLEFT,
@@ -630,12 +631,20 @@ impl Window {
             Some(Edge::BottomLeft) => HTBOTTOMLEFT,
             Some(Edge::BottomRight) => HTBOTTOMRIGHT,
         };
+        // Windows takes hold of the window where the pointer is now. The app takes a while
+        // to ask for this, and the pointer has gone on, so the window has to catch up first.
+        // Windows itself puts a snapped or maximized one under the pointer.
+        // SAFETY: the window is ours.
+        let is_free = !self.is_snapped() && !unsafe { IsZoomed(self.handle) }.as_bool();
+        let (x, y) = pointer();
+        if edge.is_none() && is_free {
+            let ((left, top), _) = self.whole();
+            self.move_to((left + x - pressed.0, top + y - pressed.1));
+        }
         // SAFETY: it only gets a message. It does not wait for the end of the drag.
         unsafe {
-            let mut at = POINT::default();
-            let _ = GetCursorPos(&mut at);
             let _ = ReleaseCapture();
-            let place = LPARAM(((at.y as u16 as isize) << 16) | at.x as u16 as isize);
+            let place = LPARAM(((y as u16 as isize) << 16) | x as u16 as isize);
             let what = WPARAM(what as usize);
             let _ = PostMessageW(Some(self.handle), WM_NCLBUTTONDOWN, what, place);
         }

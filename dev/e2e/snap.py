@@ -275,6 +275,9 @@ def edges(it, run, Shown, passed, code, rdp):
     screen.wait_for(lambda w: len(w) == 1, "the app shows")
     size = it.place()[2:]
     free = is_free(size, middle)
+    if screen.wine and not rdp:
+        # The viewer keeps the pointer where it was in the window when the button went down.
+        free = lambda at: is_free(size, middle)(at) and abs(at[0] + 100 - middle[0]) < 5
 
     def drag_back(what):
         if not (rdp and screen.wine):

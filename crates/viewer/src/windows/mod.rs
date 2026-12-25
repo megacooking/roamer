@@ -244,6 +244,8 @@ struct App {
     told_focus: Option<u32>,
     keys: Vec<u32>,
     buttons: Vec<u32>,
+    /// Where the pointer was when the left button went down.
+    pressed: (i32, i32),
     locks: Option<(bool, bool)>,
     at: Option<(u32, f64, f64)>,
     /// The window whose game wants the pointer, and whether it has it.
@@ -295,6 +297,7 @@ pub fn show(app: String) -> anyhow::Result<()> {
         told_focus: None,
         keys: Vec::new(),
         buttons: Vec::new(),
+        pressed: (0, 0),
         locks: None,
         at: None,
         locked: None,
@@ -386,6 +389,9 @@ impl App {
                 self.buttons.retain(|button| *button != code);
                 if pressed {
                     self.buttons.push(code);
+                    if code == LEFT {
+                        self.pressed = native::pointer_then();
+                    }
                 }
                 self.tell(&ToHost::Button(code, pressed));
                 self.follows &= self.buttons.contains(&LEFT);
@@ -971,7 +977,7 @@ impl App {
             && let Some(window) = self.windows.get(&id)
             && let Some(local) = &window.local
         {
-            local.start_drag(edge);
+            local.start_drag(edge, self.pressed);
             // Windows has the pointer from here on, and never says that the button is up.
             self.release_buttons();
         }
