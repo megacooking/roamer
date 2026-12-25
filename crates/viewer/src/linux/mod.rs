@@ -8,6 +8,7 @@ mod window;
 
 use std::{
     collections::BTreeMap,
+    io::ErrorKind,
     os::fd::{AsFd, OwnedFd},
     sync::mpsc,
 };
@@ -22,7 +23,9 @@ use rustix::{
     io::Errno,
 };
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+    backend::WaylandError,
+    delegate_noop,
     globals::{GlobalList, GlobalListContents, registry_queue_init},
     protocol::{
         wl_compositor::WlCompositor,
@@ -174,7 +177,11 @@ pub fn show(app: String) -> anyhow::Result<()> {
         }
         let [desktop, from_host] = both.map(|it| !it.revents().is_empty());
         if desktop {
-            guard.read().context("the desktop is gone")?;
+            match guard.read() {
+                // There is nothing to read after all, so it waits again.
+                Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {}
+                read => drop(read.context("the desktop is gone")?),
+            }
         } else {
             drop(guard);
         }
