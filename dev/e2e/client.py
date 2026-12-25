@@ -1026,9 +1026,9 @@ printf "vaapi\tIntel and AMD GPUs\t$wrong\nnvenc\tNVIDIA GPUs\tno driver\nx264\t
     gui.click('label:"Constant bitrate"')
     gui.wait("id:qp", gone=True)
     gui.fill("id:bitrate", "8000")
+    gui.do("scroll 700 400 0 -400")
     gui.click("id:preset")
     gui.click("label:Slow")
-    gui.do("scroll 700 400 0 -400")
     gui.fill("id:b-frames", "9")
     gui.wait('label:"it is a number from 0 to 4"')
     gui.shot("8-encoder-settings-wrong")
@@ -1049,7 +1049,7 @@ printf "vaapi\tIntel and AMD GPUs\t$wrong\nnvenc\tNVIDIA GPUs\tno driver\nx264\t
     gui.fill("id:b-frames", "1")
     stored(bitrate=9000, b_frames=1)
     told = run("agent", "--state", "/tmp/own", "--compositor", "/tmp/bin/roamer-compositor", "encoder", "--options", "no-such=1")
-    assert "The settings do not work" in told, told
+    assert "Not all settings work" in told, told
     gui.do("scroll 700 400 0 4000")
     gui.do("wait 4000")
     gui.shot("8-encoder-settings-refused")

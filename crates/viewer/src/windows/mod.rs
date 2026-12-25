@@ -295,6 +295,7 @@ pub fn show(app: String) -> anyhow::Result<()> {
         keyboard_layout: native::keyboard_layout(),
         frames: true,
         screens: app.screens.clone(),
+        decoders: Vec::new(),
     };
     let has_clipboard = app.clipboard.is_some();
     app.hello(hello, has_clipboard);

@@ -27,6 +27,8 @@ const LONGEST_PAUSE: Duration = Duration::from_millis(120);
 #[derive(Default)]
 struct Wanted {
     targets: BTreeMap<u32, Target>,
+    /// The windows whose videos have to begin again.
+    renewed: Vec<u32>,
     /// Something may change now.
     hurry: bool,
     stops: bool,
@@ -85,6 +87,14 @@ impl Camera {
         }
     }
 
+    /// The client cannot go on with the videos of this window.
+    pub fn renew(&self, window: u32) {
+        self.shared.change(|wanted| {
+            wanted.renewed.push(window);
+            wanted.hurry = true;
+        });
+    }
+
     /// The user has done something, so the app will answer.
     pub fn hurry(&self) {
         self.shared.change(|wanted| wanted.hurry = true);
@@ -130,6 +140,9 @@ fn watch(shared: &Shared, settings: &Settings, out: &Out) {
         }
         let targets = wanted.targets.clone();
         let hurry = std::mem::take(&mut wanted.hurry);
+        for id in std::mem::take(&mut wanted.renewed) {
+            watched.remove(&id);
+        }
         drop(wanted);
         watched.retain(|id, _| targets.contains_key(id));
         for (id, target) in targets {

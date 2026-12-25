@@ -1,4 +1,5 @@
-//! H.264: everything for Roamer's own viewer, and what moves a lot for FreeRDP.
+//! Video: everything for Roamer's own viewer, and what moves a lot for FreeRDP, which
+//! takes only H.264.
 //!
 //! FFmpeg does the work, with the encoder of the GPU if there is one. This is
 //! the only place that talks to it.
@@ -20,7 +21,10 @@ use rayon::{
     iter::{IndexedParallelIterator, ParallelIterator},
     slice::ParallelSliceMut,
 };
-use roamer_protocol::video::{Coder, Outbox, Preset, Profile, RateControl, Settings, Switch};
+use roamer_protocol::{
+    stream::{Decodes, Video},
+    video::{Codec, Coder, Outbox, Preset, Profile, RateControl, Settings, Switch},
+};
 use smithay::utils::{Logical, Rectangle, Size};
 use tracing::{debug, info, warn};
 use yuv::{
@@ -43,10 +47,13 @@ const MAX_SIZE: i32 = 4096;
 /// A GPU encodes only a few videos at a time, so the CPU does those with fewer pixels.
 const SMALL: i32 = 640 * 480;
 
-/// A picture with as many rows is encoded in slices, which the client can decode at the
-/// same time. One core alone is hardly fast enough for a game in 1080p at 60 Hz.
+/// A picture with as many rows is encoded in slices, or tiles, which the client can decode
+/// at the same time. One core alone is hardly fast enough for a game in 1080p at 60 Hz.
+/// FFmpeg cannot do that with HEVC.
 const TALL: i32 = 720;
 const SLICES: i32 = 4;
+/// Intel has a rough first picture of HEVC with more kbit/s than about this.
+const MOST_HEVC_VAAPI: u32 = 240_000;
 /// How long a picture of a constant quality may go over the highest bitrate. It is just
 /// enough for a whole window with text, which must look good from the first picture on.
 const QUALITY_BUFFER: i64 = 200;
@@ -139,17 +146,21 @@ pub struct Listed {
     pub works: anyhow::Result<()>,
     /// It does not, but it would without them.
     pub only_settings: bool,
+    /// What it encodes here, if it works.
+    pub codecs: Vec<Codec>,
 }
 
 pub fn list(gpu: Option<&Path>, settings: &Settings) -> Vec<Listed> {
     let usual = Settings::default();
     let look = |choice: &Choice| {
-        let works = Backend::open(*choice, gpu, settings).map(drop);
+        let opened = Backend::open(*choice, gpu, settings);
         let only_settings =
-            works.is_err() && *settings != usual && Backend::open(*choice, gpu, &usual).is_ok();
+            opened.is_err() && *settings != usual && Backend::open(*choice, gpu, &usual).is_ok();
+        let codecs = opened.as_ref().map(|it| it.codecs(settings));
         Some(Listed {
             name: choice.to_possible_value()?,
-            works,
+            codecs: codecs.unwrap_or_default(),
+            works: opened.map(drop),
             only_settings,
         })
     };
@@ -183,6 +194,7 @@ impl fmt::Display for Backend {
 }
 
 impl Backend {
+    /// Fails if it cannot encode as the owner wants it.
     fn open(choice: Choice, gpu: Option<&Path>, settings: &Settings) -> anyhow::Result<Self> {
         // SAFETY: this only sets a number.
         unsafe { ff::av_log_set_level(ff::AV_LOG_QUIET) };
@@ -209,29 +221,63 @@ impl Backend {
         }
     }
 
-    /// Fails if it cannot encode a picture.
     fn tried(self, settings: &Settings) -> anyhow::Result<Self> {
+        self.test(settings.codec.codec().unwrap_or(Codec::H264), settings)?;
+        Ok(self)
+    }
+
+    /// Everything that it encodes with these settings, best first.
+    fn codecs(&self, settings: &Settings) -> Vec<Codec> {
+        let works = |codec: &Codec| {
+            let tested = self.test(*codec, settings);
+            tested
+                .inspect_err(|error| debug!(%codec, "{self} does not encode this: {error:#}"))
+                .is_ok()
+        };
+        self.order().iter().copied().filter(works).collect()
+    }
+
+    /// The codecs that an encoder may have, best first. That is measured with a game: HEVC
+    /// takes a third fewer bits than H.264 with a GPU of Intel, and AV1 a quarter fewer with
+    /// one of NVIDIA, where HEVC is a little behind AV1.
+    fn order(&self) -> &'static [Codec] {
+        match self {
+            Self::Vaapi { .. } => &[Codec::Hevc, Codec::Av1, Codec::H264],
+            Self::Nvenc => &[Codec::Av1, Codec::Hevc, Codec::H264],
+            // Others are not fast enough for a game.
+            Self::Software => &[Codec::H264],
+        }
+    }
+
+    /// Fails if it cannot encode a picture.
+    fn test(&self, codec: Codec, settings: &Settings) -> anyhow::Result<()> {
         let mut canvas = Canvas::default();
         let size = Size::from((320, 240));
         canvas.resize(size);
         let whole = Rectangle::from_size(size);
-        let mut encoder = Encoder::new(&self, settings, 60, whole, size, Shows::Colors)?;
+        let mut encoder = Encoder::new((self, codec), settings, 60, whole, size, Shows::Colors)?;
         encoder.encode(&canvas, &[whole])?;
-        Ok(self)
+        Ok(())
     }
 
-    fn codec(&self) -> &'static CStr {
-        match self {
-            Self::Vaapi { .. } => c"h264_vaapi",
-            Self::Nvenc => c"h264_nvenc",
-            Self::Software => c"libx264",
-        }
+    fn encoder(&self, codec: Codec) -> anyhow::Result<&'static CStr> {
+        Ok(match (self, codec) {
+            (Self::Vaapi { .. }, Codec::H264) => c"h264_vaapi",
+            (Self::Vaapi { .. }, Codec::Hevc) => c"hevc_vaapi",
+            (Self::Vaapi { .. }, Codec::Av1) => c"av1_vaapi",
+            (Self::Nvenc, Codec::H264) => c"h264_nvenc",
+            (Self::Nvenc, Codec::Hevc) => c"hevc_nvenc",
+            (Self::Nvenc, Codec::Av1) => c"av1_nvenc",
+            (Self::Software, Codec::H264) => c"libx264",
+            (Self::Software, _) => bail!("only a GPU encodes {codec}"),
+        })
     }
 
     /// The highest bitrate for a constant quality, if the encoder can keep to one.
-    fn cap(&self, settings: &Settings) -> Option<i64> {
+    fn cap(&self, codec: Codec, settings: &Settings) -> Option<i64> {
         let can = match self {
-            Self::Vaapi { is_capped, .. } => *is_capped,
+            // Drivers do not agree on what the quality of AV1 means then.
+            Self::Vaapi { is_capped, .. } => *is_capped && codec != Codec::Av1,
             Self::Nvenc => true,
             // Its first picture would look worse.
             Self::Software => false,
@@ -242,7 +288,12 @@ impl Backend {
 
     /// What this encoder calls the settings, and what makes one picture come out for each
     /// that goes in.
-    fn options(&self, settings: &Settings) -> Vec<(&'static str, String)> {
+    fn options(
+        &self,
+        codec: Codec,
+        settings: &Settings,
+        height: i32,
+    ) -> Vec<(&'static str, String)> {
         let mut options = Vec::new();
         let mut set = |name, value: &str| options.push((name, value.to_owned()));
         let speed = settings.preset.speed();
@@ -262,13 +313,18 @@ impl Backend {
                 set("async_depth", "1");
                 match settings.rate_control {
                     RateControl::Quality => {
-                        set("rc_mode", if *is_capped { "QVBR" } else { "CQP" });
-                        set("qp", &qp);
+                        let is_capped = *is_capped && codec != Codec::Av1;
+                        set("rc_mode", if is_capped { "QVBR" } else { "CQP" });
+                        // `Encoder::new` sets it for AV1, which has no such option.
+                        if codec != Codec::Av1 {
+                            set("qp", &qp);
+                        }
                     }
                     RateControl::Constant => set("rc_mode", "CBR"),
                     RateControl::Variable => set("rc_mode", "VBR"),
                 }
-                if let Some(speed) = speed {
+                // For the others `Encoder::new` sets what this stands for.
+                if let Some(speed) = speed.filter(|_| codec == Codec::H264) {
                     set("quality", &speed.to_string());
                 }
             }
@@ -278,8 +334,10 @@ impl Backend {
                     &format!("p{}", speed.map_or(2, |speed| 8 - speed)),
                 );
                 set("tune", "ull");
-                // B-frames then build only on older pictures, and hold nothing back.
-                set("zerolatency", "1");
+                // B-frames then build only on older pictures, and hold nothing back. HEVC
+                // fails with that.
+                let holds = codec == Codec::Hevc && settings.b_frames > 0;
+                set("zerolatency", if holds { "0" } else { "1" });
                 // It looks ahead only if it may hold back that many pictures and 5 more.
                 let delay = match settings.lookahead {
                     0 => 0,
@@ -289,13 +347,16 @@ impl Backend {
                 match settings.rate_control {
                     RateControl::Quality => {
                         set("rc", "vbr");
-                        set("cq", &qp);
+                        set("cq", &codec.quantizer(settings.qp, 63).to_string());
                     }
                     RateControl::Constant => set("rc", "cbr"),
                     RateControl::Variable => set("rc", "vbr"),
                 }
                 if let Some(is_adaptive) = is_adaptive {
                     set("spatial-aq", is_adaptive);
+                }
+                if codec == Codec::Av1 && height >= TALL {
+                    set("tile-columns", &SLICES.to_string());
                 }
                 set("rc-lookahead", &settings.lookahead.to_string());
             }
@@ -345,25 +406,30 @@ fn x264_preset(preset: Preset) -> &'static str {
 pub struct Encoding {
     pub backend: Backend,
     pub settings: Settings,
+    /// What the backend encodes with these settings, best first.
+    codecs: Vec<Codec>,
+    /// The one that the viewer gets. See [`Self::meet`].
+    codec: Codec,
     /// The most pictures in a second. A bitrate counts for so many.
     pub rate: u32,
 }
 
 impl Encoding {
     /// Takes the chosen encoder, or else the best one that really works. One that works
-    /// only without the settings of the owner is better than none.
+    /// only without the codec or the settings of the owner is better than none.
     pub fn find(
         gpu: Option<&Path>,
         chosen: Option<Choice>,
         settings: &Settings,
         rate: u32,
     ) -> Option<Self> {
-        let usual = Settings::default();
-        let ways = || {
-            [settings, &usual]
-                .into_iter()
-                .take(1 + usize::from(*settings != usual))
-        };
+        let mut ways = vec![
+            settings.clone(),
+            settings.without_codec(),
+            Settings::default(),
+        ];
+        ways.dedup();
+        let ways = || ways.iter();
         let others = Choice::value_variants().iter();
         let others = ways().flat_map(|settings| others.clone().map(move |it| (*it, settings)));
         let chosen = chosen
@@ -373,18 +439,27 @@ impl Encoding {
         for (choice, with) in chosen.chain(others) {
             match Backend::open(choice, gpu, with) {
                 Ok(backend) => {
-                    info!("video is encoded by {backend}");
+                    let codecs = backend.codecs(with);
+                    let names: Vec<_> = codecs.iter().map(|it| it.title()).collect();
+                    info!("video is encoded by {backend}: {}", names.join(", "));
                     if with == settings {
                         info!(
                             settings = settings.to_argument(),
                             "the encoder takes them all"
                         );
-                    } else {
+                    } else if let Some(codec) = settings.codec.codec()
+                        && with.codec != settings.codec
+                    {
+                        warn!("{codec} was chosen for video, but {backend} cannot do that here");
+                    }
+                    if with.without_codec() != settings.without_codec() {
                         warn!("the settings of the encoder do not work here, so they do not count");
                     }
                     return Some(Self {
                         backend,
                         settings: with.clone(),
+                        codecs,
+                        codec: Codec::H264,
                         rate,
                     });
                 }
@@ -402,15 +477,68 @@ impl Encoding {
         Self {
             backend: Backend::Software,
             settings: Settings::default(),
+            codecs: vec![Codec::H264],
+            codec: Codec::H264,
             // Only for a bitrate, and it has none.
             rate: 60,
+        }
+    }
+
+    /// Decides which codec a new client gets. FreeRDP has no decoders to choose from.
+    pub fn meet(&mut self, decoders: &[Decodes]) {
+        let (codec, why) = self.codec_for(decoders);
+        info!("the client gets {codec}, because {why}");
+        self.codec = codec;
+    }
+
+    fn codec_for(&self, decoders: &[Decodes]) -> (Codec, &'static str) {
+        let of_client = |codec: Codec| decoders.iter().find(|it| it.codec == codec);
+        if let Some(wanted) = self.settings.codec.codec() {
+            return if !self.codecs.contains(&wanted) {
+                (Codec::H264, "what was chosen does not work here")
+            } else if wanted == Codec::H264 || of_client(wanted).is_some() {
+                (wanted, "it was chosen")
+            } else {
+                (Codec::H264, "the client cannot decode what was chosen")
+            };
+        }
+        // Those that were as smooth as H.264 in dev/smooth. HEVC with NVENC takes a little
+        // longer for each picture, and nobody has measured AV1 with VAAPI.
+        let tried = match self.backend {
+            Backend::Vaapi { .. } => &[Codec::Hevc][..],
+            Backend::Nvenc => &[Codec::Av1],
+            Backend::Software => &[],
+        };
+        let mut best = self.codecs.iter().filter(|it| tried.contains(it));
+        let best = best.find(|it| of_client(**it).is_some_and(|it| it.is_smooth));
+        match best {
+            Some(codec) => (
+                *codec,
+                "it is the best one that both computers do fast enough",
+            ),
+            None => (
+                Codec::H264,
+                "nothing better is fast enough on both computers",
+            ),
+        }
+    }
+
+    /// The client has told that it does not work there.
+    pub fn give_up(&mut self, codec: Codec) {
+        if self.codec == codec && codec != Codec::H264 {
+            warn!("the client cannot show {codec}, so it gets H.264");
+            self.codec = Codec::H264;
         }
     }
 
     /// Gives up what may be the reason that something did not work. Returns false if
     /// nothing is left.
     pub fn simplify(&mut self) -> bool {
-        if self.settings != Settings::default() {
+        if self.codec != Codec::H264 {
+            warn!("{} does not work, so it is H.264 now", self.codec);
+            self.codecs.retain(|it| *it != self.codec);
+            self.codec = Codec::H264;
+        } else if self.settings != Settings::default() {
             warn!("the settings of the encoder do not work, so they do not count any more");
             self.settings = Settings::default();
         } else if matches!(self.backend, Backend::Software) {
@@ -476,6 +604,9 @@ pub struct Encoder {
     uploads: Option<Owned<ff::AVBufferRef>>,
     /// A picture of the encoder that the GPU can draw to.
     shared: Option<(Owned<ff::AVFrame>, Planes)>,
+    compression: Codec,
+    /// The first picture has come out.
+    has_begun: bool,
     width: usize,
     height: usize,
     /// How many pictures went in.
@@ -501,6 +632,8 @@ impl Encoder {
             backend,
             settings,
             rate,
+            codec,
+            ..
         } = encoding;
         let settings = match shows {
             Shows::Colors => settings.clone(),
@@ -512,23 +645,35 @@ impl Encoder {
             },
         };
         let is_for_cpu = shows == Shows::Opacity || size.w * size.h < SMALL;
-        let with = |backend, is_other: bool| {
+        let with = |backend, codec, is_other: bool| {
             let mut settings = settings.clone();
             if is_other {
                 // They have the names of the chosen encoder.
                 settings.options.clear();
             }
-            Self::new(backend, &settings, *rate, part, size, shows)
+            Self::new((backend, codec), &settings, *rate, part, size, shows)
         };
         let is_software = matches!(backend, Backend::Software);
-        let on_cpu = || with(&Backend::Software, !is_software);
+        let on_cpu = || with(&Backend::Software, Codec::H264, !is_software);
+        let on_gpu = || {
+            with(backend, *codec, false).or_else(|error| {
+                if *codec == Codec::H264 {
+                    return Err(error);
+                }
+                debug!(
+                    ?size,
+                    "{backend} does not encode this as {codec}: {error:#}"
+                );
+                with(backend, Codec::H264, false)
+            })
+        };
         if is_for_cpu {
             on_cpu().or_else(|error| {
                 debug!(?size, "the CPU does not encode this: {error:#}");
-                with(backend, false)
+                on_gpu()
             })
         } else {
-            with(backend, false).or_else(|error| {
+            on_gpu().or_else(|error| {
                 debug!(?size, "{backend} does not encode this: {error:#}");
                 on_cpu()
             })
@@ -537,7 +682,7 @@ impl Encoder {
 
     /// `size` is that of the video. It must be even, and no smaller than the part.
     pub fn new(
-        backend: &Backend,
+        (backend, compression): (&Backend, Codec),
         settings: &Settings,
         rate: u32,
         part: Rectangle<i32, Logical>,
@@ -545,9 +690,16 @@ impl Encoder {
         shows: Shows,
     ) -> anyhow::Result<Self> {
         let (width, height) = (size.w, size.h);
-        let settings = settings.clone().sound();
-        let options = backend.options(&settings);
-        let name = backend.codec();
+        let mut settings = settings.for_codec(compression);
+        let is_vaapi = matches!(backend, Backend::Vaapi { .. });
+        if is_vaapi && compression == Codec::Hevc {
+            settings.bitrate = settings.bitrate.min(MOST_HEVC_VAAPI);
+            settings.max_bitrate = settings.max_bitrate.min(MOST_HEVC_VAAPI);
+        }
+        let options = backend.options(compression, &settings, height);
+        // As FFmpeg has it for the limits of AV1.
+        let quantizer = |qp| number(compression.quantizer(qp, 255));
+        let name = backend.encoder(compression)?;
         // SAFETY: the name ends with a zero.
         let codec = unsafe { ff::avcodec_find_encoder_by_name(name.as_ptr()) };
         if codec.is_null() {
@@ -576,7 +728,7 @@ impl Encoder {
                 0 => i32::from(i16::MAX),
                 interval => number(interval),
             };
-            if height >= TALL {
+            if height >= TALL && compression == Codec::H264 {
                 context.slices = SLICES;
             }
             context.max_b_frames = number(settings.b_frames);
@@ -589,13 +741,22 @@ impl Encoder {
                 context.rc_buffer_size = number(settings.buffer_for(most).saturating_mul(1000));
                 let (best, worst) = settings.limits();
                 if let Some(best) = best {
-                    context.qmin = number(best);
+                    context.qmin = quantizer(best);
                 }
                 if let Some(worst) = worst {
-                    context.qmax = number(worst);
+                    context.qmax = quantizer(worst);
                 }
             }
-            if let Some(cap) = backend.cap(&settings) {
+            if let Some(speed) = settings.preset.speed()
+                && is_vaapi
+            {
+                context.compression_level = speed.into();
+            }
+            let is_quality = settings.rate_control == RateControl::Quality;
+            if is_vaapi && is_quality && compression == Codec::Av1 {
+                context.global_quality = quantizer(settings.qp);
+            }
+            if let Some(cap) = backend.cap(compression, &settings) {
                 // NVENC would take this as the usual one.
                 context.bit_rate = if uploads.is_some() { cap } else { 0 };
                 context.rc_max_rate = cap;
@@ -674,6 +835,8 @@ impl Encoder {
             picture,
             uploads,
             shared: None,
+            compression,
+            has_begun: false,
             width: usize::try_from(width)?,
             height: usize::try_from(height)?,
             count: 0,
@@ -708,8 +871,12 @@ impl Encoder {
         &mut self,
         canvas: &Canvas,
         damage: &[Rectangle<i32, Logical>],
-    ) -> anyhow::Result<Vec<u8>> {
+    ) -> anyhow::Result<Video<Vec<u8>>> {
         self.convert(canvas, damage)?;
+        self.encode_picture()
+    }
+
+    fn encode_picture(&mut self) -> anyhow::Result<Video<Vec<u8>>> {
         let Some(uploads) = &self.uploads else {
             let picture = self.picture.ptr();
             return self.submit(picture);
@@ -798,7 +965,7 @@ impl Encoder {
     }
 
     /// Encodes what the GPU has put into [`Self::shared`].
-    pub fn encode_shared(&mut self) -> anyhow::Result<Vec<u8>> {
+    pub fn encode_shared(&mut self) -> anyhow::Result<Video<Vec<u8>>> {
         let (picture, _) = self.shared.as_ref().context("nothing is shared")?;
         let picture = picture.ptr();
         self.submit(picture)
@@ -878,7 +1045,20 @@ impl Encoder {
         Ok(())
     }
 
-    fn submit(&mut self, picture: *mut ff::AVFrame) -> anyhow::Result<Vec<u8>> {
+    /// A picture of the video in which nothing is new.
+    pub fn nothing(&self) -> Video<Vec<u8>> {
+        self.video(Vec::new(), false)
+    }
+
+    fn video(&self, data: Vec<u8>, begins: bool) -> Video<Vec<u8>> {
+        Video {
+            codec: self.compression,
+            begins,
+            data,
+        }
+    }
+
+    fn submit(&mut self, picture: *mut ff::AVFrame) -> anyhow::Result<Video<Vec<u8>>> {
         // SAFETY: the picture is one of ours. An encoder that changes their order needs
         // to know it.
         unsafe { (*picture).pts = self.count };
@@ -889,7 +1069,10 @@ impl Encoder {
             // SAFETY: both belong to `self`.
             let code = unsafe { ff::avcodec_receive_packet(self.codec.ptr(), self.packet.ptr()) };
             if code == ff::AVERROR(ff::EAGAIN) {
-                return Ok(self.outbox.next(made));
+                let next = self.outbox.next(made);
+                let begins = !self.has_begun && !next.is_empty();
+                self.has_begun |= begins;
+                return Ok(self.video(next, begins));
             }
             if code < 0 {
                 bail!("encode: {}", message(code));
@@ -1000,13 +1183,21 @@ mod tests {
         canvas.resize(size);
         let whole = Rectangle::from_size(size);
         let even = Size::from((334, 202));
-        let encoder = Encoder::new(&found.backend, &usual, 60, whole, even, Shows::Colors);
+        let encoder = Encoder::new(
+            (&found.backend, Codec::H264),
+            &usual,
+            60,
+            whole,
+            even,
+            Shows::Colors,
+        );
         let mut encoder = encoder.expect("an encoder");
         let first = encoder.encode(&canvas, &[whole]).expect("a picture");
-        assert_eq!(first[..4], [0, 0, 0, 1], "it begins with a start code");
+        assert!(first.begins && first.codec == Codec::H264);
+        assert_eq!(first.data[..4], [0, 0, 0, 1], "it begins with a start code");
         let small = Rectangle::new((101, 51).into(), (3, 3).into());
         let second = encoder.encode(&canvas, &[small]).expect("a picture");
-        assert!(second.len() < first.len());
+        assert!(!second.begins && second.data.len() < first.data.len());
     }
 
     #[test]
@@ -1090,6 +1281,162 @@ mod tests {
         assert!(!found.simplify());
     }
 
+    /// Everything that encodes here. Says what does not, because the CI has no GPU.
+    fn all(gpu: Option<&Path>) -> Vec<(Backend, Codec)> {
+        let usual = Settings::default();
+        let mut all = Vec::new();
+        for choice in Choice::value_variants() {
+            let open = || Backend::open(*choice, gpu, &usual);
+            match open() {
+                Ok(backend) => {
+                    let codecs = backend.codecs(&usual);
+                    for codec in backend.order() {
+                        if codecs.contains(codec) {
+                            all.push((open().unwrap(), *codec));
+                        } else {
+                            println!("SKIPPED: {backend} has no {codec} here");
+                        }
+                    }
+                }
+                Err(error) => println!("SKIPPED: {choice:?} does not work here: {error:#}"),
+            }
+        }
+        all
+    }
+
+    /// Decodes as the viewer does: each picture has to come out at once. Returns the
+    /// brightness, row by row.
+    struct Decoder(Owned<ff::AVCodecContext>);
+
+    impl Decoder {
+        fn new(codec: Codec) -> Self {
+            let id = match codec {
+                Codec::H264 => ff::AVCodecID::AV_CODEC_ID_H264,
+                Codec::Hevc => ff::AVCodecID::AV_CODEC_ID_HEVC,
+                Codec::Av1 => ff::AVCodecID::AV_CODEC_ID_AV1,
+            };
+            // SAFETY: these take nothing else, and the context is only used here.
+            unsafe {
+                let decoder = ff::avcodec_find_decoder(id);
+                let context = Owned::new(ff::avcodec_alloc_context3(decoder)).unwrap();
+                (*context.ptr()).flags |= ff::AV_CODEC_FLAG_LOW_DELAY.cast_signed();
+                (*context.ptr()).thread_type = ff::FF_THREAD_SLICE;
+                assert_eq!(
+                    ff::avcodec_open2(context.ptr(), decoder, ptr::null_mut()),
+                    0
+                );
+                Self(context)
+            }
+        }
+
+        fn decode(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
+            // SAFETY: the packet gets a buffer of its own, and the picture has as many rows
+            // as it says.
+            unsafe {
+                let packet = Owned::new(ff::av_packet_alloc()).unwrap();
+                let length = i32::try_from(data.len()).unwrap();
+                assert_eq!(ff::av_new_packet(packet.ptr(), length), 0);
+                ptr::copy_nonoverlapping(data.as_ptr(), (*packet.ptr()).data, data.len());
+                assert_eq!(ff::avcodec_send_packet(self.0.ptr(), packet.ptr()), 0);
+                let picture = Owned::new(ff::av_frame_alloc()).unwrap();
+                let code = ff::avcodec_receive_frame(self.0.ptr(), picture.ptr());
+                assert_eq!(code, 0, "no picture came out: {}", message(code));
+                let picture = &*picture.ptr();
+                assert_eq!(picture.color_range, ff::AVColorRange::AVCOL_RANGE_JPEG);
+                assert_eq!(picture.colorspace, ff::AVColorSpace::AVCOL_SPC_BT709);
+                let row = |y: i32| {
+                    let start = isize::try_from(y * picture.linesize[0]).unwrap();
+                    let length = usize::try_from(picture.width).unwrap();
+                    slice::from_raw_parts(picture.data[0].offset(start), length).to_vec()
+                };
+                (0..picture.height).map(row).collect()
+            }
+        }
+    }
+
+    #[test]
+    fn a_decoder_gets_back_each_picture_at_once() {
+        let gpu = first_gpu();
+        for (backend, codec) in &all(gpu.as_deref()) {
+            // The second one is encoded in slices or tiles.
+            for size in [(640, 512), (1280, 768)].map(Size::from) {
+                let whole = Rectangle::from_size(size);
+                let usual = Settings::default();
+                let encoder =
+                    Encoder::new((backend, *codec), &usual, 60, whole, size, Shows::Colors);
+                let mut encoder = encoder.unwrap();
+                let mut decoder = Decoder::new(*codec);
+                let mut canvas = Canvas::default();
+                canvas.resize(size);
+                for number in 0..5_i32 {
+                    let area = Rectangle::new((number * 64, 64).into(), (64, 64).into());
+                    canvas.write(area, &vec![200; 64 * 64 * BYTES]);
+                    let video = encoder.encode(&canvas, &[area]).unwrap();
+                    let rows = decoder.decode(&video.data);
+                    let at = usize::try_from(number * 64 + 32).unwrap();
+                    let (is, next) = (rows[96][at], rows[96][at + 64]);
+                    let what = format!("{backend}, {codec}, {size:?}, {number}: {is} {next}");
+                    assert!(is.abs_diff(200) < 6 && next < 6, "{what}");
+                }
+            }
+        }
+    }
+
+    fn decodes(codec: Codec, is_smooth: bool) -> Decodes {
+        Decodes {
+            codec,
+            on_gpu: is_smooth,
+            is_smooth,
+        }
+    }
+
+    #[test]
+    fn a_client_gets_the_best_codec_that_it_shows_smoothly() {
+        let mut encoding = Encoding::on_cpu();
+        encoding.backend = Backend::Nvenc;
+        encoding.codecs = vec![Codec::Av1, Codec::Hevc, Codec::H264];
+        let (slow_av1, hevc) = (decodes(Codec::Av1, false), decodes(Codec::Hevc, true));
+        let mut gets = |choice: &str, decoders: &[Decodes]| {
+            encoding.settings = with(&[("codec", choice)]);
+            encoding.meet(decoders);
+            encoding.codec
+        };
+        // HEVC with NVENC is not as smooth.
+        assert_eq!(gets("automatic", &[slow_av1, hevc]), Codec::H264);
+        assert_eq!(gets("automatic", &[slow_av1]), Codec::H264);
+        assert_eq!(gets("automatic", &[]), Codec::H264);
+        assert_eq!(
+            gets("automatic", &[decodes(Codec::Av1, true), hevc]),
+            Codec::Av1
+        );
+        assert_eq!(gets("av1", &[slow_av1, hevc]), Codec::Av1);
+        assert_eq!(gets("av1", &[hevc]), Codec::H264);
+        assert_eq!(gets("h264", &[hevc]), Codec::H264);
+        encoding.settings = with(&[("codec", "hevc")]);
+        encoding.meet(&[hevc]);
+        encoding.give_up(Codec::Av1);
+        assert_eq!(encoding.codec, Codec::Hevc, "that was another one");
+        encoding.give_up(Codec::Hevc);
+        assert_eq!(encoding.codec, Codec::H264);
+        encoding.meet(&[hevc]);
+        assert!(encoding.simplify());
+        assert_eq!(encoding.codec, Codec::H264);
+        encoding.meet(&[hevc]);
+        assert_eq!(encoding.codec, Codec::H264, "it did not work before");
+    }
+
+    #[test]
+    fn a_codec_that_does_not_work_leaves_the_other_settings() {
+        let settings = with(&[("codec", "hevc"), ("qp", "30")]);
+        let listed = list(None, &settings).pop().unwrap();
+        assert!(listed.only_settings && listed.codecs.is_empty());
+        let problem = format!("{:#}", listed.works.unwrap_err());
+        assert_eq!(problem, "only a GPU encodes HEVC");
+        let found = Encoding::find(None, None, &settings, 60).unwrap();
+        assert_eq!(found.settings, with(&[("qp", "30")]));
+        assert_eq!(found.codecs, [Codec::H264]);
+    }
+
     /// Encodes a moving picture in every way that there is. With a GPU, that one, too.
     #[test]
     fn every_setting_makes_a_video_and_delays_only_what_it_says() {
@@ -1130,16 +1477,16 @@ mod tests {
                 17,
             ),
         ];
-        let backends: Vec<_> = Choice::value_variants()
-            .iter()
-            .filter_map(|it| Backend::open(*it, gpu.as_deref(), &Settings::default()).ok())
-            .collect();
-        for backend in &backends {
+        for (backend, codec) in &all(gpu.as_deref()) {
             for (changes, most) in ways {
                 let settings = with(changes);
-                let encoder = Encoder::new(backend, &settings, 60, whole, size, Shows::Colors);
+                // Only H.264 has a baseline without B-frames.
+                let b_frames = settings.for_codec(*codec).b_frames;
+                let most = most.max(usize::try_from(b_frames).unwrap());
+                let way = (backend, *codec);
+                let encoder = Encoder::new(way, &settings, 60, whole, size, Shows::Colors);
                 let mut encoder = encoder.unwrap_or_else(|error| {
-                    panic!("{backend} with {changes:?}: {error:#}");
+                    panic!("{backend}, {codec} with {changes:?}: {error:#}");
                 });
                 let mut canvas = Canvas::default();
                 canvas.resize(size);
@@ -1147,16 +1494,23 @@ mod tests {
                 for number in 0..40_u8 {
                     let area = Rectangle::new((i32::from(number) * 8, 64).into(), (64, 64).into());
                     canvas.write(area, &vec![number * 6; 64 * 64 * BYTES]);
-                    let video = encoder.encode(&canvas, &[area]).unwrap();
-                    if video.is_empty() {
-                        assert!(sent <= 1, "{backend}, {changes:?}: a gap at {number}");
+                    let video = encoder.encode(&canvas, &[area]).unwrap_or_else(|error| {
+                        panic!("{backend}, {codec}, {changes:?}, {number}: {error:#}")
+                    });
+                    if video.data.is_empty() {
+                        assert!(!video.begins);
+                        let what = format!("{backend}, {codec}, {changes:?}");
+                        assert!(sent <= 1, "{what}: a gap at {number}");
                     } else {
-                        assert_eq!(video[..3], [0, 0, 0]);
+                        assert_eq!((video.codec, video.begins), (*codec, sent == 0));
+                        if *codec != Codec::Av1 {
+                            assert_eq!(video.data[..3], [0, 0, 0]);
+                        }
                         sent += 1;
                     }
                 }
-                println!("{backend}, {changes:?}: holds {}", encoder.held());
-                assert!(encoder.held() <= most, "{backend}, {changes:?}");
+                println!("{backend}, {codec}, {changes:?}: holds {}", encoder.held());
+                assert!(encoder.held() <= most, "{backend}, {codec}, {changes:?}");
             }
         }
     }
@@ -1177,12 +1531,10 @@ mod tests {
         let length = usize::try_from(size.w * size.h).unwrap() * BYTES;
         // No encoder remembers so many by itself.
         let pictures = [(); 8].map(|()| (0..length).map(|_| next()).collect::<Vec<_>>());
-        for choice in Choice::value_variants() {
-            let Ok(backend) = Backend::open(*choice, gpu.as_deref(), &settings) else {
-                continue;
-            };
+        for (backend, codec) in all(gpu.as_deref()) {
             for rate in [60, 120] {
-                let encoder = Encoder::new(&backend, &settings, rate, whole, size, Shows::Colors);
+                let way = (&backend, codec);
+                let encoder = Encoder::new(way, &settings, rate, whole, size, Shows::Colors);
                 let mut encoder = encoder.unwrap();
                 let mut canvas = Canvas::default();
                 canvas.resize(size);
@@ -1191,11 +1543,14 @@ mod tests {
                 for number in 0..2 * rate {
                     canvas.write(whole, &pictures[usize::try_from(number % 8).unwrap()]);
                     let video = encoder.encode(&canvas, &[whole]).unwrap();
-                    bytes += if number < rate { 0 } else { video.len() };
+                    bytes += if number < rate { 0 } else { video.data.len() };
                 }
                 let kbit = bytes * 8 / 1000;
-                println!("{backend}, {rate} pictures: {kbit} kbit in a second");
-                assert!((2000..5000).contains(&kbit), "{backend}, {rate}: {kbit}");
+                println!("{backend}, {codec}, {rate} pictures: {kbit} kbit in a second");
+                assert!(
+                    (2000..5000).contains(&kbit),
+                    "{backend}, {codec}, {rate}: {kbit}"
+                );
             }
         }
     }
@@ -1223,11 +1578,12 @@ mod tests {
             let pixels = (0..512 * 640).map(|at| squares[at / 640 / 8 * 80 + at % 640 / 8]);
             pixels.flat_map(|it| [it, it, it, 255]).collect::<Vec<_>>()
         };
-        for choice in [Choice::Vaapi, Choice::Nvenc] {
+        for (backend, codec) in all(gpu.as_deref()) {
             let kbit = |most: &str| {
                 let settings = with(&[("max-bitrate", most)]);
-                let backend = Backend::open(choice, gpu.as_deref(), &settings).ok()?;
-                let encoder = Encoder::new(&backend, &settings, 60, whole, size, Shows::Colors);
+                backend.cap(codec, &settings)?;
+                let way = (&backend, codec);
+                let encoder = Encoder::new(way, &settings, 60, whole, size, Shows::Colors);
                 let mut encoder = encoder.unwrap();
                 let mut canvas = Canvas::default();
                 canvas.resize(size);
@@ -1235,15 +1591,15 @@ mod tests {
                 for (number, squares) in pictures.iter().enumerate() {
                     canvas.write(whole, &paint(squares));
                     let video = encoder.encode(&canvas, &[whole]).unwrap();
-                    bytes += if number < 60 { 0 } else { video.len() };
+                    bytes += if number < 60 { 0 } else { video.data.len() };
                 }
                 Some(bytes * 8 / 1000 / 2)
             };
             let Some(free) = kbit("500000") else { continue };
             let most = free / 3;
             let kept = kbit(&most.to_string()).unwrap();
-            println!("{choice:?}: {free} kbit in a second, and {kept} with at most {most}");
-            assert!(kept < most * 6 / 5, "{choice:?}: {kept} of {most}");
+            println!("{backend}, {codec}: {free} kbit in a second, and {kept} with at most {most}");
+            assert!(kept < most * 6 / 5, "{backend}, {codec}: {kept} of {most}");
         }
     }
 }

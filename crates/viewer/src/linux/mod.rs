@@ -221,6 +221,7 @@ impl App {
             frames: self.decorations.is_some(),
             // In Wayland a program cannot place its windows.
             screens: Vec::new(),
+            decoders: Vec::new(),
         }
     }
 }

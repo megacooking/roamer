@@ -13,7 +13,7 @@ use anyhow::{Context, bail};
 use ironrdp_server::{DesktopSize, DisplayUpdate};
 use roamer_protocol::{
     lanes::{self, Message, read_message, write_message},
-    stream::{self, Edge, Hello, Picture, SOUND_RATE, ToClient, ToHost},
+    stream::{self, Decodes, Edge, Hello, Picture, SOUND_RATE, ToClient, ToHost, Video},
 };
 use smithay::{
     backend::input::Axis,
@@ -35,6 +35,7 @@ use crate::{
     input::BUTTON_LEFT,
     link::Link,
     play::Hold,
+    present::ToPresenter,
     rdp::{Client, FromClient, Shown},
     shown::{Mode, Role},
     snap::{Frame, Screen},
@@ -64,6 +65,8 @@ pub struct Out {
     counts: Arc<Counts>,
     frames: bool,
     places: bool,
+    /// See [`Hello::decoders`].
+    decoders: Arc<[Decodes]>,
 }
 
 #[derive(Default)]
@@ -93,6 +96,11 @@ impl Out {
     /// It can put its windows where we want them.
     pub fn places_windows(&self) -> bool {
         self.places
+    }
+
+    /// What it can decode.
+    pub fn decoders(&self) -> &[Decodes] {
+        &self.decoders
     }
 
     pub fn sound(&self, sound: &[u8]) {
@@ -155,7 +163,7 @@ impl Out {
         window: u32,
         size: Size<i32, Logical>,
         areas: &Areas,
-        videos: &[Vec<u8>],
+        videos: &[Video<Vec<u8>>],
     ) -> u32 {
         let short = |value: i32| u16::try_from(value).expect("inside a window");
         let area =
@@ -195,7 +203,7 @@ pub async fn serve(
     let Some(ToHost::Hello(hello)) = message(&mut from_client, to_main).await? else {
         bail!("it did not say hello");
     };
-    info!(desktop = ?hello.desktop, hello.frames, "a viewer connects");
+    info!(desktop = ?hello.desktop, hello.frames, decoders = ?hello.decoders, "a viewer connects");
     let (messages, mut outgoing) = mpsc::unbounded_channel();
     let screens = screens(&hello.screens);
     let out = Out {
@@ -203,6 +211,7 @@ pub async fn serve(
         counts: Arc::default(),
         frames: hello.frames,
         places: !screens.is_empty(),
+        decoders: hello.decoders.clone().into(),
     };
     let _playing = speakers.map(|speakers| speakers.play_on(out.clone()));
     join(hello, screens, &out, to_main);
@@ -364,6 +373,10 @@ impl State {
                         self.scroll(axis, steps);
                     }
                 }
+            }
+            ToHost::Renew { window, cannot } => {
+                warn!(window, ?cannot, "the viewer could not decode a window");
+                let _ = self.presenter.send(ToPresenter::Renew(window, cannot));
             }
             ToHost::Focus(Some(id)) => self.activate(id),
             ToHost::Focus(None) => {
@@ -544,6 +557,7 @@ pub fn edge(edge: ironrdp_rail::MoveSizeType) -> Option<Edge> {
 
 #[cfg(test)]
 mod tests {
+    use roamer_protocol::video::Codec;
     use smithay::reexports::calloop::channel::{Channel, channel};
     use tokio::{io::AsyncWriteExt, time::timeout};
 
@@ -563,6 +577,7 @@ mod tests {
             keyboard_layout: 0,
             frames: true,
             screens: Vec::new(),
+            decoders: Vec::new(),
         })
     }
 
@@ -654,8 +669,13 @@ mod tests {
         };
         let out = client.link.stream().unwrap();
         let whole = [Rectangle::from_size((10, 10).into())];
+        let video = Video {
+            codec: Codec::H264,
+            begins: false,
+            data: b"video".to_vec(),
+        };
         for _ in 0..3 {
-            out.picture(1, (10, 10).into(), &whole, &[b"video".to_vec()]);
+            out.picture(1, (10, 10).into(), &whole, std::slice::from_ref(&video));
         }
         assert_eq!(out.in_flight(), 3);
         let second = vec![0; 2 * MAX_SOUND as usize / 10];

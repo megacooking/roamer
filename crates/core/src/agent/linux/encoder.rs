@@ -5,7 +5,7 @@
 
 use std::{path::Path, process::Stdio, time::Duration};
 
-use roamer_protocol::video::Settings;
+use roamer_protocol::video::{Codec, Settings};
 use tokio::{process::Command, time::timeout};
 
 use crate::agent::backend::{BackendError, Encoder};
@@ -40,15 +40,21 @@ pub async fn find(
 
 fn read(lines: &str) -> Vec<Encoder> {
     let encoder = |line: &str| {
-        let mut parts = line.splitn(4, '\t').map(str::to_owned);
+        let mut parts = line.splitn(5, '\t').map(str::to_owned);
         Some(Encoder {
             name: parts.next()?,
             hardware: parts.next()?,
             problem: parts.next().filter(|problem| !problem.is_empty()),
             only_settings: parts.next().is_some_and(|part| part == "settings"),
+            codecs: codecs(&parts.next().unwrap_or_default()),
         })
     };
     lines.lines().filter_map(encoder).collect()
+}
+
+fn codecs(names: &str) -> Vec<Codec> {
+    let codec = |name| Codec::ALL.into_iter().find(|it| it.name() == name);
+    names.split(',').filter_map(codec).collect()
 }
 
 #[cfg(test)]
@@ -62,11 +68,15 @@ mod tests {
             hardware: hardware.to_owned(),
             problem: problem.map(str::to_owned),
             only_settings: problem == Some("no such option"),
+            codecs: match problem {
+                Some(_) => Vec::new(),
+                None => vec![Codec::Hevc, Codec::H264],
+            },
         };
         assert_eq!(
             read(
-                "nvenc\tNVIDIA GPUs\topen it: no\t\nvaapi\tOthers\tno such option\tsettings\n\
-                 x264\tThe CPU\t\t\n"
+                "nvenc\tNVIDIA GPUs\topen it: no\t\t\nvaapi\tOthers\tno such option\tsettings\t\n\
+                 x264\tThe CPU\t\t\thevc,h264\n"
             ),
             [
                 encoder("nvenc", "NVIDIA GPUs", Some("open it: no")),

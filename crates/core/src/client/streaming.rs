@@ -78,7 +78,15 @@ impl Viewer for Streaming {
             details.map_err(|error| ViewError::BadDetails(error.to_string()))?;
         if details.version != stream::VERSION {
             let (theirs, ours) = (details.version, stream::VERSION);
-            let text = format!("it has version {theirs} of the messages, and this has {ours}");
+            let (older, where_to) = if theirs < ours {
+                ("host", "there")
+            } else {
+                ("client", "here")
+            };
+            let text = format!(
+                "the {older} is older, so update Roamer {where_to} (the host has version \
+                 {theirs} of the messages, and this has {ours})"
+            );
             return Err(ViewError::BadDetails(text));
         }
         if details.on_request && !self.is_asked_for {

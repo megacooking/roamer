@@ -18,7 +18,7 @@ use anyhow::bail;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use roamer_protocol::{
     stream,
-    video::{Changes, Settings},
+    video::{Changes, Codec, Settings},
 };
 use smithay::{
     backend::{
@@ -56,6 +56,9 @@ pub enum ToPresenter {
     Client(Option<Link>),
     Frame(Frame),
     Remove(u32),
+    /// The client cannot go on with the videos of this window. See
+    /// [`stream::ToHost::Renew`].
+    Renew(u32, Option<Codec>),
     /// An app wants to use this buffer.
     Import(Dmabuf, ImportNotifier),
     Shown(Shown),
@@ -134,8 +137,10 @@ pub fn start(
     })
 }
 
+type Video = stream::Video<Vec<u8>>;
+
 /// The new part of a window as video.
-struct Video {
+struct ForRdp {
     encoded: Vec<u8>,
     areas: Areas,
     /// What video cannot show.
@@ -222,6 +227,10 @@ impl Presenter {
                     self.flow = Flow::default();
                     if let Some(link) = &self.link {
                         link.begin_pictures(MAX_IN_FLIGHT);
+                        let decoders = link.stream().map(Out::decoders);
+                        if let Some((encoding, decoders)) = self.encoding.as_mut().zip(decoders) {
+                            encoding.meet(decoders);
+                        }
                     }
                     let waiting: Vec<_> = self.windows.drain().collect();
                     for (id, window) in waiting {
@@ -248,6 +257,14 @@ impl Presenter {
                     let surface = self.windows.remove(&id).and_then(|window| window.surface);
                     if let (Some(surface), Some(link)) = (surface, &self.link) {
                         link.delete_surface(surface);
+                    }
+                }
+                ToPresenter::Renew(id, cannot) => {
+                    if let Some((codec, encoding)) = cannot.zip(self.encoding.as_mut()) {
+                        encoding.give_up(codec);
+                    }
+                    if let Some(window) = self.windows.get_mut(&id) {
+                        window.renew();
                     }
                 }
                 ToPresenter::Shown(shown) if shown.is_last => self.flow.no_answers(),
@@ -511,6 +528,19 @@ impl Window {
         }
     }
 
+    /// Lets all videos begin again, and sends the window with them.
+    fn renew(&mut self) {
+        self.colors.clear();
+        self.opacity.clear();
+        self.changes = Changes::default();
+        self.repeat = Some(Repeat {
+            damage: vec![Rectangle::from_size(self.canvas.size())],
+            opaque: Vec::new(),
+            at: Instant::now(),
+            done: 0,
+        });
+    }
+
     /// How many pictures the encoders have got and not given yet.
     fn held(&self) -> usize {
         let all = self.colors.iter().chain(&self.opacity);
@@ -598,12 +628,13 @@ impl Window {
         Ok(tiles.par_iter().map(is_opaque).collect())
     }
 
-    /// The colors of the window, for each of its parts.
+    /// The colors of the window, for each of its parts. Returns also whether the canvas
+    /// has them.
     fn encode_colors(
         &mut self,
         gpu: Option<&mut Gpu>,
         damage: &Areas,
-    ) -> anyhow::Result<Vec<Vec<u8>>> {
+    ) -> anyhow::Result<(Vec<Video>, bool)> {
         if let Some((gpu, contents)) = gpu.zip(self.on_gpu.as_mut()) {
             if let [encoder] = &mut self.colors[..] {
                 let is_new = !encoder.is_shared();
@@ -611,12 +642,13 @@ impl Window {
                     // Otherwise anything could be beyond the window.
                     let all = vec![Rectangle::from_size(self.parts[0].1)];
                     gpu.convert(contents, planes, if is_new { &all } else { damage })?;
-                    return Ok(vec![encoder.encode_shared()?]);
+                    return Ok((vec![encoder.encode_shared()?], false));
                 }
             }
             gpu.read(contents, damage, &mut self.canvas)?;
         }
-        encode_parts(&mut self.colors, &self.canvas, damage)
+        let videos = encode_parts(&mut self.colors, &self.canvas, damage)?;
+        Ok((videos, true))
     }
 
     /// Sends the damage to Roamer's own viewer. Returns the frame, if there is one.
@@ -650,8 +682,16 @@ impl Window {
         let size = self.canvas.size();
         let videos = videos.ok()?;
         let frame = out.picture(id, size, damage, &videos);
-        let bytes: usize = videos.iter().map(Vec::len).sum();
-        trace!(id, frame, bytes, encoding = took.as_micros(), "sent");
+        let bytes: usize = videos.iter().map(|it| it.data.len()).sum();
+        let codec = videos.first().map(|it| it.codec);
+        trace!(
+            id,
+            frame,
+            ?codec,
+            bytes,
+            encoding = took.as_micros(),
+            "sent"
+        );
         Some((frame, Work::Video(size.w * size.h)))
     }
 
@@ -662,8 +702,10 @@ impl Window {
         mut gpu: Option<&mut Gpu>,
         damage: &Areas,
         opaque: &Areas,
-    ) -> anyhow::Result<Vec<Vec<u8>>> {
+    ) -> anyhow::Result<Vec<Video>> {
         let encoding = encoding.get_or_insert_with(Encoding::on_cpu);
+        let whole = vec![Rectangle::from_size(self.canvas.size())];
+        let mut damage = damage;
         loop {
             let encoded = self.try_videos(encoding, gpu.as_deref_mut(), damage, opaque);
             let Err(error) = encoded else {
@@ -671,6 +713,8 @@ impl Window {
             };
             self.colors.clear();
             self.opacity.clear();
+            // The next encoder knows nothing yet.
+            damage = &whole;
             warn!(%error, "could not encode a window");
             if !encoding.simplify() {
                 return Err(error);
@@ -684,7 +728,7 @@ impl Window {
         mut gpu: Option<&mut Gpu>,
         damage: &Areas,
         opaque: &Areas,
-    ) -> anyhow::Result<Vec<Vec<u8>>> {
+    ) -> anyhow::Result<Vec<Video>> {
         let tiles: Vec<_> = damage.iter().flat_map(|area| lossy::tiles(*area)).collect();
         let is_opaque = self.find_opaque(gpu.as_deref_mut(), &tiles, opaque)?;
         let make = |shows| {
@@ -700,11 +744,10 @@ impl Window {
         if shines_through && self.opacity.is_empty() {
             self.opacity = make(Shows::Opacity)?;
         }
-        let mut videos = self.encode_colors(gpu.as_deref_mut(), damage)?;
+        let (mut videos, is_here) = self.encode_colors(gpu.as_deref_mut(), damage)?;
         if shines_through {
-            let is_only_there = self.colors.iter().any(Encoder::is_shared);
             if let Some((gpu, contents)) = gpu.zip(self.on_gpu.as_mut())
-                && is_only_there
+                && !is_here
             {
                 gpu.read(contents, damage, &mut self.canvas)?;
             }
@@ -721,7 +764,7 @@ impl Window {
         mut gpu: Option<&mut Gpu>,
         damage: &Areas,
         opaque: &Areas,
-    ) -> anyhow::Result<Video> {
+    ) -> anyhow::Result<ForRdp> {
         let tiles: Vec<_> = damage.iter().flat_map(|area| lossy::tiles(*area)).collect();
         let opaque = self.find_opaque(gpu.as_deref_mut(), &tiles, opaque)?;
         let pick = |wanted| {
@@ -735,7 +778,7 @@ impl Window {
             let (part, size) = self.parts[0];
             let settings = encoding.settings.without_delay();
             let encoder = Encoder::new(
-                &encoding.backend,
+                (&encoding.backend, Codec::H264),
                 &settings,
                 encoding.rate,
                 part,
@@ -747,12 +790,14 @@ impl Window {
         } else {
             &areas
         };
-        let encoded = self.encode_colors(gpu, new)?.concat();
+        let (videos, _) = self.encode_colors(gpu, new)?;
+        let encoded = videos.into_iter().map(|it| it.data).collect::<Vec<_>>();
+        let encoded = encoded.concat();
         if encoded.is_empty() {
             // The own options of the owner can do that.
             bail!("the encoder holds pictures back, which FreeRDP cannot take");
         }
-        Ok(Video {
+        Ok(ForRdp {
             encoded,
             areas,
             rest,
@@ -812,13 +857,13 @@ fn encode_parts(
     encoders: &mut [Encoder],
     canvas: &Canvas,
     damage: &Areas,
-) -> anyhow::Result<Vec<Vec<u8>>> {
+) -> anyhow::Result<Vec<Video>> {
     let encode = |encoder: &mut Encoder| {
         let part = encoder.part();
         if damage.iter().any(|area| area.overlaps(part)) {
             encoder.encode(canvas, damage)
         } else {
-            Ok(Vec::new())
+            Ok(encoder.nothing())
         }
     };
     encoders.iter_mut().map(encode).collect()

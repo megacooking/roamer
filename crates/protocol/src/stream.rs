@@ -9,13 +9,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::message::Connection;
+use crate::{message::Connection, video::Codec};
 
 /// The name in [`Connection::backend`].
 pub const BACKEND: &str = "stream";
 
 /// Changes when an older viewer would not understand something.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// A viewer writes this line to its standard error output with its first picture.
 pub const SHOWN: &str = "shown";
@@ -188,6 +188,12 @@ pub enum ToHost {
     Frame(u32, [i32; 4]),
     /// They have changed. See [`Hello::screens`].
     Screens(Vec<Screen>),
+    /// The viewer cannot go on with a video of this window, so all of them have to begin
+    /// again. If it could not even begin, `cannot` is a codec that it never wants again.
+    Renew {
+        window: u32,
+        cannot: Option<Codec>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,6 +211,20 @@ pub struct Hello {
     /// it wants.
     #[serde(default)]
     pub screens: Vec<Screen>,
+    /// What the viewer has decoded as a test. H.264 always works, so it may be missing.
+    #[serde(default)]
+    pub decoders: Vec<Decodes>,
+}
+
+/// The viewer can decode this codec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decodes {
+    pub codec: Codec,
+    /// The graphics card does it, and not the CPU.
+    pub on_gpu: bool,
+    /// It is known to be as smooth as H.264 there. Otherwise the host takes it only if its
+    /// owner has chosen it.
+    pub is_smooth: bool,
 }
 
 /// A monitor of the client. The areas are x, y, width and height.
@@ -282,11 +302,11 @@ pub fn video_size([_, _, width, height]: Area) -> (u16, u16) {
 /// The header of a message with a picture.
 ///
 /// ```text
-/// frame u32, width u16, height u16, number of areas u16, areas, and for each video the
-/// length of its data as u32, and the data
+/// frame u32, width u16, height u16, number of areas u16, areas, and for each video its
+/// codec u8, 1 as u8 if it begins, the length of its data as u32, and the data
 /// ```
 ///
-/// The videos are H.264, one for each of the [`parts`] of the window. If something shines
+/// There is one [`Video`] for each of the [`parts`] of the window. If something shines
 /// through in one of the areas, as many follow whose brightness is the opacity. Otherwise
 /// all areas are opaque. The colors are multiplied with the opacity. Without data, a video
 /// has no new picture, because none of the areas is in its part.
@@ -306,11 +326,59 @@ pub struct Picture {
     pub areas: Vec<Area>,
 }
 
+/// One picture of a video. See [`Picture`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Video<D> {
+    /// Each video has its own. The CPU of the host may make small ones, and only H.264.
+    pub codec: Codec,
+    /// It is the first of a new encoder, so a new decoder has to begin with it.
+    pub begins: bool,
+    /// Empty if there is no new picture.
+    pub data: D,
+}
+
 const HEADER: usize = 10;
+const VIDEO_HEADER: usize = 6;
+
+/// The number of a codec in a message.
+const CODECS: [(u8, Codec); 3] = [(1, Codec::H264), (2, Codec::Hevc), (3, Codec::Av1)];
+
+impl Video<Vec<u8>> {
+    fn write(&self, message: &mut Vec<u8>) {
+        let number = CODECS.iter().find(|(_, codec)| *codec == self.codec);
+        message.push(number.expect("each has one").0);
+        message.push(self.begins.into());
+        let length = u32::try_from(self.data.len()).expect("a picture is not that large");
+        message.extend(length.to_le_bytes());
+        message.extend(&self.data);
+    }
+}
+
+impl<'a> Video<&'a [u8]> {
+    /// Returns also what follows.
+    fn read(message: &'a [u8]) -> Option<(Self, &'a [u8])> {
+        let ([codec, begins, length @ ..], rest) = message.split_first_chunk::<VIDEO_HEADER>()?;
+        let codec = CODECS.iter().find(|(number, _)| number == codec)?.1;
+        let begins = match begins {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        let length = usize::try_from(u32::from_le_bytes(*length)).ok()?;
+        let (data, rest) = rest.split_at_checked(length)?;
+        let video = Self {
+            codec,
+            begins,
+            data,
+        };
+        Some((video, rest))
+    }
+}
 
 impl Picture {
-    pub fn write(&self, videos: &[Vec<u8>]) -> Vec<u8> {
-        let data: usize = videos.iter().map(|video| 4 + video.len()).sum();
+    pub fn write(&self, videos: &[Video<Vec<u8>>]) -> Vec<u8> {
+        let data = videos.iter().map(|video| VIDEO_HEADER + video.data.len());
+        let data: usize = data.sum();
         let mut message = Vec::with_capacity(HEADER + 8 * self.areas.len() + data);
         message.extend(self.frame.to_le_bytes());
         let count = u16::try_from(self.areas.len()).unwrap_or(u16::MAX);
@@ -321,15 +389,13 @@ impl Picture {
             message.extend(number.to_le_bytes());
         }
         for video in videos {
-            let length = u32::try_from(video.len()).expect("a picture is not that large");
-            message.extend(length.to_le_bytes());
-            message.extend(video);
+            video.write(&mut message);
         }
         message
     }
 
     /// Returns also the videos. Nothing if the message is broken.
-    pub fn read(message: &[u8]) -> Option<(Self, Vec<&[u8]>)> {
+    pub fn read(message: &[u8]) -> Option<(Self, Vec<Video<&[u8]>>)> {
         let (header, rest) = message.split_at_checked(HEADER)?;
         let short = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
         let size = (short(4), short(6));
@@ -345,14 +411,13 @@ impl Picture {
             fits(*x, *width, size.0) && fits(*y, *height, size.1)
         };
         let mut videos = Vec::new();
-        while let Some((length, rest)) = data.split_first_chunk() {
-            let length = usize::try_from(u32::from_le_bytes(*length)).ok()?;
-            let (video, rest) = rest.split_at_checked(length)?;
+        while !data.is_empty() {
+            let (video, rest) = Video::read(data)?;
             videos.push(video);
             data = rest;
         }
         let parts = parts(size).len();
-        let is_whole = data.is_empty() && [parts, 2 * parts].contains(&videos.len());
+        let is_whole = [parts, 2 * parts].contains(&videos.len());
         let picture = Self {
             frame: u32::from_le_bytes([header[0], header[1], header[2], header[3]]),
             size,
@@ -372,7 +437,16 @@ mod tests {
         let ToHost::Hello(hello) = serde_json::from_str(old).unwrap() else {
             panic!("another message");
         };
-        assert_eq!(hello.screens, []);
+        assert_eq!((hello.screens, hello.decoders), (Vec::new(), Vec::new()));
+    }
+
+    fn video(codec: Codec, begins: bool, data: &[u8]) -> Video<Vec<u8>> {
+        let data = data.to_vec();
+        Video {
+            codec,
+            begins,
+            data,
+        }
     }
 
     #[test]
@@ -382,18 +456,30 @@ mod tests {
             size: (640, 480),
             areas: vec![[0, 0, 640, 128], [600, 470, 40, 10]],
         };
-        let videos = [b"colors".to_vec(), b"opacity".to_vec()];
-        let message = picture.write(&videos);
-        let read = Picture::read(&message);
-        assert_eq!(
-            read,
-            Some((picture.clone(), vec![&videos[0][..], &videos[1]]))
-        );
-        for broken in [&message[..20], &message[..message.len() - 1]] {
-            assert_eq!(Picture::read(broken), None);
+        for codec in Codec::ALL {
+            let videos = [
+                video(codec, true, b"colors"),
+                video(Codec::H264, false, b"opacity"),
+            ];
+            let message = picture.write(&videos);
+            let (read, of_message) = Picture::read(&message).unwrap();
+            assert_eq!(read, picture);
+            let of_message = of_message
+                .iter()
+                .map(|it| video(it.codec, it.begins, it.data));
+            assert!(of_message.eq(videos));
+            for broken in [&message[..20], &message[..message.len() - 1]] {
+                assert_eq!(Picture::read(broken), None);
+            }
+            // An unknown codec, and something else than yes or no.
+            for (at, wrong) in [(26, 9), (27, 2)] {
+                let mut message = message.clone();
+                message[at] = wrong;
+                assert_eq!(Picture::read(&message), None, "{at}");
+            }
         }
         for count in [0, 3] {
-            let videos = vec![Vec::new(); count];
+            let videos = vec![video(Codec::H264, false, b""); count];
             assert_eq!(Picture::read(&picture.write(&videos)), None, "{count}");
         }
     }
@@ -406,7 +492,8 @@ mod tests {
                 size: (640, 480),
                 areas: vec![area],
             };
-            assert_eq!(Picture::read(&picture.write(&[vec![1]])), None, "{area:?}");
+            let videos = [video(Codec::H264, true, &[1])];
+            assert_eq!(Picture::read(&picture.write(&videos)), None, "{area:?}");
         }
     }
 

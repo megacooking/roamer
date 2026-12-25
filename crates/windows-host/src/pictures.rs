@@ -4,8 +4,8 @@ use std::{borrow::Cow, sync::OnceLock, time::Instant};
 
 use rayon::prelude::*;
 use roamer_protocol::{
-    stream::{self, Area},
-    video::{Changes, Settings},
+    stream::{self, Area, Video},
+    video::{Changes, Codec, Settings},
 };
 use roamer_windows_desktop::h264::Encoder;
 use tracing::warn;
@@ -144,7 +144,7 @@ pub fn can_encode() -> bool {
 pub struct Update {
     pub size: (u16, u16),
     pub areas: Vec<Area>,
-    pub videos: Vec<Vec<u8>>,
+    pub videos: Vec<Video<Vec<u8>>>,
 }
 
 /// What the client has of one window.
@@ -154,6 +154,8 @@ pub struct Sent {
     repeat: Option<Repeat>,
     /// For each part of the window, with the size of its video.
     encoders: Vec<((u16, u16), Encoder)>,
+    /// For each of them, whether its first picture has come out.
+    have_begun: Vec<bool>,
     changes: Changes<Area>,
 }
 
@@ -172,6 +174,7 @@ impl Sent {
             last: None,
             repeat: None,
             encoders: Vec::new(),
+            have_begun: Vec::new(),
             changes: Changes::default(),
         }
     }
@@ -234,7 +237,7 @@ impl Sent {
     }
 
     /// A part without a change gets nothing.
-    fn encode(&mut self, frame: &Frame, areas: &[Area]) -> Option<Vec<Vec<u8>>> {
+    fn encode(&mut self, frame: &Frame, areas: &[Area]) -> Option<Vec<Video<Vec<u8>>>> {
         let parts = stream::parts((frame.width as u16, frame.height as u16));
         let sizes = || parts.iter().map(|part| stream::video_size(*part));
         if !self.encoders.iter().map(|(size, _)| *size).eq(sizes()) {
@@ -243,15 +246,25 @@ impl Sent {
                 Some((size, encoder))
             };
             self.encoders = sizes().map(make).collect::<Option<_>>()?;
+            self.have_begun = vec![false; parts.len()];
         }
-        let encode = |(part, (_, encoder)): (&Area, &mut (_, Encoder))| {
-            if areas.iter().any(|area| overlap(area, part)) {
-                encoder.encode(&frame.for_encoder(*part)?)
-            } else {
-                Some(Vec::new())
-            }
-        };
-        parts.iter().zip(&mut self.encoders).map(encode).collect()
+        let encoders = self.encoders.iter_mut().zip(&mut self.have_begun);
+        let encode =
+            |(part, ((_, encoder), has_begun)): (&Area, (&mut (_, Encoder), &mut bool))| {
+                let data = if areas.iter().any(|area| overlap(area, part)) {
+                    encoder.encode(&frame.for_encoder(*part)?)?
+                } else {
+                    Vec::new()
+                };
+                let begins = !*has_begun && !data.is_empty();
+                *has_begun |= begins;
+                Some(Video {
+                    codec: Codec::H264,
+                    begins,
+                    data,
+                })
+            };
+        parts.iter().zip(encoders).map(encode).collect()
     }
 }
 
@@ -302,6 +315,7 @@ mod tests {
         let mut window = frame(150, 300);
         let first = sent.next(window.clone(), now).expect("a picture");
         assert_eq!((first.size, first.areas.len()), ((150, 300), 1));
+        assert!(first.videos[0].begins);
         assert!(sent.next(window.clone(), now).is_none());
         for _ in 0..stream::REPEATS {
             now += stream::CALM;
@@ -314,7 +328,7 @@ mod tests {
             paint(&mut window, 10, y);
             let next = sent.next(window.clone(), now).expect("a picture");
             assert_eq!(next.areas, [[0, 0, 64, 64]]);
-            assert!(!next.videos[0].is_empty());
+            assert!(!next.videos[0].begins && !next.videos[0].data.is_empty());
         }
         assert_eq!(sent.next(frame(10, 10), now).unwrap().size, (10, 10));
     }

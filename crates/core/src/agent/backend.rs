@@ -1,7 +1,10 @@
 //! What a backend has to do. Adding one does not change the protocol.
 
 use async_trait::async_trait;
-use roamer_protocol::message::{App, AppId, Session, SessionId};
+use roamer_protocol::{
+    message::{App, AppId, Session, SessionId},
+    video::Codec,
+};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// A byte stream to a session's display server.
@@ -32,6 +35,8 @@ pub struct Encoder {
     pub problem: Option<String>,
     /// It is only the settings. If this one is chosen, it works without them.
     pub only_settings: bool,
+    /// What it encodes here with these settings, best first.
+    pub codecs: Vec<Codec>,
 }
 
 /// Runs apps with an existing display server.

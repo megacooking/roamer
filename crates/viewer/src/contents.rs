@@ -6,7 +6,10 @@ use std::{
 };
 
 use rayon::prelude::*;
-use roamer_protocol::stream::{self, Area, Picture};
+use roamer_protocol::{
+    stream::{self, Area, Picture},
+    video::Codec,
+};
 use yuv::{
     YuvBiPlanarImage, YuvConversionMode, YuvPlanarImage, YuvRange, YuvStandardMatrix,
     yuv_nv12_to_bgra, yuv420_to_bgra,
@@ -60,7 +63,7 @@ pub fn lock(canvas: &Mutex<Canvas>) -> MutexGuard<'_, Canvas> {
 
 impl Contents {
     /// Takes a picture. Returns the areas that are new now.
-    pub fn take(&mut self, picture: &Picture, videos: &[&[u8]]) -> Vec<Area> {
+    pub fn take(&mut self, picture: &Picture, videos: &[stream::Video<&[u8]>]) -> Vec<Area> {
         if picture.size.0 > LARGEST || picture.size.1 > LARGEST {
             return Vec::new();
         }
@@ -75,13 +78,14 @@ impl Contents {
         if is_resized {
             all.push([0, 0, picture.size.0, picture.size.1]);
         }
-        for (number, data) in videos.iter().enumerate().filter(|(_, it)| !it.is_empty()) {
+        let videos = videos.iter().enumerate();
+        for (number, video) in videos.filter(|(_, it)| !it.data.is_empty()) {
             let (part, shows) = if number < parts.len() {
                 (parts[number], Shows::Colors)
             } else {
                 (parts[number - parts.len()], Shows::Opacity)
             };
-            let new = self.take_video(number, part, shows, &picture.areas, data);
+            let new = self.take_video(number, part, shows, &picture.areas, video);
             for area in new.unwrap_or_default() {
                 if !all.contains(&area) {
                     all.push(area);
@@ -127,12 +131,14 @@ impl Contents {
         part: Area,
         shows: Shows,
         areas: &[Area],
-        data: &[u8],
+        new: &stream::Video<&[u8]>,
     ) -> Option<Vec<Area>> {
+        if new.codec != Codec::H264 {
+            return None;
+        }
         let video = &mut self.videos[number];
         let size = stream::video_size(part);
-        if video.size != size {
-            // The host has a new encoder, too.
+        if video.size != size || new.begins {
             *video = Video {
                 size,
                 ..Video::default()
@@ -149,7 +155,7 @@ impl Contents {
             None => decoder.insert(Decoder::new()?),
         };
         waiting.push_back(areas.to_vec());
-        let Some(video) = decoder.decode(data) else {
+        let Some(video) = decoder.decode(new.data) else {
             *late = (*late + 1).min(stream::REPEATS as usize);
             if waiting.len() > stream::REPEATS as usize {
                 // The video is broken. If it goes on, all of it is new.
@@ -359,12 +365,17 @@ mod tests {
             size: (4, 4),
             areas: vec![[0, 0, 4, 4]],
         };
-        assert!(contents.take(&picture, &[b"no video"]).is_empty());
+        let video = stream::Video {
+            codec: Codec::H264,
+            begins: true,
+            data: &b"no video"[..],
+        };
+        assert!(contents.take(&picture, &[video]).is_empty());
         let wider = Picture {
             size: (8, 4),
             ..picture.clone()
         };
-        let new = contents.take(&wider, &[b"no video"]);
+        let new = contents.take(&wider, &[video]);
         assert_eq!(new, [[0, 0, 8, 4]], "the window has a new size anyway");
         let huge = Picture {
             size: (u16::MAX, u16::MAX),

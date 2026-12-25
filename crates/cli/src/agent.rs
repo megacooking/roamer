@@ -486,7 +486,7 @@ async fn choose_encoder(store: &Store, backend: &dyn Backend, name: Option<Strin
         let hardware = &encoder.hardware;
         match &encoder.problem {
             Some(problem) if encoder.only_settings => {
-                let why = format!("{hardware}. Does not take the settings: {problem}");
+                let why = format!("{hardware}. Does not take all settings: {problem}");
                 line(&encoder.name, &why);
             }
             Some(problem) => {
@@ -495,13 +495,17 @@ async fn choose_encoder(store: &Store, backend: &dyn Backend, name: Option<Strin
                     &format!("{hardware}. Does not work here: {problem}"),
                 );
             }
-            None => line(&encoder.name, hardware),
+            None => {
+                let codecs = encoder.codecs.iter().map(|it| it.title());
+                let codecs = codecs.collect::<Vec<_>>().join(", ");
+                line(&encoder.name, &format!("{hardware}. {codecs}"));
+            }
         }
     }
     let is_used = |encoder: &&Encoder| chosen.as_ref().is_none_or(|it| encoder.name == *it);
     let used: Vec<_> = encoders.iter().filter(is_used).collect();
     if used.iter().all(|it| it.problem.is_some()) && used.iter().any(|it| it.only_settings) {
-        println!("\nThe settings do not work, so they do not count.");
+        println!("\nNot all settings work, so those do not count.");
     }
     println!("\nChoose with: roamer agent encoder NAME\n");
     Ok(())
@@ -535,9 +539,8 @@ fn show_encoder_settings(store: &Store) -> Result<()> {
             let default = if default.is_empty() { "none" } else { &default };
             about.push(format!("changed from {default}"));
         }
-        if !setting.counts(&settings) {
-            let kind = settings.get(video::rate_control());
-            about.push(format!("does not count with --rate-control {kind}"));
+        if let Some(option) = setting.excluded_by(&settings) {
+            about.push(format!("does not count with {option}"));
         }
         let line = format!("  --{:<22} {value:<10} {}", setting.name, about.join(", "));
         println!("{}", line.trim_end());

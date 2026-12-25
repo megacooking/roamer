@@ -23,7 +23,7 @@ use roamer_core::agent::{
 use roamer_protocol::{
     computer_name,
     message::AppId,
-    video::{COUNTS, Settings},
+    video::{COUNTS, Codec, Settings},
 };
 
 use crate::{
@@ -378,8 +378,8 @@ impl ThisComputer {
     fn render_encoder(&self, chosen: Option<&str>, cx: &mut Context<Self>) -> Div {
         let (picker, about) = match &self.encoders {
             // Windows has only one.
-            Some(Ok(encoders)) if encoders.is_empty() => (None, note(what_for(), cx)),
-            None if cfg!(windows) => (None, note(what_for(), cx)),
+            Some(Ok(encoders)) if encoders.is_empty() => (None, note(what_for(&[]), cx)),
+            None if cfg!(windows) => (None, note(what_for(&[]), cx)),
             None => (None, waiting("Trying the encoders…", cx)),
             Some(Err(error)) => (None, note(error.clone(), cx)),
             Some(Ok(encoders)) => {
@@ -424,7 +424,7 @@ impl ThisComputer {
             let problem = problems.find(|(encoder, ..)| chosen == Some(&encoder.name));
             problem.map(|(encoder, name, problem)| {
                 if encoder.only_settings {
-                    format!("{name} does not take the settings, so they do not count: {problem}")
+                    format!("{name} does not take all settings, so those do not count: {problem}")
                 } else {
                     format!("{name} does not work here, so {first} is used: {problem}")
                 }
@@ -432,10 +432,15 @@ impl ThisComputer {
         } else {
             // The CPU always works, so it is the settings.
             problems.next_back().map(|(.., problem)| {
-                format!("No encoder takes the settings, so they do not count: {problem}")
+                format!("No encoder takes all settings, so those do not count: {problem}")
             })
         };
-        let about = about.unwrap_or_else(what_for);
+        let used = encoders.iter().filter(|it| it.problem.is_none());
+        let used = used
+            .clone()
+            .find(|it| chosen == Some(&it.name))
+            .or(used.clone().next());
+        let about = about.unwrap_or_else(|| what_for(used.map_or(&[], |it| &it.codecs)));
         let automatic = format!("Automatic ({first})");
         let label = chosen.map_or_else(|| automatic.clone(), shown_name);
         let chosen = chosen.map(str::to_owned);
@@ -601,8 +606,18 @@ impl ThisComputer {
     }
 }
 
-fn what_for() -> String {
-    format!("For the video of apps, which is H.264. {COUNTS}")
+/// `codecs` are those that the encoder has here.
+fn what_for(codecs: &[Codec]) -> String {
+    let newer = codecs.iter().filter(|it| **it != Codec::H264);
+    let newer: Vec<_> = newer.map(|it| it.title()).collect();
+    if newer.is_empty() {
+        return format!("For the video of apps, which is H.264. {COUNTS}");
+    }
+    let newer = newer.join(" or ");
+    format!(
+        "For the video of apps, which is {newer} for clients that can show it, and H.264 for \
+         the others. {COUNTS}"
+    )
 }
 
 /// Most encoders are called by an abbreviation.

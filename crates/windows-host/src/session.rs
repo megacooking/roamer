@@ -417,6 +417,10 @@ impl Session {
         match message {
             ToHost::Hello(_) => {}
             ToHost::Shown(_) => self.camera.shown(),
+            ToHost::Renew { window, .. } => {
+                warn!(window, "the viewer could not decode a window");
+                self.camera.renew(window);
+            }
             ToHost::Heard(bytes) => self.sound.heard(bytes),
             ToHost::Key(key, pressed) => {
                 if !pressed || self.has_keyboard() {

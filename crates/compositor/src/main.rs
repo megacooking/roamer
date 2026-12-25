@@ -89,7 +89,8 @@ struct Program {
 #[derive(Subcommand)]
 enum Question {
     /// List the encoders for video, best first: a name, what it needs, why it does not
-    /// work here, and `settings` if that is only because of these, with tabs in between
+    /// work here, `settings` if that is only because of these, and the codecs that it
+    /// encodes with commas in between, with tabs between all of that
     Encoders {
         /// Which GPU to use: auto, none, or the path of a render node
         #[arg(long, default_value = "auto")]
@@ -153,7 +154,10 @@ fn list_encoders(gpu: &str, settings: &Settings) {
         } else {
             ""
         };
-        println!("{}\t{help}\t{problem}\t{only}", encoder.name.get_name());
+        let codecs = encoder.codecs.iter().map(|it| it.name());
+        let codecs = codecs.collect::<Vec<_>>().join(",");
+        let name = encoder.name.get_name();
+        println!("{name}\t{help}\t{problem}\t{only}\t{codecs}");
     }
 }
 
