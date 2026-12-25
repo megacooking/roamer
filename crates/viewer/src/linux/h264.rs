@@ -24,6 +24,8 @@ const H264: c_int = 27;
 /// It may read so far past the end.
 const PADDING: usize = 64;
 const QUIET: c_int = -8;
+/// As many as the host makes slices of a large picture.
+const THREADS: &CStr = c"4";
 /// 4:2:0 with a limited and with the full range.
 const FORMATS: [c_int; 2] = [0, 12];
 
@@ -148,8 +150,10 @@ impl Decoder {
             if it.context.is_null() || it.packet.is_null() || it.frame.is_null() {
                 return None;
             }
-            // More threads would each hold back a picture.
-            it.set(c"threads", c"1")?;
+            // Threads for whole pictures would each hold one back. These share a picture, if
+            // the host has made slices of it.
+            it.set(c"thread_type", c"slice")?;
+            it.set(c"threads", THREADS)?;
             it.set(c"flags", c"low_delay")?;
             let opened = (ffmpeg.avcodec_open2)(it.context, codec, null_mut());
             (opened >= 0).then_some(it)

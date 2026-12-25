@@ -43,6 +43,11 @@ const MAX_SIZE: i32 = 4096;
 /// A GPU encodes only a few videos at a time, so the CPU does those with fewer pixels.
 const SMALL: i32 = 640 * 480;
 
+/// A picture with as many rows is encoded in slices, which the client can decode at the
+/// same time. One core alone is hardly fast enough for a game in 1080p at 60 Hz.
+const TALL: i32 = 720;
+const SLICES: i32 = 4;
+
 /// Calls a function of FFmpeg that returns a negative number if it fails.
 macro_rules! check {
     ($what:literal, $call:expr) => {{
@@ -542,6 +547,9 @@ impl Encoder {
                 0 => i32::from(i16::MAX),
                 interval => number(interval),
             };
+            if height >= TALL {
+                context.slices = SLICES;
+            }
             context.max_b_frames = number(settings.b_frames);
             if settings.b_frames == 0 {
                 context.flags |= ff::AV_CODEC_FLAG_LOW_DELAY.cast_signed();

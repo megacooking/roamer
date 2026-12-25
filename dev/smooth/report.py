@@ -25,10 +25,11 @@ def measure(run):
     seen = [(when / 1e9, number) for when, number in json.load(open(f"{run}/seen"))]
     begin, end = seen[0][0], seen[-1][0]
     long = end - begin
-    drawn = {}
+    drawn, moved = {}, []
     for line in open(f"{run}/drawn"):
-        if len(parts := line.split()) == 3:
+        if len(parts := line.split()) == 4:
             drawn[int(parts[0])] = (int(parts[1]) / 1e9, int(parts[2]) / 1e9)
+            moved.append((int(parts[1]) / 1e9, int(parts[3])))
     new, last = [], None
     back = unread = 0
     for when, number in seen:
@@ -43,6 +44,7 @@ def measure(run):
     late = [1000 * (when - drawn[number][0]) for when, number in new if number in drawn]
     inside = lambda when: begin <= when <= end
     made = [1000 * (b[0] - a[0]) for a, b in zip(drawn.values(), list(drawn.values())[1:]) if inside(a[0])]
+    hand = [far for when, far in moved if inside(when)]
     result = {
         "seconds": long,
         "drawn fps": sum(inside(when) for when, _ in drawn.values()) / long,
@@ -52,6 +54,8 @@ def measure(run):
         "gaps > 50 ms": sum(gap > 50 for gap in gaps),
         "late p50": at(late, 0.5), "late p95": at(late, 0.95), "late p99": at(late, 0.99),
         "back or unread": back + unread,
+        # How even the game gets the mouse, which moves at the same speed all the time.
+        "mouse p5": at(hand, 0.05), "mouse p50": at(hand, 0.5), "mouse p95": at(hand, 0.95),
         "ticks > 25 ms": sum(b[0] - a[0] > 0.025 for a, b in zip(seen, seen[1:])),
     }
     sent = {it["frame"]: (when, it) for when, it in lines(f"{run}/compositor.log", "sent") if "encoding" in it}

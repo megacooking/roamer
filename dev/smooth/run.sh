@@ -14,6 +14,7 @@
 #   ENCODER=vaapi ENCODER_SETTINGS='--b-frames 2'    as for `roamer agent encoder`
 #   GAME=wayland        and not through Xwayland
 #   MOUSE=250           how often the mouse moves in a second
+#   STILL=1             a game whose picture stands still, except for the number
 #   TAG=name            goes in front of the name of the directory
 #   PROGRAMS=directory  with other programs: roamer, roamer-viewer, roamer-compositor and
 #                       roamer-test-desk. Without it, they are built
@@ -39,7 +40,7 @@ run() {
 		--setenv PYTHONDONTWRITEBYTECODE=1)
 	timeout 180 dev/container/run.sh --user root --gpu "${common[@]}" \
 		--setenv "ENCODER=${ENCODER:-auto}" --setenv "ENCODER_SETTINGS=${ENCODER_SETTINGS:-}" \
-		--setenv "GAME=${GAME:-x11}" --setenv "HOST_LOG=${HOST_LOG:-info,roamer_compositor::present=trace}" \
+		--setenv "GAME=${GAME:-x11}" --setenv "STILL=${STILL:-}" --setenv "HOST_LOG=${HOST_LOG:-info,roamer_compositor::present=trace}" \
 		host sh /smooth/host.sh > "$share/host.log" 2>&1 &
 	host_side=$!
 	for _ in $(seq 100); do [ -s "$share/code" ] && break; sleep 0.1; done

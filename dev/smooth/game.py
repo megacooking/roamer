@@ -3,7 +3,8 @@
     game.py x11|wayland
 
 Every picture has its number in the upper left corner, see `number` in dev/desk/src/state.rs. When each
-was begun and given to the desktop goes to /share/drawn: number, and both times in nanoseconds.
+was begun and given to the desktop goes to /share/drawn: number, both times in nanoseconds, and how
+far the mouse has moved for it. With STILL=1 only the number changes.
 """
 import ctypes, os, sys, time
 
@@ -16,6 +17,7 @@ void main() { gl_Position = vec4(vec2(gl_VertexID % 2, gl_VertexID / 2) * 4.0 - 
 """
 FRAGMENT = b"""#version 130
 uniform int number;
+uniform float time;
 uniform vec2 size;
 out vec4 color;
 float hash(vec2 at) { return fract(sin(dot(at, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -29,7 +31,6 @@ void main() {
         color = vec4(vec3(on), 1.0);
         return;
     }
-    float time = float(number) / 60.0;
     float turn = 0.7 * sin(time * 1.3) + 0.15 * sin(time * 4.1);
     float nod = 0.12 * sin(time * 0.9) - 0.12;
     vec2 view = (at - size / 2.0) / size.y * vec2(1.6, -1.6);
@@ -85,7 +86,7 @@ for kind, source in ((GL_VERTEX_SHADER, VERTEX), (GL_FRAGMENT_SHADER, FRAGMENT))
     glAttachShader(program, shader)
 glLinkProgram(program)
 glUseProgram(program)
-number_at, size_at = (glGetUniformLocation(program, name) for name in ("number", "size"))
+number_at, size_at, time_at = (glGetUniformLocation(program, name) for name in ("number", "size", "time"))
 glBindVertexArray(glGenVertexArrays(1))
 print(glGetString(GL_RENDERER).decode(), file=open("/share/renderer", "w"), flush=True)
 drawn = open("/share/drawn", "w", 1 << 20)
@@ -93,7 +94,7 @@ event, width, height = SDL_Event(), ctypes.c_int(), ctypes.c_int()
 number, held = 0, False
 while True:
     begun = time.time_ns()
-    moved, middle = False, (width.value // 2, height.value // 2)
+    moved, middle = 0, (width.value // 2, height.value // 2)
     while SDL_PollEvent(ctypes.byref(event)):
         if event.type == SDL_QUIT:
             sys.exit()
@@ -103,16 +104,19 @@ while True:
             held = True
             SDL_ShowCursor(0)
             SDL_SetWindowGrab(window, 1)
-        moved |= event.type == SDL_MOUSEMOTION and (event.motion.x, event.motion.y) != middle
+        # The jump back is not from the mouse.
+        if event.type == SDL_MOUSEMOTION and (event.motion.x, event.motion.y) != middle:
+            moved += abs(event.motion.xrel)
     if held and moved:
         SDL_WarpMouseInWindow(window, *middle)
     SDL_GL_GetDrawableSize(window, width, height)
     glViewport(0, 0, width.value, height.value)
     glUniform1i(number_at, number)
+    glUniform1f(time_at, 0.0 if os.environ.get("STILL") else number / 60)
     glUniform2f(size_at, width.value, height.value)
     glDrawArrays(GL_TRIANGLES, 0, 3)
     SDL_GL_SwapWindow(window)
-    drawn.write(f"{number} {begun} {time.time_ns()}\n")
+    drawn.write(f"{number} {begun} {time.time_ns()} {moved}\n")
     if number % 60 == 0:
         drawn.flush()
     number += 1
