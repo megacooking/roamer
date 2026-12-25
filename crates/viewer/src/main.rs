@@ -17,7 +17,7 @@ mod desktop;
 #[cfg(windows)]
 #[path = "windows/mod.rs"]
 mod desktop;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod pacing;
 #[cfg(any(target_os = "linux", windows))]
 mod session;

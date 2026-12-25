@@ -11,7 +11,11 @@ use std::{
     collections::HashMap,
     io,
     ptr::null_mut,
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        mpsc::{self, Sender},
+    },
+    thread,
     time::Duration,
 };
 
@@ -22,7 +26,7 @@ use roamer_protocol::{
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
-        Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+        Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmFlush, DwmGetWindowAttribute},
         Graphics::Gdi::{
             AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
             COLOR_WINDOW, ClientToScreen, CreateBitmap, CreateCompatibleDC, CreateDIBSection,
@@ -62,6 +66,7 @@ const EXTRA: u32 = 0x114;
 const CLASS: PCWSTR = w!("RoamerWindow");
 /// There is something from the host.
 const WAKE: u32 = WM_APP;
+const REFRESHED: u32 = WM_APP + 1;
 /// The edge of a window without a title bar where it can be resized.
 const GRIP: i32 = 5;
 const AGAIN: usize = 1;
@@ -160,11 +165,51 @@ impl Helper {
         let _ = unsafe { PostMessageW(Some(self.0), WAKE, WPARAM(0), LPARAM(0)) };
     }
 
+    fn refreshed(self, number: usize) {
+        // SAFETY: as above.
+        let _ = unsafe { PostMessageW(Some(self.0), REFRESHED, WPARAM(number), LPARAM(0)) };
+    }
+
     /// Sends [`Event::Again`] after this time.
     pub fn wake_after(self, time: Duration) {
         let time = u32::try_from(time.as_millis()).unwrap_or(u32::MAX).max(1);
         // SAFETY: takes no pointers. Without a timer, the next event does the work.
         unsafe { SetTimer(Some(self.0), AGAIN, time, None) };
+    }
+}
+
+/// Says when the screen has shown what was drawn.
+pub struct Refreshes {
+    ask: Sender<usize>,
+    last: Cell<usize>,
+}
+
+impl Refreshes {
+    pub fn new(helper: Helper) -> io::Result<Self> {
+        let (ask, asked) = mpsc::channel();
+        let wait = move || {
+            while let Ok(first) = asked.recv() {
+                let number = asked.try_iter().last().unwrap_or(first);
+                // It fails if nothing is put together there. Then nothing has to wait.
+                // SAFETY: it takes nothing.
+                let _ = unsafe { DwmFlush() };
+                helper.refreshed(number);
+            }
+        };
+        let thread = thread::Builder::new().name("refreshes".into());
+        thread.spawn(wait)?;
+        Ok(Self {
+            ask,
+            last: Cell::new(0),
+        })
+    }
+
+    /// Something was drawn. Returns the number that [`Event::Refreshed`] will have, or more.
+    pub fn ask(&self) -> usize {
+        let number = self.last.get() + 1;
+        self.last.set(number);
+        let _ = self.ask.send(number);
+        number
     }
 }
 
@@ -998,6 +1043,7 @@ unsafe fn answer(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
         // It is the helper, or a window that is only just being made.
         match message {
             WAKE => happened(Event::Host),
+            REFRESHED => happened(Event::Refreshed(wparam.0)),
             WM_TIMER => {
                 // SAFETY: the window is ours.
                 let _ = unsafe { KillTimer(Some(window), wparam.0) };

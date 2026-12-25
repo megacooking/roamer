@@ -17,10 +17,12 @@ const MOST: usize = 2;
 /// would be in time without it, too.
 const CALM: u32 = 120;
 const SPARE: Duration = Duration::from_millis(4);
+/// The desktop may say nothing about a window that nobody can see.
+const SILENT: Duration = Duration::from_millis(100);
 
 pub struct Pacing<T> {
-    /// One was drawn, and the screen has not shown it yet.
-    is_drawn: bool,
+    /// When one was drawn that the screen has not shown yet.
+    drawn: Option<Instant>,
     waiting: VecDeque<(T, Instant)>,
     /// How many have waited one after the other, and the shortest time.
     calm: u32,
@@ -30,7 +32,7 @@ pub struct Pacing<T> {
 impl<T> Default for Pacing<T> {
     fn default() -> Self {
         Self {
-            is_drawn: false,
+            drawn: None,
             waiting: VecDeque::new(),
             calm: 0,
             least: Duration::MAX,
@@ -42,11 +44,11 @@ impl<T> Pacing<T> {
     /// Takes a new picture. Returns it if it has to be drawn now. `skip` gets a picture that
     /// is left out, and the one after it.
     pub fn add(&mut self, picture: T, now: Instant, skip: impl FnOnce(T, &mut T)) -> Option<T> {
+        let is_free = self.is_free(now);
         self.waiting.push_back((picture, now));
-        if !self.is_drawn {
-            self.calm = 0;
-            self.least = Duration::MAX;
-            return self.next();
+        if is_free {
+            self.begin();
+            return self.next(now);
         }
         let is_calm = self.calm >= CALM && self.least > SPARE;
         if self.waiting.len() > MOST
@@ -55,32 +57,54 @@ impl<T> Pacing<T> {
         {
             skip(old, next);
         }
-        if is_calm {
-            self.calm = 0;
-            self.least = Duration::MAX;
+        if is_calm || !self.is_drawn(now) {
+            self.begin();
             // It takes the place of the one that is drawn, but not shown.
-            return self.next();
+            return self.next(now);
         }
         None
     }
 
+    /// Whether a new picture can be drawn right away.
+    pub fn is_free(&self, now: Instant) -> bool {
+        self.waiting.is_empty() && !self.is_drawn(now)
+    }
+
+    /// Whether the screen will show something else first.
+    fn is_drawn(&self, now: Instant) -> bool {
+        self.drawn.is_some_and(|drawn| now - drawn <= SILENT)
+    }
+
+    /// One was drawn without [`Self::add`], because [`Self::is_free`].
+    #[cfg(windows)]
+    pub fn drew(&mut self, now: Instant) {
+        self.begin();
+        self.drawn = Some(now);
+    }
+
+    fn begin(&mut self) {
+        self.calm = 0;
+        self.least = Duration::MAX;
+    }
+
     /// The screen has shown what was drawn. Returns what to draw now.
     pub fn refreshed(&mut self, now: Instant) -> Option<T> {
-        self.is_drawn = false;
+        self.drawn = None;
         if let Some((_, since)) = self.waiting.front() {
             self.calm += 1;
             self.least = self.least.min(now - *since);
         }
-        self.next()
+        self.next(now)
     }
 
-    fn next(&mut self) -> Option<T> {
+    fn next(&mut self, now: Instant) -> Option<T> {
         let (picture, _) = self.waiting.pop_front()?;
-        self.is_drawn = true;
+        self.drawn = Some(now);
         Some(picture)
     }
 
     /// Those that wait.
+    #[cfg(target_os = "linux")]
     pub fn waiting(&mut self) -> impl Iterator<Item = &mut T> {
         self.waiting.iter_mut().map(|(picture, _)| picture)
     }
@@ -148,6 +172,19 @@ mod tests {
         assert_eq!(left_out, [1, 2, 3]);
         assert_eq!(pacing.refreshed(now), Some(4));
         assert_eq!(pacing.refreshed(now), Some(5));
+    }
+
+    #[test]
+    fn a_window_that_nobody_sees_does_not_wait_forever() {
+        let mut pacing = Pacing::default();
+        let now = Instant::now();
+        assert_eq!(pacing.add(1, now, |_, _| {}), Some(1));
+        assert_eq!(pacing.add(2, now, |_, _| {}), None);
+        let mut left_out = Vec::new();
+        let later = now + 2 * SILENT;
+        let drawn = pacing.add(3, later, |old, _| left_out.push(old));
+        assert_eq!((drawn, left_out), (Some(2), vec![]));
+        assert_eq!(pacing.refreshed(later), Some(3));
     }
 
     #[test]

@@ -25,11 +25,12 @@ use roamer_protocol::{
 use roamer_windows_desktop::{clipboard::Clipboard, h264};
 use tracing::{debug, warn};
 
-use self::native::{Helper, Pointer, Spec};
+use self::native::{Helper, Pointer, Refreshes, Spec};
 pub use self::sound::Playing;
 use crate::{
     contents::{Canvas, lock},
     decoding::{Decoding, Made},
+    pacing::Pacing,
     session::{Asked, Desktop, Showing, Wanted, announce, toplevel_of},
     speakers::Speakers,
     video::{Colors, Picture as Decoded},
@@ -70,6 +71,8 @@ pub enum Event {
     Host,
     /// Look again at what had to wait.
     Again,
+    /// The screen has shown what was drawn. See [`Refreshes::ask`].
+    Refreshed(usize),
     /// Somebody has copied something.
     Copied,
     /// Windows has lost what was in the window.
@@ -102,12 +105,18 @@ pub enum State {
     Shown(Mode),
 }
 
+/// The pixels of a whole window, and the areas that are new.
+type Waiting = (Vec<u8>, Vec<Area>);
+
 pub struct Window {
     since: Instant,
     known: Option<stream::Window>,
     /// The size of what is in it.
     contents: (usize, usize),
     canvas: Arc<Mutex<Canvas>>,
+    pacing: Pacing<Waiting>,
+    /// What the screen shows next. See [`Refreshes::ask`].
+    refresh: usize,
     /// Its contents have another size than before.
     is_resized: bool,
     local: Option<native::Window>,
@@ -130,6 +139,8 @@ impl Showing for Window {
             known: None,
             contents: (0, 0),
             canvas: Arc::default(),
+            pacing: Pacing::default(),
+            refresh: 0,
             is_resized: false,
             local: None,
             wanted: Wanted::default(),
@@ -152,7 +163,10 @@ impl Showing for Window {
 
     fn take(&mut self, made: Made) -> Vec<Area> {
         self.canvas = made.canvas;
-        self.is_resized |= std::mem::replace(&mut self.contents, made.size) != made.size;
+        if std::mem::replace(&mut self.contents, made.size) != made.size {
+            self.is_resized = true;
+            self.pacing.clear();
+        }
         made.new
     }
 }
@@ -170,6 +184,12 @@ impl Window {
             && canvas.size == self.contents
         {
             local.draw(&canvas.pixels, self.size(), areas);
+        }
+    }
+
+    fn draw_waiting(&self, (pixels, areas): &Waiting) {
+        if let Some(local) = &self.local {
+            local.draw(pixels, self.size(), areas);
         }
     }
 
@@ -198,6 +218,7 @@ struct App {
     windows: BTreeMap<u32, Window>,
     speakers: Speakers,
     decoding: Decoding,
+    refreshes: Refreshes,
     announced: bool,
     clipboard: Option<Clipboard>,
     /// The window that has the keyboard, which is never a popup.
@@ -249,6 +270,7 @@ pub fn show(app: String) -> anyhow::Result<()> {
         windows: BTreeMap::new(),
         speakers: Speakers::default(),
         decoding: Decoding::new(move || helper.wake())?,
+        refreshes: Refreshes::new(helper)?,
         announced: false,
         clipboard: clipboard.ok(),
         focus: None,
@@ -316,6 +338,7 @@ impl App {
         match event {
             Event::Host => self.listen(),
             Event::Again => {}
+            Event::Refreshed(number) => self.refreshed(number),
             Event::Copied => self.tell_copied(),
             Event::Exposed(id) => self.draw_all(id),
             Event::Active(window) => self.activate(window),
@@ -539,6 +562,18 @@ impl App {
         }
         if self.is_locked && self.locked == Some(id) {
             self.hold_pointer();
+        }
+    }
+
+    fn refreshed(&mut self, number: usize) {
+        let now = Instant::now();
+        for window in self.windows.values_mut() {
+            if window.refresh <= number
+                && let Some(waited) = window.pacing.refreshed(now)
+            {
+                window.draw_waiting(&waited);
+                window.refresh = self.refreshes.ask();
+            }
         }
     }
 
@@ -798,7 +833,20 @@ impl Desktop for App {
         if std::mem::take(&mut window.is_resized) && !window.asked.is(window.size()) {
             window.fit();
         }
-        window.draw(areas);
+        let now = Instant::now();
+        if window.pacing.is_free(now) {
+            window.draw(areas);
+            window.pacing.drew(now);
+            window.refresh = self.refreshes.ask();
+            return;
+        }
+        // The next picture changes the canvas.
+        let pixels = lock(&window.canvas).pixels.clone();
+        let skip = |(_, areas): Waiting, next: &mut Waiting| next.1.extend(areas);
+        if let Some(waited) = window.pacing.add((pixels, areas.to_vec()), now, skip) {
+            window.draw_waiting(&waited);
+            window.refresh = self.refreshes.ask();
+        }
     }
 
     fn start_move(&mut self, id: u32) {
