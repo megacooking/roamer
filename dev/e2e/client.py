@@ -153,7 +153,9 @@ if WAYLAND:
 time.sleep(1)
 if WINDOWS:
     os.environ.update(WINEPREFIX="/tmp/wine", WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
-    subprocess.run(["wineboot", "--init"], timeout=60, **quiet)
+    import wine_host
+
+    wine_host.start()
     data = "/tmp/wine/drive_c/users/root/AppData/Local/roamer/data"
     os.makedirs(data)
     os.symlink("/freerdp", f"{data}/freerdp")

@@ -1,4 +1,4 @@
-"""The agent as a Windows service in Wine, for windows.py and windows_stream.py."""
+"""Wine for all tests, and the agent as a Windows service in it for windows.py and windows_stream.py."""
 import os, re, shutil, subprocess, time
 
 SERVER = r"SYSTEM\CurrentControlSet\Control\Terminal Server"
@@ -56,10 +56,14 @@ def start(desktop=None):
             add = ["wine", "reg", "add", r"HKCU\Software\Wine\Explorer" + key, "/v", name, "/d", value, "/f"]
             subprocess.run(add, env=wine_environment | {"DISPLAY": ""}, **quiet)
     subprocess.run(["wineserver", "-w"], env=wine_environment, timeout=30, **quiet)
-    # Wine shuts down when no ordinary program runs, and services do not count.
+    # Wine shuts down when no ordinary program runs, and services do not count. What starts
+    # just then can wait for ten seconds.
     global keeps_wine_up
     keeps_wine_up = subprocess.Popen(["wine", "cmd"], stdin=subprocess.PIPE, env=wine_environment, **quiet)
     until("Wine", lambda: "ready" in wine("cmd", "/c", "echo ready"))
+    # The first program with a window starts Wine's desktop, which then keeps its terminal
+    # open. In Windows the desktop is always there.
+    wine("rundll32", "user32.dll,GetDesktopWindow")
 
 
 def shortcut(name, target, arguments=""):
