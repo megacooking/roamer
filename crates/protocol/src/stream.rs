@@ -34,6 +34,10 @@ pub const CURSOR: u32 = u32::MAX - 1;
 /// The answer to `Paste`: one byte that is 1 if there is something, and the data.
 pub const CLIPBOARD: u32 = u32::MAX - 2;
 
+/// A GPU encodes and decodes only a few videos at a time, so the CPU does those with fewer
+/// pixels. It decodes one in less than 2 ms.
+pub const SMALLEST_FOR_GPU: i32 = 640 * 480;
+
 /// How the frame looks that shows where a dragged window would go. Blue comes first.
 pub const FRAME_COLOR: [u8; 4] = [0xE9, 0xAE, 0x3D, 0xFF];
 pub const FRAME_WIDTH: i32 = 5;

@@ -14,7 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use roamer_protocol::stream::{Area, Picture};
+use roamer_protocol::{
+    stream::{Area, Picture},
+    video::Codec,
+};
 use tracing::warn;
 
 use crate::contents::{Canvas, Contents};
@@ -36,6 +39,8 @@ pub struct Made {
     pub canvas: Arc<Mutex<Canvas>>,
     /// The areas that are new.
     pub new: Vec<Area>,
+    /// See [`Contents::renew`].
+    pub renew: Option<Option<Codec>>,
 }
 
 pub struct Decoding {
@@ -118,6 +123,7 @@ fn make(
         took: began.elapsed(),
         size: contents.size,
         canvas: contents.canvas.clone(),
+        renew: contents.renew.take(),
         new,
     })
 }

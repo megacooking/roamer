@@ -113,6 +113,9 @@ pub trait Desktop {
     fn picture(&mut self, made: Made) {
         let (id, frame, waited, took) = (made.window, made.frame, made.waited, made.took);
         let began = Instant::now();
+        if let Some(cannot) = made.renew {
+            self.replies().tell(&ToHost::Renew { window: id, cannot });
+        }
         let window = self
             .windows()
             .entry(id)

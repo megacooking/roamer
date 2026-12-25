@@ -38,8 +38,8 @@ If a task seems to need an exception, stop and ask.
 - **Versions.** Another version is refused with an error that says so. `VERSION` in
   `crates/protocol/src/lib.rs` counts for all requests, and the one in `stream.rs` for `stream`.
   Agents refuse unknown fields in a request, so a new field needs a new version.
-- **`stream` always sends video**, and only H.264, also for text and still pictures. Never send a
-  lossless picture there. Only FreeRDP gets those.
+- **`stream` always sends video**, also for text and still pictures. That is H.264, or HEVC or AV1
+  if both computers have them. Never send a lossless picture there. Only FreeRDP gets those.
 - **Windows.** Publish through `TSAppAllowList`, and never set `fAllowUnlistedRemotePrograms`.
 - **Passwords** are only in the keychain of the system. They never go into a file, a log or the
   arguments of a process. Types that hold a secret do not show it in `Debug`.

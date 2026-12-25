@@ -261,8 +261,8 @@ still sends the lost packet again in case they were too few.
 **Speed.** All connections use the BBR algorithm, also those with RDP. QUIC's
 default, Cubic, takes every lost packet for a full network and slows down.
 
-**Only video.** Every picture is H.264, also text and menus, and nothing is ever sent
-without loss. Pictures without loss are many times as large, so one of them holds up all
+**Only video.** Every picture is H.264, HEVC or AV1, also text and menus, and nothing is
+ever sent without loss. Pictures without loss are many times as large, so one of them holds up all
 that comes after it. Games stuttered whenever the host changed from one kind to the other.
 The price is that colors are a little off, and small colored text is a little softer.
 
@@ -294,7 +294,24 @@ its place in Wayland.
 Their window stays a window.
 
 **Decoding** has a thread of its own, so the mouse never waits for a picture. Large pictures
-come in four slices, which FFmpeg decodes at the same time.
+of H.264 come in four slices, and those of AV1 in four tiles, which the CPU decodes at the
+same time. HEVC gains nothing from them.
+
+**Codecs.** A driver may say that it knows a codec, and then fail or show wrong colors. So
+the viewer decodes a few small samples when it starts, in a process of its own that may
+crash. It tells the host which codecs came out right and at once, whether the graphics card
+did it, and whether that was fast enough for a game. Only those that were fast enough count
+for `automatic`. 1080p60 in HEVC is too much for many CPUs, and H.264 is not.
+
+The graphics card gives its pictures as NV12, and they are copied to the memory of the CPU,
+which draws as before. That takes 2 to 3 ms in 1080p with VAAPI and 1 ms with NVDEC.
+A small window takes the CPU less than 2 ms, so it uses none of the decoders of the card,
+which are few. The card would save about 1 ms.
+
+If the graphics card refuses the first picture of a video, the CPU decodes the same one. If
+it fails later, the viewer sends `Renew`, and the host begins the video again. It uses
+H.264 from then on if the CPU would have to decode a newer codec. A decoder that has given
+nothing after three pictures counts as broken.
 
 **One picture for each refresh.** On a wireless network some pictures come late, and then
 several at once. The viewer draws the next one only when the screen has shown the last one.
@@ -317,7 +334,7 @@ hears where that is and decides where the window ends. The compositor also hears
 wide the title bar and the borders of Windows are, and when Windows itself has moved a
 window, with its keys for example. Resizing is left to Windows.
 
-**Unsafe code** of the viewer is in `linux/h264.rs`, `linux/sound.rs`,
+**Unsafe code** of the viewer is in `linux/ffmpeg.rs`, `linux/sound.rs`,
 `linux/window.rs`, `windows/native.rs` and `windows/sound.rs`, for the libraries of the
 system and the memory that it shares with the desktop.
 `roamer-windows-desktop` has more in `h264.rs` and `clipboard.rs`.

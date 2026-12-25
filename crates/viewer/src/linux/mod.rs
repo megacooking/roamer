@@ -1,7 +1,7 @@
 //! A Wayland desktop.
 
 mod clipboard;
-mod h264;
+mod ffmpeg;
 mod input;
 mod sound;
 mod window;
@@ -11,12 +11,14 @@ use std::{
     io::ErrorKind,
     os::fd::{AsFd, OwnedFd},
     sync::mpsc,
+    thread,
 };
 
 use anyhow::Context;
 use roamer_protocol::{
     pipe::{Gone, Out, Pipe},
     stream::{self, Area, Content, Edge, Hello},
+    video::Codec,
 };
 use rustix::{
     event::{EventfdFlags, PollFd, PollFlags, eventfd, poll},
@@ -49,8 +51,13 @@ use wayland_protocols::xdg::{
 };
 
 use self::{clipboard::Clipboard, input::Input, window::Window};
-pub use self::{h264::Decoder, sound::Playing};
-use crate::{decoding::Decoding, session::Desktop, speakers::Speakers};
+pub use self::{ffmpeg::Decoder, sound::Playing};
+use crate::{
+    decoders::{Place, decoders},
+    decoding::Decoding,
+    session::Desktop,
+    speakers::Speakers,
+};
 
 pub struct App {
     pub handle: QueueHandle<Self>,
@@ -138,12 +145,14 @@ fn screens(globals: &GlobalList, handle: &QueueHandle<App>) -> BTreeMap<u32, Scr
 pub fn check() -> anyhow::Result<()> {
     let (nobody, _) = mpsc::channel();
     connect(Out::new(nobody), Decoding::new(|| {})?, String::new())?;
-    let decoder = Decoder::new().map(drop);
+    let decoder = Decoder::new(Codec::H264, Place::Cpu).map(drop);
     decoder.context("it shows apps as video, which needs FFmpeg 5 to 9 (libavcodec)")
 }
 
 /// Shows the windows until the host ends the connection.
 pub fn show(app: String) -> anyhow::Result<()> {
+    // The host will ask soon.
+    thread::spawn(decoders);
     let from = std::io::stdin().as_fd().try_clone_to_owned()?;
     let to = std::io::stdout().as_fd().try_clone_to_owned()?;
     // Can be read when there is a message, or when there will be none.
@@ -221,7 +230,7 @@ impl App {
             frames: self.decorations.is_some(),
             // In Wayland a program cannot place its windows.
             screens: Vec::new(),
-            decoders: Vec::new(),
+            decoders: decoders().told(),
         }
     }
 }

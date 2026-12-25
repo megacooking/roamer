@@ -121,6 +121,24 @@ Roamer Stream sends everything as video. For that it uses the FFmpeg of your sys
 Linux, version 5 to 9, and a part of Windows on Windows. Without them Roamer uses FreeRDP.
 Both sides need the same version of Roamer Stream, so update them together.
 
+### Decoding with the graphics card
+
+On Linux, the graphics card decodes the video of large windows if it can, with VAAPI (Intel
+and AMD) or NVDEC (NVIDIA). For Intel and AMD, FFmpeg needs a driver: `vainfo` says whether
+there is one, and on Debian it is `intel-media-va-driver` or `mesa-va-drivers`. The CPU does
+the rest, and everything if the graphics card stops working. On Windows, the CPU decodes.
+
+`roamer-viewer decoders` lists the codecs that work here, where, and how long a picture
+takes. A host sends only what is in this list, or H.264. If the picture is wrong, set the
+variable `ROAMER_DECODER` to `cpu`, and only the CPU decodes. With `gpu`, the graphics card
+also takes small windows:
+
+```sh
+ROAMER_DECODER=cpu roamer launch HOST APP
+```
+
+With `RUST_LOG=roamer_core=debug`, `roamer` says for each window what decodes it.
+
 ## The GUI
 
 `roamer-gui` uses the same files as the command `roamer`, so you can mix them.

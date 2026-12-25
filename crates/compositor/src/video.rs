@@ -22,7 +22,7 @@ use rayon::{
     slice::ParallelSliceMut,
 };
 use roamer_protocol::{
-    stream::{Decodes, Video},
+    stream::{Decodes, SMALLEST_FOR_GPU, Video},
     video::{Codec, Coder, Outbox, Preset, Profile, RateControl, Settings, Switch},
 };
 use smithay::utils::{Logical, Rectangle, Size};
@@ -44,8 +44,6 @@ const GRAY: u8 = 128;
 /// Encoders of GPUs take no smaller pictures.
 const MIN_SIZE: i32 = 160;
 const MAX_SIZE: i32 = 4096;
-/// A GPU encodes only a few videos at a time, so the CPU does those with fewer pixels.
-const SMALL: i32 = 640 * 480;
 
 /// A picture with as many rows is encoded in slices, or tiles, which the client can decode
 /// at the same time. One core alone is hardly fast enough for a game in 1080p at 60 Hz.
@@ -644,7 +642,7 @@ impl Encoder {
                 ..Settings::default()
             },
         };
-        let is_for_cpu = shows == Shows::Opacity || size.w * size.h < SMALL;
+        let is_for_cpu = shows == Shows::Opacity || size.w * size.h < SMALLEST_FOR_GPU;
         let with = |backend, codec, is_other: bool| {
             let mut settings = settings.clone();
             if is_other {

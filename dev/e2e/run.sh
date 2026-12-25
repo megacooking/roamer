@@ -22,6 +22,9 @@
 # chooses what encodes video. The part sync tests explicit sync, and only with a GPU:
 # GPU=1 dev/e2e/run.sh sync
 #
+# CLIENT_OPTIONS='--user root --gpu --setenv ROAMER_DECODER=gpu' lets the GPU decode in the
+# parts with stream-, as in dev/smooth/run.sh.
+#
 # HOST_LOG=debug, for example, is the RUST_LOG of the agent and its sessions.
 #
 # With WINDOWS=1 the client is roamer.exe in Wine, with roamer-viewer.exe in the parts with
@@ -42,7 +45,7 @@ fi
 [ -n "${WINDOWS:-}" ] && gui=() || gui=(-p roamer-gui --features roamer-gui/driver)
 cargo build -q -p roamer-cli -p roamer-viewer "${gui[@]}"
 dev/compositor/build.sh build -q -p roamer-compositor -p roamer-test-desk
-client=()
+read -ra client <<< "${CLIENT_OPTIONS:-}"
 if [ -n "${WINDOWS:-}" ]; then
 	dev/windows/test.sh build -q -p roamer-cli -p roamer-viewer
 	dev/windows/install-freerdp.sh

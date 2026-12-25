@@ -10,14 +10,15 @@ use roamer_protocol::{
     stream::{self, Area, Picture},
     video::Codec,
 };
+use tracing::{info, warn};
 use yuv::{
     YuvBiPlanarImage, YuvConversionMode, YuvPlanarImage, YuvRange, YuvStandardMatrix,
     yuv_nv12_to_bgra, yuv420_to_bgra,
 };
 
 use crate::{
-    desktop::Decoder,
-    video::{self, Colors, Plane},
+    decoders::{self, Place, decoders},
+    video::{self, Broken, Colors, Decode, Plane},
 };
 
 pub const BYTES: usize = 4;
@@ -36,7 +37,6 @@ pub struct Canvas {
     pub pixels: Vec<u8>,
 }
 
-#[derive(Default)]
 pub struct Contents {
     /// Also that of the canvas.
     pub size: (usize, usize),
@@ -44,12 +44,31 @@ pub struct Contents {
     pub canvas: Arc<Mutex<Canvas>>,
     /// Those of the colors, and then those of the opacity.
     videos: Vec<Video>,
+    /// The host has to begin its videos again. If there is a codec, it is not to use that
+    /// any more. See [`stream::ToHost::Renew`].
+    pub renew: Option<Option<Codec>>,
+    /// How often that was because of the CPU.
+    renewed: usize,
+    /// The graphics card has stopped in the middle of a video.
+    lost_gpu: bool,
+    places: Places,
+    open: Open,
+}
+
+type Places = fn(Codec, (u16, u16)) -> &'static [Place];
+type Open = fn(Codec, Place) -> Option<Box<dyn Decode>>;
+
+impl Default for Contents {
+    fn default() -> Self {
+        Self::new(|codec, size| decoders().places(codec, size), decoders::open)
+    }
 }
 
 #[derive(Default)]
 struct Video {
     size: (u16, u16),
-    decoder: Option<Decoder>,
+    /// Nothing until the video begins, and after it was broken.
+    decoder: Option<(Place, Box<dyn Decode>)>,
     /// The areas of each picture that the decoder has got, but has not given yet.
     waiting: VecDeque<Vec<Area>>,
     /// How many pictures the decoder needs before it gives the first.
@@ -61,7 +80,38 @@ pub fn lock(canvas: &Mutex<Canvas>) -> MutexGuard<'_, Canvas> {
     canvas.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
+/// If the host cannot send what the CPU decodes, it does not help to ask more often.
+const MOST_RENEWED: usize = 3;
+
+/// A picture that has less than the part is broken, too.
+fn whole<'a>(
+    decoder: &'a mut dyn Decode,
+    data: &[u8],
+    [_, _, width, height]: Area,
+) -> Result<Option<video::Picture<'a>>, Broken> {
+    let picture = decoder.decode(data)?;
+    let is_small =
+        |it: &video::Picture<'_>| it.size.0 < usize::from(width) || it.size.1 < usize::from(height);
+    if picture.as_ref().is_some_and(is_small) {
+        return Err(Broken);
+    }
+    Ok(picture)
+}
+
 impl Contents {
+    fn new(places: Places, open: Open) -> Self {
+        Self {
+            size: (0, 0),
+            canvas: Arc::default(),
+            videos: Vec::new(),
+            renew: None,
+            renewed: 0,
+            lost_gpu: false,
+            places,
+            open,
+        }
+    }
+
     /// Takes a picture. Returns the areas that are new now.
     pub fn take(&mut self, picture: &Picture, videos: &[stream::Video<&[u8]>]) -> Vec<Area> {
         if picture.size.0 > LARGEST || picture.size.1 > LARGEST {
@@ -133,40 +183,119 @@ impl Contents {
         areas: &[Area],
         new: &stream::Video<&[u8]>,
     ) -> Option<Vec<Area>> {
-        if new.codec != Codec::H264 {
-            return None;
-        }
-        let video = &mut self.videos[number];
         let size = stream::video_size(part);
-        if video.size != size || new.begins {
-            *video = Video {
+        if new.begins {
+            self.videos[number] = Video {
                 size,
                 ..Video::default()
             };
         }
-        let Video {
-            decoder,
-            waiting,
-            late,
-            ..
-        } = video;
-        let decoder = match decoder {
-            Some(decoder) => decoder,
-            None => decoder.insert(Decoder::new()?),
-        };
-        waiting.push_back(areas.to_vec());
-        let Some(video) = decoder.decode(new.data) else {
-            *late = (*late + 1).min(stream::REPEATS as usize);
-            if waiting.len() > stream::REPEATS as usize {
-                // The video is broken. If it goes on, all of it is new.
-                *waiting = [vec![part]].into();
-            }
-            return None;
-        };
-        let [left, top, width, height] = part.map(usize::from);
-        if video.size.0 < width || video.size.1 < height {
+        // Until it begins again, there is nothing to do with it.
+        let mut video = std::mem::take(&mut self.videos[number]);
+        if video.size != size {
             return None;
         }
+        let shown = if new.begins {
+            self.begin(&mut video, part, shows, areas, new)
+        } else {
+            self.go_on(&mut video, part, shows, areas, new)
+        };
+        self.videos[number] = video;
+        shown
+    }
+
+    /// Finds a decoder that takes the first picture. A driver may refuse the size, or
+    /// have too many videos already.
+    fn begin(
+        &mut self,
+        video: &mut Video,
+        part: Area,
+        shows: Shows,
+        areas: &[Area],
+        new: &stream::Video<&[u8]>,
+    ) -> Option<Vec<Area>> {
+        let places = (self.places)(new.codec, video.size);
+        for place in places {
+            if *place == Place::Gpu && self.lost_gpu {
+                continue;
+            }
+            let Some(mut decoder) = (self.open)(new.codec, *place) else {
+                continue;
+            };
+            video.waiting = [areas.to_vec()].into();
+            let Ok(decoded) = whole(&mut *decoder, new.data, part) else {
+                info!(size = ?video.size, "this could not decode it: {}", decoder.name());
+                continue;
+            };
+            let shown = match decoded {
+                Some(picture) => Some(self.show(&picture, part, shows, video)),
+                None => {
+                    video.late = 1;
+                    None
+                }
+            };
+            info!(size = ?video.size, "decodes {}", decoder.name());
+            video.decoder = Some((*place, decoder));
+            if places.first() != Some(place) && new.codec != Codec::H264 {
+                // The host has chosen it because of the graphics card.
+                self.renew = Some(Some(new.codec));
+            }
+            return shown;
+        }
+        warn!(codec = %new.codec, "nothing could decode a video");
+        if new.codec != Codec::H264 {
+            self.renew = Some(Some(new.codec));
+        }
+        None
+    }
+
+    fn go_on(
+        &mut self,
+        video: &mut Video,
+        part: Area,
+        shows: Shows,
+        areas: &[Area],
+        new: &stream::Video<&[u8]>,
+    ) -> Option<Vec<Area>> {
+        let (place, mut decoder) = video.decoder.take()?;
+        video.waiting.push_back(areas.to_vec());
+        let most = stream::REPEATS as usize;
+        let shown = match whole(&mut *decoder, new.data, part) {
+            Ok(Some(picture)) => Some(self.show(&picture, part, shows, video)),
+            Ok(None) if video.waiting.len() <= most => {
+                video.late = (video.late + 1).min(most);
+                None
+            }
+            Ok(None) | Err(Broken) => {
+                warn!("could not go on with {}", decoder.name());
+                if place == Place::Gpu {
+                    self.lost_gpu = true;
+                    // The CPU may be too slow for the others.
+                    self.renew = Some(Some(new.codec).filter(|it| *it != Codec::H264));
+                } else if self.renewed < MOST_RENEWED {
+                    self.renewed += 1;
+                    self.renew = Some(None);
+                } else {
+                    // If it goes on after all, everything in it is new.
+                    video.waiting = [vec![part]].into();
+                    video.decoder = Some((place, decoder));
+                }
+                return None;
+            }
+        };
+        video.decoder = Some((place, decoder));
+        shown
+    }
+
+    /// Puts a picture on the canvas. Returns the areas that it has.
+    fn show(
+        &self,
+        picture: &video::Picture<'_>,
+        part: Area,
+        shows: Shows,
+        Video { waiting, late, .. }: &mut Video,
+    ) -> Vec<Area> {
+        let [left, top, width, height] = part.map(usize::from);
         // It is not known which of them this is. The last ones are drawn again later.
         let mut new = Vec::new();
         for area in waiting.iter().flatten() {
@@ -198,7 +327,7 @@ impl Contents {
                 return;
             }
             let converted = match shows {
-                Shows::Colors => convert(&video, width, first, last - first),
+                Shows::Colors => convert(picture, width, first, last - first),
                 Shows::Opacity => Some(Vec::new()),
             };
             let Some(converted) = converted else {
@@ -216,7 +345,7 @@ impl Contents {
                             to.copy_from_slice(&converted[from]);
                         }
                         Shows::Opacity => {
-                            let (brightness, stride) = video.brightness;
+                            let (brightness, stride) = picture.brightness;
                             let start = row * stride;
                             let from = start + columns.start..start + columns.end;
                             shine_through(to, &brightness[from]);
@@ -225,7 +354,7 @@ impl Contents {
                 }
             }
         });
-        Some(new)
+        new
     }
 }
 
@@ -332,6 +461,110 @@ mod tests {
         }
     }
 
+    /// Works, or fails from the picture with this number on.
+    struct Fake {
+        place: Place,
+        fails_at: u8,
+        plane: Vec<u8>,
+    }
+
+    impl Decode for Fake {
+        fn name(&self) -> String {
+            format!("{:?}", self.place)
+        }
+
+        fn decode(&mut self, data: &[u8]) -> Result<Option<video::Picture<'_>>, Broken> {
+            if data[0] >= self.fails_at {
+                return Err(Broken);
+            }
+            Ok(Some(video::Picture {
+                size: (192, 192),
+                brightness: (&self.plane, 192),
+                colors: Colors::Mixed((&self.plane, 192)),
+            }))
+        }
+    }
+
+    fn fake(place: Place, fails_at: u8) -> Option<Box<dyn Decode>> {
+        Some(Box::new(Fake {
+            place,
+            fails_at,
+            plane: vec![128; 192 * 192],
+        }))
+    }
+
+    /// A decoder with a graphics card begins, and then breaks with picture 2.
+    fn that_breaks() -> Contents {
+        Contents::new(
+            |_, _| &[Place::Gpu, Place::Cpu],
+            |_, place| fake(place, if place == Place::Gpu { 2 } else { 9 }),
+        )
+    }
+
+    fn take(contents: &mut Contents, codec: Codec, number: u8, begins: bool) -> bool {
+        let picture = Picture {
+            frame: number.into(),
+            size: (100, 100),
+            areas: vec![[0, 0, 100, 100]],
+        };
+        let data = &[number][..];
+        let video = stream::Video {
+            codec,
+            begins,
+            data,
+        };
+        !contents.take(&picture, &[video]).is_empty()
+    }
+
+    #[test]
+    fn a_graphics_card_that_is_lost_leaves_the_cpu() {
+        for (codec, renew) in [(Codec::H264, None), (Codec::Hevc, Some(Codec::Hevc))] {
+            let mut contents = that_breaks();
+            assert!(take(&mut contents, codec, 0, true));
+            assert!(take(&mut contents, codec, 1, false));
+            assert_eq!(contents.renew, None);
+            assert!(!take(&mut contents, codec, 2, false));
+            assert_eq!(contents.renew.take(), Some(renew));
+            // These were on the way.
+            assert!(!take(&mut contents, codec, 3, false));
+            assert_eq!(contents.renew, None, "it asks only once");
+            assert!(take(&mut contents, Codec::H264, 4, true));
+            assert!(take(&mut contents, Codec::H264, 5, false));
+            assert_eq!(contents.renew, None);
+        }
+    }
+
+    #[test]
+    fn a_graphics_card_that_refuses_a_video_leaves_the_cpu() {
+        for (codec, renew) in [(Codec::H264, None), (Codec::Av1, Some(Some(Codec::Av1)))] {
+            let mut contents = that_breaks();
+            // The CPU shows it at once, but may be too slow for a newer codec.
+            assert!(take(&mut contents, codec, 3, true));
+            assert_eq!(contents.renew.take(), renew);
+        }
+    }
+
+    #[test]
+    fn a_codec_that_nothing_decodes_is_given_up() {
+        let mut contents = Contents::new(|_, _| &[Place::Cpu], |_, _| None);
+        assert!(!take(&mut contents, Codec::Hevc, 0, true));
+        assert_eq!(contents.renew.take(), Some(Some(Codec::Hevc)));
+        // There is nothing else to ask for.
+        assert!(!take(&mut contents, Codec::H264, 0, true));
+        assert_eq!(contents.renew, None);
+    }
+
+    #[test]
+    fn a_broken_video_begins_again_but_not_for_ever() {
+        let mut contents = Contents::new(|_, _| &[Place::Cpu], |_, place| fake(place, 1));
+        for round in 0..5 {
+            assert!(take(&mut contents, Codec::H264, 0, true));
+            assert!(!take(&mut contents, Codec::H264, 1, false));
+            let asks = contents.renew.take() == Some(None);
+            assert_eq!(asks, round < MOST_RENEWED);
+        }
+    }
+
     #[test]
     fn a_new_size_keeps_what_was_there() {
         let mut contents = Contents::default();
@@ -359,7 +592,7 @@ mod tests {
 
     #[test]
     fn broken_pictures_are_refused() {
-        let mut contents = Contents::default();
+        let mut contents = Contents::new(|_, _| &[Place::Cpu], decoders::open);
         let picture = Picture {
             frame: 1,
             size: (4, 4),

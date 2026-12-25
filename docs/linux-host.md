@@ -98,7 +98,7 @@ You can also do this, and pair, on the page **This computer** of
 
 ## Choose the video encoder
 
-Roamer's own viewer gets everything as H.264, and FreeRDP gets videos and games that way.
+Roamer's own viewer gets everything as video, and FreeRDP gets videos and games that way.
 By default the agent takes the first encoder that works on this computer. To see all of
 them, and to choose another one:
 
@@ -116,6 +116,25 @@ roamer agent encoder auto              # back to the default
 
 With Roamer's own viewer, the CPU always encodes windows below 640x480 pixels, and what
 shines through. GPUs encode only a few videos at the same time.
+
+### HEVC and AV1
+
+These newer codecs show the same with fewer bits, so a game looks better on a slow network.
+Only a GPU encodes them here, and `roamer agent encoder` says which it has. FreeRDP gets
+H.264 only.
+
+By default, Roamer's own viewer gets the best codec that both computers do fast enough.
+For that, the viewer decodes a picture of each when it starts. With VAAPI this is HEVC, and
+with NVENC it is AV1. A client that does not decode it with its graphics card gets H.264,
+and so does a Windows client for now. To choose one yourself:
+
+```sh
+roamer agent encoder --codec hevc      # or h264, av1
+roamer agent encoder --codec automatic # back to the default
+```
+
+A client that cannot decode the chosen codec at all gets H.264 as well. The log of the
+session says what a client gets, and why.
 
 The choice counts for apps that start from now on. You can also make it on the page
 **This computer** of [the window](using.md#the-gui). If the chosen encoder
@@ -140,8 +159,9 @@ roamer agent encoder --reset                                      # back to the 
 
 | Setting | Default | What it does |
 |---|---|---|
+| `--codec` | `automatic` | `h264`, `hevc` or `av1`. See [above](#hevc-and-av1) |
 | `--rate-control` | `quality` | `quality` gives every picture the bits that it needs, but with a GPU no more than `--max-bitrate`. `constant` and `variable` keep to a bitrate |
-| `--qp` | 23 | The quality, from 1 to 51. Lower looks better and takes more bits |
+| `--qp` | 23 | The quality, from 1 to 51 for each codec. Lower looks better and takes more bits |
 | `--bitrate` | 20000 | In kbit/s, for each window |
 | `--max-bitrate` | 30000 | In kbit/s, for `quality` and `variable`. The CPU keeps to it only for `variable` |
 | `--buffer` | 100 | In milliseconds. How long a picture may go over the bitrate |
@@ -149,22 +169,24 @@ roamer agent encoder --reset                                      # back to the 
 | `--preset` | `automatic` | From `slowest` to `fastest`. Automatic is `faster` with NVENC, `fastest` with x264, and what the driver takes with VAAPI |
 | `--b-frames` | 0 | From 0 to 4. See below |
 | `--keyframe-interval` | 0 | In pictures. With 0 only the first one is a keyframe |
-| `--profile` | `automatic` | `baseline`, `main` or `high` |
-| `--coder` | `automatic` | `cabac` takes fewer bits, `cavlc` less work |
+| `--profile` | `automatic` | `baseline`, `main` or `high`, for H.264 |
+| `--coder` | `automatic` | For H.264. `cabac` takes fewer bits, `cavlc` less work |
 | `--references` | 0 | How many older pictures a new one can build on, up to 16 |
 | `--adaptive-quantization` | `automatic` | `on` gives more bits to flat areas. Not with VAAPI, and with x264 only for a bitrate |
 | `--lookahead` | 0 | In pictures, up to 32, for a bitrate. Not with VAAPI |
 | `--threads` | 0 | For each window, if the CPU encodes |
 | `--options` | | Any other option of the encoder in FFmpeg, for example `--options "multipass=qres temporal-aq=1"` with `nvenc` |
 
-`ffmpeg -h encoder=h264_nvenc`, `h264_vaapi` or `libx264` lists what `--options` can have.
-The names differ, so choose the encoder as well.
+`ffmpeg -h encoder=h264_nvenc`, `hevc_vaapi` or `libx264` lists what `--options` can have.
+The names differ, so choose the encoder as well. A codec whose encoder lacks such an option
+is not used.
 
 **B-frames and lookahead add delay**, because the encoder waits for later pictures. With
 x264, everything is seen at least as many pictures later as there are B-frames, and
-lookahead adds its own number. NVENC makes B-frames without that delay, but its lookahead
-costs 5 pictures more than its number. A GPU without B-frames ignores the setting. FreeRDP
-cannot show pictures that come later, so both count only for Roamer's own protocol.
+lookahead adds its own number. NVENC makes B-frames without that delay, but not for HEVC,
+and its lookahead costs 5 pictures more than its number. A GPU without B-frames ignores the
+setting. FreeRDP cannot show pictures that come later, so both count only for Roamer's own
+protocol.
 
 All of this counts for apps that start from now on. The same settings are on the page
 **This computer** of [the window](using.md#the-gui), behind **Settings**. If an

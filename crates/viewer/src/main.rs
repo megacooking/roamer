@@ -10,6 +10,8 @@
 #[cfg(any(target_os = "linux", windows))]
 mod contents;
 #[cfg(any(target_os = "linux", windows))]
+mod decoders;
+#[cfg(any(target_os = "linux", windows))]
 mod decoding;
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]
@@ -43,6 +45,8 @@ fn main() -> anyhow::Result<()> {
     enum Action {
         /// See whether this desktop can show the windows.
         Check,
+        /// Test the decoders, and list the ones that work.
+        Decoders,
         /// Show the session that comes through the standard input.
         Show {
             /// The desktop finds the icon with it.
@@ -63,6 +67,10 @@ fn main() -> anyhow::Result<()> {
     }));
     match action {
         Action::Check => desktop::check(),
+        Action::Decoders => {
+            decoders::test();
+            Ok(())
+        }
         Action::Show { app } => desktop::show(app),
     }
 }

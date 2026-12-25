@@ -21,6 +21,7 @@ use anyhow::Context;
 use roamer_protocol::{
     pipe::{Gone, Out, Pipe},
     stream::{self, Area, Content, Edge, FRAME_COLOR, FRAME_WIDTH, Hello, Mode, Screen, ToHost},
+    video::Codec,
 };
 use roamer_windows_desktop::{clipboard::Clipboard, h264};
 use tracing::{debug, warn};
@@ -29,11 +30,12 @@ use self::native::{Helper, Pointer, Refreshes, Spec};
 pub use self::sound::Playing;
 use crate::{
     contents::{Canvas, lock},
+    decoders::{Place, decoders},
     decoding::{Decoding, Made},
     pacing::Pacing,
     session::{Asked, Desktop, Showing, Wanted, announce, toplevel_of},
     speakers::Speakers,
-    video::{Colors, Picture as Decoded},
+    video::{Broken, Colors, Decode, Picture as Decoded},
 };
 
 /// How long an app may wait here for what it pastes.
@@ -49,18 +51,27 @@ const LARGEST: i32 = 16384;
 pub struct Decoder(h264::Decoder);
 
 impl Decoder {
-    pub fn new() -> Option<Self> {
-        h264::Decoder::new().map(Self)
+    pub fn new(codec: Codec, place: Place) -> Option<Self> {
+        let is_known = (codec, place) == (Codec::H264, Place::Cpu);
+        is_known.then(h264::Decoder::new).flatten().map(Self)
     }
+}
 
-    pub fn decode(&mut self, data: &[u8]) -> Option<Decoded<'_>> {
-        let picture = self.0.decode(data)?;
+impl Decode for Decoder {
+    fn decode(&mut self, data: &[u8]) -> Result<Option<Decoded<'_>>, Broken> {
+        let Some(picture) = self.0.decode(data) else {
+            return Ok(None);
+        };
         let [brightness, colors] = picture.planes.map(|plane| (plane, picture.stride));
-        Some(Decoded {
+        Ok(Some(Decoded {
             size: picture.size,
             brightness,
             colors: Colors::Mixed(colors),
-        })
+        }))
+    }
+
+    fn name(&self) -> String {
+        "H.264 on the CPU".into()
     }
 }
 
@@ -251,7 +262,7 @@ thread_local! {
 /// Whether this desktop can show the windows.
 pub fn check() -> anyhow::Result<()> {
     Helper::new().context("there is no desktop")?;
-    let decoder = Decoder::new().map(drop);
+    let decoder = Decoder::new(Codec::H264, Place::Cpu).map(drop);
     decoder.context("it shows apps as video, which needs the Media Feature Pack of Windows")
 }
 
@@ -295,7 +306,7 @@ pub fn show(app: String) -> anyhow::Result<()> {
         keyboard_layout: native::keyboard_layout(),
         frames: true,
         screens: app.screens.clone(),
-        decoders: Vec::new(),
+        decoders: decoders().told(),
     };
     let has_clipboard = app.clipboard.is_some();
     app.hello(hello, has_clipboard);

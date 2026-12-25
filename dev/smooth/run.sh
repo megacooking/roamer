@@ -12,6 +12,9 @@
 #   RUNS=5              how often. It takes the ways in turn
 #   SECONDS_LONG=40     how long each time
 #   ENCODER=vaapi ENCODER_SETTINGS='--b-frames 2'    as for `roamer agent encoder`
+#   CLIENT_OPTIONS='--user root --gpu --setenv ROAMER_DECODER=gpu'
+#                       for the client's dev/container/run.sh. Without --gpu, the CPU decodes.
+#                       Its image has no driver of Intel for that
 #   GAME=wayland        and not through Xwayland
 #   MOUSE=250           how often the mouse moves in a second
 #   STILL=1             a game whose picture stands still, except for the number
@@ -44,7 +47,8 @@ run() {
 		host sh /smooth/host.sh > "$share/host.log" 2>&1 &
 	host_side=$!
 	for _ in $(seq 100); do [ -s "$share/code" ] && break; sleep 0.1; done
-	timeout 170 dev/container/run.sh "${common[@]}" --setenv XDG_STATE_HOME=/tmp/state \
+	# shellcheck disable=SC2086 # These are several words.
+	timeout 170 dev/container/run.sh ${CLIENT_OPTIONS:-} "${common[@]}" --setenv XDG_STATE_HOME=/tmp/state \
 		--setenv RUST_LOG=warn,roamer=debug --setenv "ROAMER_LOG=${VIEWER_LOG:-info,roamer_viewer::session=trace}" \
 		--setenv "SECONDS_LONG=${SECONDS_LONG:-40}" --setenv "MOUSE=${MOUSE:-250}" ${SHOT:+--setenv SHOT=1} \
 		client python3 /smooth/client.py > "$share/client.log" 2>&1 || status=$?
