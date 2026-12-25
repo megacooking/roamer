@@ -129,8 +129,9 @@ codecs its GPU has.
 2. Run it again after `$env:ROAMER_DECODER = 'gpu'`. **There is a line for `h264 gpu`, too.**
    Then run `$env:ROAMER_DECODER = $null`.
 3. Set `$env:RUST_LOG = 'roamer_core=debug'` and `$env:ROAMER_LOG = 'info'`, and launch the
-   game with nothing changed on the host. **The log says `decodes H.264 on the CPU`, and the game is as smooth as
-   before.** Play for a minute, and note how it feels. This is what the others have to reach.
+   game with nothing changed on the host. **The log says `decodes H.264 on the CPU`, and
+   the game is as smooth as before.** Play for a minute, and note how it feels. This is what
+   the others have to reach.
 4. On the host, run `roamer agent encoder --codec hevc`. End the game and launch it again.
    **The log says `decodes HEVC on the graphics card, with Direct3D`.** Look at the colors
    next to those on the host, turn around fast with the mouse, and play for five minutes.

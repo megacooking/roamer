@@ -136,6 +136,22 @@ roamer agent encoder --codec automatic # back to the default
 A client that cannot decode the chosen codec at all gets H.264 as well. The log of the
 session says what a client gets, and why.
 
+We measured this with an Intel GPU and an NVIDIA RTX 40, in 1080p at 60 Hz. The bits are those
+that a codec saves for the same picture (SSIM), against H.264 of the same encoder, and
+the other numbers are from [dev/smooth/run.sh](../dev/smooth/run.sh) without delays in the
+network, where the graphics card decodes. A `*` marks what Roamer takes by default.
+
+| Encoder and codec | Bits saved, game | Bits saved, text | New pictures per second | Time to encode |
+|---|---|---|---|---|
+| VAAPI, H.264 | | | 60.1 | 7.2 ms |
+| VAAPI, HEVC `*` | 34 % | 61 % | 60.1 | 6.6 ms |
+| NVENC, H.264 | | | 58.9 | 15.7 ms |
+| NVENC, HEVC | 23 % | 15 % | 57.8 | 16.5 ms |
+| NVENC, AV1 `*` | 24 % | 49 % | 59.4 | 14.0 ms |
+
+The same NVIDIA GPU also decoded in the rows with NVENC. If something else decodes, H.264
+and AV1 reach 60.1, and HEVC 59.1. So HEVC with NVENC is there for those who choose it.
+
 The choice counts for apps that start from now on. You can also make it on the page
 **This computer** of [the window](using.md#the-gui). If the chosen encoder
 stops working, for example after a driver update, apps use the next one that works.
