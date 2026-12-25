@@ -27,7 +27,8 @@ cargo test
 ```
 
 These commands leave out `roamer-compositor` and `roamer-gui`, because they need
-more packages. Add `-p roamer-gui` for the window.
+more packages. Add `-p roamer-gui` for the window. On Linux, the tests of the viewer
+decode video, so they need the libavcodec of FFmpeg 5 to 9.
 
 The end-to-end test runs real apps in two containers, and never on your own desktop.
 The Wayland desktop in it is [dev/desk](../dev/desk), which is only for these tests. The
