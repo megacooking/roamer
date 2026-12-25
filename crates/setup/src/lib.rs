@@ -4,6 +4,7 @@
 //! one. Nothing here needs an administrator.
 
 mod files;
+mod shortcuts;
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(not(windows), path = "linux.rs")]
 mod system;
@@ -14,6 +15,9 @@ use std::{
 };
 
 pub use files::{copy, is_same, take_away};
+pub use shortcuts::Shortcuts;
+#[cfg(windows)]
+pub use system::{Shortcut, ShortcutReader};
 #[cfg(not(windows))]
 pub use system::{has, install_command};
 
@@ -228,13 +232,15 @@ pub fn is_in_menu() -> bool {
     Programs::for_user().is_ok_and(|programs| system::is_in_menu(&programs))
 }
 
-/// Removes the programs. The paired computers and their keys stay.
+/// Removes the programs, and the apps of other computers from the menu, which would start
+/// nothing without them. The paired computers and their keys stay.
 pub fn undo() -> io::Result<()> {
     if system::is_host() {
         let text = "other computers can still use the apps of this one. Undo that first";
         return Err(io::Error::other(text));
     }
     let programs = Programs::for_user()?;
+    Shortcuts::for_user()?.remove_all()?;
     system::remove_from_menu(&programs)?;
     programs.remove()?;
     if cfg!(windows) {

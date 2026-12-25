@@ -37,8 +37,14 @@ fn menu() -> io::Result<[PathBuf; 2]> {
 
 /// The desktop may not look for programs in the user's own place.
 fn entry(program: &Path) -> String {
-    let mut quoted = String::new();
-    for character in program.to_string_lossy().chars() {
+    let program = quoted(&program.to_string_lossy());
+    ENTRY.replace("Exec=roamer-gui", &format!("Exec={program}"))
+}
+
+/// One argument of a command in an entry, by the rules of the Desktop Entry Specification.
+pub fn quoted(argument: &str) -> String {
+    let mut quoted = String::from('"');
+    for character in argument.chars() {
         match character {
             // The file and the command in it each take one backslash away.
             '\\' => quoted.push_str(r"\\\\"),
@@ -50,7 +56,8 @@ fn entry(program: &Path) -> String {
             other => quoted.push(other),
         }
     }
-    ENTRY.replace("Exec=roamer-gui", &format!("Exec=\"{quoted}\""))
+    quoted.push('"');
+    quoted
 }
 
 pub fn is_in_menu(programs: &Programs) -> bool {
@@ -76,6 +83,58 @@ pub fn remove_from_menu(_: &Programs) -> io::Result<()> {
     let files = menu()?;
     files.iter().try_for_each(|file| crate::take_away(file))
 }
+
+// ---- The apps of other computers ----
+
+/// The entry says with this that Roamer has made it, and for what.
+const MARK: &str = "X-Roamer-App=";
+
+pub fn shortcuts() -> io::Result<PathBuf> {
+    Ok(base()?.data_local_dir().join("applications"))
+}
+
+/// A line break ends the command, whatever is before it.
+pub fn cannot_be_passed(character: char) -> bool {
+    character.is_control()
+}
+
+/// Desktops remember an entry by the name of its file, which allows only a few characters.
+#[expect(clippy::unnecessary_wraps, reason = "Windows does not take every name")]
+pub fn new_file(directory: &Path, _: &str) -> io::Result<PathBuf> {
+    Ok(directory.join(format!("{PREFIX}{:016x}.desktop", rand::random::<u64>())))
+}
+
+const PREFIX: &str = "roamer-app-";
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Windows needs more than files for this"
+)]
+pub fn read_shortcuts(files: Vec<PathBuf>) -> io::Result<Vec<(PathBuf, String)>> {
+    let read = |file: PathBuf| {
+        let name = file.file_name()?.to_str()?;
+        if !name.starts_with(PREFIX) {
+            return None;
+        }
+        let entry = fs::read_to_string(&file).ok()?;
+        let mark = entry.lines().find_map(|line| line.strip_prefix(MARK))?;
+        Some((file, mark.to_owned()))
+    };
+    Ok(files.into_iter().filter_map(read).collect())
+}
+
+pub fn write_shortcut(file: &Path, program: &Path, arguments: &str, label: &str) -> io::Result<()> {
+    let program = quoted(&program.to_string_lossy());
+    let label = label.replace('\\', r"\\");
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName={label}\nExec={program} {arguments}\n\
+         Icon=roamer\nCategories=Network;RemoteAccess;\n{MARK}{arguments}\n"
+    );
+    fs::write(file, entry)
+}
+
+/// The directory belongs to all programs.
+pub fn tidy_up(_: &Path) {}
 
 /// Whether the service of the agent needs the programs, too.
 pub fn is_host() -> bool {

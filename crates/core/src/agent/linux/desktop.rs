@@ -179,6 +179,8 @@ fn split_exec(exec: &str, icon: Option<&str>, name: &str, path: &Path) -> Option
 
 #[cfg(test)]
 mod tests {
+    use roamer_setup::Shortcuts;
+
     use super::*;
 
     fn split(exec: &str) -> Option<Vec<String>> {
@@ -227,6 +229,39 @@ mod tests {
             "", "  ", "%U", "\"app", "app %z", "app %", "app \\", "\"\" x",
         ] {
             assert_eq!(split(bad), None, "{bad:?}");
+        }
+    }
+
+    /// These entries are for desktops, and this reads them as a desktop does.
+    #[test]
+    fn an_app_of_another_computer_cannot_change_its_entry() {
+        let place = tempfile::tempdir().unwrap();
+        let program = place.path().join("a $b \"c% `d` \\e");
+        fs::write(&program, "").unwrap();
+        let menu = place.path().join("menu");
+        let shortcuts = Shortcuts::to(menu.clone(), program.clone());
+        let names = [
+            "box",
+            r"my box \",
+            "--state=/evil",
+            "--",
+            "a\" ; touch /evil; \"",
+            "$HOME `id` $(id) %f %U %% %c",
+            r#"\" \\" \n \s"#,
+            "it's",
+        ];
+        for (number, host) in names.iter().enumerate() {
+            let app = names[names.len() - 1 - number].replace(['\\', '/'], "|");
+            let name = format!("{host}\nExec=evil\n[Desktop Action x]\n");
+            shortcuts.add(host, &app, &name).unwrap();
+            let found = find(std::slice::from_ref(&menu));
+            let [(_, launcher)] = &found.iter().collect::<Vec<_>>()[..] else {
+                panic!("{found:?}");
+            };
+            let program = program.to_str().unwrap();
+            assert_eq!(launcher.command, [program, "launch", "--", host, &app]);
+            shortcuts.remove(host, &app).unwrap();
+            assert!(find(std::slice::from_ref(&menu)).is_empty());
         }
     }
 

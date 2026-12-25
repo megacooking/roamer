@@ -16,7 +16,7 @@ Read [architecture.md](docs/architecture.md) before you change how parts work to
 | `crates/windows-host` | The windows of apps on a Windows desktop, for `stream` |
 | `crates/viewer` | Shows `stream`. Only talks through its standard input and output |
 | `crates/windows-desktop` | What `windows-host` and `viewer` share about Windows |
-| `crates/setup` | Copies the programs to their place, and undoes that |
+| `crates/setup` | Copies the programs to their place, puts apps of hosts into the menu, and undoes both |
 | `crates/cli`, `crates/gui` | The command `roamer` and the window. Logic that both need goes into `core` |
 | `dev/desk` | A Wayland desktop, only for the tests. Never shipped |
 

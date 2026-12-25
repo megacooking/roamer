@@ -4,7 +4,7 @@
 use std::{
     ffi::OsString,
     io,
-    os::windows::ffi::{OsStrExt, OsStringExt},
+    os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
     ptr, slice,
 };
@@ -17,21 +17,17 @@ use windows::{
             CertEnumCertificatesInStore, CertGetCertificateContextProperty, CertOpenStore,
         },
         System::{
-            Com::{
-                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-                CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
-            },
+            Com::CoTaskMemFree,
             RemoteDesktop::{
                 WTS_SESSION_INFO_1W, WTSActive, WTSEnumerateSessionsExW, WTSFreeMemoryExW,
                 WTSLogoffSession, WTSTypeSessionInfoLevel1,
             },
         },
         UI::Shell::{
-            FOLDERID_ProgramFiles, FOLDERID_System, IShellLinkDataList, IShellLinkW,
-            KF_FLAG_DEFAULT, SHGetKnownFolderPath, SLDF_HAS_DARWINID, ShellLink,
+            FOLDERID_ProgramFiles, FOLDERID_System, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
         },
     },
-    core::{GUID, HSTRING, Interface, PCWSTR, PWSTR},
+    core::{GUID, HSTRING, PWSTR},
 };
 
 use super::account::Account;
@@ -129,64 +125,6 @@ pub fn sign_out(session: u32) -> io::Result<()> {
     // SAFETY: takes no pointers. No handle means this computer.
     unsafe { WTSLogoffSession(None, session, true) }?;
     Ok(())
-}
-
-pub struct Shortcut {
-    pub target: PathBuf,
-    pub arguments: String,
-}
-
-/// Reads shortcuts. COM belongs to one thread, so this cannot leave it.
-pub struct ShortcutReader(#[expect(dead_code, reason = "keeps this on one thread")] *const ());
-
-impl Drop for ShortcutReader {
-    fn drop(&mut self) {
-        // SAFETY: made only after a successful CoInitializeEx on this thread, and
-        // `read` keeps nothing that came from COM.
-        unsafe { CoUninitialize() }
-    }
-}
-
-impl ShortcutReader {
-    pub fn new() -> io::Result<Self> {
-        // SAFETY: dropping this ends it again, on the same thread.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
-        Ok(Self(ptr::null()))
-    }
-
-    pub fn read(&self, path: &Path) -> io::Result<Shortcut> {
-        // SAFETY: COM is ready on this thread for as long as `self` lives.
-        let link: IShellLinkW =
-            unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }?;
-        let file: IPersistFile = link.cast()?;
-        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-        // SAFETY: `path` ends with a zero and lives long enough.
-        unsafe { file.Load(PCWSTR(path.as_ptr()), STGM_READ) }?;
-        // Some installers make shortcuts that name a product instead of a program.
-        // Their path is only the file with the icon.
-        // SAFETY: takes no pointers from here.
-        let flags = unsafe { link.cast::<IShellLinkDataList>()?.GetFlags() }?;
-        if flags & SLDF_HAS_DARWINID.0 as u32 != 0 {
-            return Err(io::Error::other("it belongs to Windows Installer"));
-        }
-        // The longest path that Windows allows, and the longest command line.
-        let mut target = vec![0; 32_768];
-        let mut arguments = vec![0; 32_768];
-        // SAFETY: the buffers are as long as their slices say. The file data is optional.
-        unsafe {
-            link.GetPath(&mut target, ptr::null_mut(), 0)?;
-            link.GetArguments(&mut arguments)?;
-        }
-        Ok(Shortcut {
-            target: PathBuf::from(until_zero(&target)),
-            arguments: until_zero(&arguments),
-        })
-    }
-}
-
-fn until_zero(text: &[u16]) -> String {
-    let end = text.iter().position(|unit| *unit == 0);
-    String::from_utf16_lossy(&text[..end.unwrap_or(text.len())])
 }
 
 /// Where Windows has a folder. Not from the environment, because every program of a user

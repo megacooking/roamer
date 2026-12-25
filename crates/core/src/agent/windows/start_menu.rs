@@ -9,10 +9,9 @@ use std::{
 };
 
 use roamer_protocol::message::{App, AppId};
+use roamer_setup::{Shortcut, ShortcutReader};
 use sha2::{Digest, Sha256};
 use tracing::debug;
-
-use super::system::{Shortcut, ShortcutReader};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launcher {
