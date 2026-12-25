@@ -22,7 +22,9 @@ use smithay::{
     },
     utils::{Logical, Point, Rectangle, Size},
     wayland::{
-        compositor::{TraversalAction, with_states, with_surface_tree_upward},
+        compositor::{
+            SurfaceAttributes, SurfaceData, TraversalAction, with_states, with_surface_tree_upward,
+        },
         shell::xdg::{PopupSurface, SurfaceCachedState, ToplevelSurface},
     },
     xwayland::X11Surface,
@@ -90,6 +92,8 @@ pub struct Window {
     presented_bar: Option<TitleBar>,
     /// Something was committed since the last frame.
     pub changed: bool,
+    /// How many times the app waits to be asked to draw.
+    pub waiting: usize,
     /// The presenter still works on a frame.
     pub busy: bool,
     pub pace: Pace,
@@ -131,6 +135,7 @@ impl Window {
             presented: HashMap::new(),
             presented_bar: None,
             changed: false,
+            waiting: 0,
             busy: false,
             pace: Pace::default(),
             replaced: Replaced::default(),
@@ -327,24 +332,56 @@ impl Window {
         self.changed = true;
     }
 
+    /// Where the surface begins that everything else is in.
+    fn origin(&self) -> Point<i32, Logical> {
+        Point::from((0, self.bar_height())) - self.geometry().loc
+    }
+
+    /// Whether the app has drawn something since the last frame, or waits to be asked for
+    /// more since it was here the last time.
+    ///
+    /// A commit can be about neither. Xwayland makes one each time that a game puts the
+    /// pointer back into the middle. If that counted as a picture, the game would have to
+    /// wait for its next one as long as the mouse moves.
+    pub fn has_news(&mut self) -> bool {
+        let Some(surface) = self.surface() else {
+            return false;
+        };
+        let (mut is_new, mut shown, mut waiting) = (false, 0, 0);
+        with_surface_tree_upward(
+            &surface,
+            self.origin(),
+            into_children,
+            |surface, states, parent| {
+                let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+                waiting += attributes.current().frame_callbacks.len();
+                let data = states.data_map.get::<RendererSurfaceStateUserData>();
+                let Some(state) = data.and_then(|data| data.lock().ok()) else {
+                    return;
+                };
+                let Some(view) = state.view().filter(|_| state.buffer().is_some()) else {
+                    return;
+                };
+                shown += 1;
+                let area = Rectangle::new(*parent + view.offset, view.dst);
+                let now = (state.current_commit(), area);
+                is_new |= self.presented.get(&surface.id()) != Some(&now);
+            },
+            |_, _, _| true,
+        );
+        is_new |= shown != self.presented.len() || self.title_bar() != self.presented_bar;
+        is_new | (waiting > std::mem::replace(&mut self.waiting, waiting))
+    }
+
     /// Collects what is new since the last frame.
     pub fn frame(&mut self) -> Option<Frame> {
-        let bar = Point::from((0, self.bar_height()));
-        let start = bar - self.geometry().loc;
         let mut layers = Vec::new();
         let mut damage = Vec::new();
         let mut presented = HashMap::with_capacity(self.presented.len());
         with_surface_tree_upward(
             &self.surface()?,
-            start,
-            |_, states, parent: &Point<i32, Logical>| {
-                let data = states.data_map.get::<RendererSurfaceStateUserData>();
-                let view = data.and_then(|data| data.lock().ok()?.view());
-                match view {
-                    Some(view) => TraversalAction::DoChildren(*parent + view.offset),
-                    None => TraversalAction::SkipChildren,
-                }
-            },
+            self.origin(),
+            into_children,
             |surface, states, parent| {
                 let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() else {
                     return;
@@ -654,6 +691,20 @@ fn onto_border(
         shift(position.x, whole.loc.x, whole.size.w, size.w),
         shift(position.y, whole.loc.y, whole.size.h, size.h),
     ))
+}
+
+/// Goes on with the surfaces that are in this one, if it shows something.
+fn into_children(
+    _: &WlSurface,
+    states: &SurfaceData,
+    parent: &Point<i32, Logical>,
+) -> TraversalAction<Point<i32, Logical>> {
+    let data = states.data_map.get::<RendererSurfaceStateUserData>();
+    let view = data.and_then(|data| data.lock().ok()?.view());
+    match view {
+        Some(view) => TraversalAction::DoChildren(*parent + view.offset),
+        None => TraversalAction::SkipChildren,
+    }
 }
 
 /// From a part of a surface to where it is in the window.

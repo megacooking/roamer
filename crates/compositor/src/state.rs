@@ -958,6 +958,7 @@ impl State {
                 Some(at) if at > now => later(at),
                 Some(_) => {
                     window.pace.asked(now);
+                    window.waiting = 0;
                     window.replaced = Replaced::default();
                     if let Some(surface) = window.surface() {
                         let (output, always) = (&self.output, Some(Duration::ZERO));
@@ -1021,8 +1022,10 @@ impl State {
             return;
         };
         let window = &mut self.windows[at];
-        window.changed = true;
-        window.pace.drawn(Instant::now());
+        if window.has_news() {
+            window.changed = true;
+            window.pace.drawn(Instant::now());
+        }
         let Some(root) = window.surface() else { return };
         match &window.kind {
             Kind::Toplevel(toplevel) => {

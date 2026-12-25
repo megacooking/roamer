@@ -121,6 +121,7 @@ impl XdgShellHandler for State {
         let id = self.window_of(surface.wl_surface());
         if let Some(window) = id.and_then(|id| self.window_mut(id)) {
             window.title = title.unwrap_or_default();
+            window.changed = true;
         }
     }
 
@@ -129,6 +130,7 @@ impl XdgShellHandler for State {
         let id = self.window_of(surface.wl_surface());
         if let Some(window) = id.and_then(|id| self.window_mut(id)) {
             window.owner = owner.filter(|owner| *owner != window.id);
+            window.changed = true;
         }
     }
 
