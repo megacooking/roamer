@@ -1,5 +1,7 @@
 # Develop Roamer
 
+[AGENTS.md](../AGENTS.md) has the rules for changes, and which tests a change needs.
+
 ## Build
 
 You can also build Roamer. The guides say how to install each part by hand:
