@@ -389,7 +389,8 @@ session counts as ended once the account is signed out, or if nobody connects fo
 10 minutes after a launch.
 
 `close` signs the account out. If it was signed in before the first launch, the
-agent refuses, because other work may be open there.
+agent refuses, because other work may be open there. If no client has connected yet,
+nothing of Roamer runs there. Then the agent only forgets the session.
 
 The certificate of Remote Desktop comes from Windows' certificate store when a
 session is launched or listed. The client gets it over the pinned connection.

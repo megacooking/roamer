@@ -2,7 +2,7 @@
 
 With WINDOWS set, the client is roamer.exe, in the same Wine as the agent.
 """
-import faulthandler, hashlib, os, pty, re, select, shutil, struct, subprocess, time
+import faulthandler, hashlib, os, pty, re, select, shutil, signal, struct, subprocess, time
 
 import wine_host
 from wine_host import HOME, LOG, SERVER, agent, passed, quiet, shortcut, signed_in, until, who, wine
@@ -166,6 +166,18 @@ if WINDOWS:
     os.symlink("/freerdp", f"{STATE}/data/freerdp")
     passed("without FreeRDP it offers to install it, and a failed download does not count")
 
+signed_in("me")
+launch = Roamer("launch", "pc", "notepad")
+until("the question for the login", lambda: launch.read(0.1) and "User name" in launch.text)
+os.kill(launch.pid, signal.SIGKILL)
+os.waitpid(launch.pid, 0)
+session = re.search(r"^(\w+) +Notepad", Roamer("sessions", "pc").end(), re.M).group(1)
+Roamer("close", "pc", session, "--yes").end()
+assert session not in Roamer("sessions", "pc").end()
+assert who() == ["me"]
+passed("closing an app that nobody has connected to only forgets it")
+
+signed_in("somebody")
 launch = Roamer("launch", "pc", "notepad", "--take-over")
 launch.answer("User name", "")
 launch.answer("Password", "wrong")

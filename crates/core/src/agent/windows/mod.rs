@@ -349,7 +349,9 @@ impl Backend for WindowsBackend {
             );
             return Err(BackendError::Failed(text));
         }
-        if let Some(mine) = mine.filter(|_| streamed.is_none() || started.over_rdp) {
+        // Before a client connects over RDP, nothing of ours runs in the session, and who is
+        // signed in did that without us.
+        if let Some(mine) = mine.filter(|_| started.over_rdp) {
             if started.joined {
                 let text = format!(
                     "{} was signed in before Roamer connected, so other work may be open. \
