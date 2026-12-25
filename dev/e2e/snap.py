@@ -280,10 +280,11 @@ def edges(it, run, Shown, passed, code, rdp):
         free = lambda at: is_free(size, middle)(at) and abs(at[0] + 100 - middle[0]) < 5
 
     def drag_back(what):
-        if not (rdp and screen.wine):
+        if not rdp:
             return it.drag(what, middle, free)
         # FreeRDP for Windows takes hold of the window where the pointer is when it hears of the
         # drag. A pointer that is fast by then stays ahead of the window by a step or two.
+        # xfreerdp3 has to know after a second that the drag goes on, or the window jumps back.
         it.press()
         it.creep()
         end = time.time() + 5

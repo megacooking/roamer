@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use ironrdp_rail::{LocalMoveSizePdu, MoveSizeType, RailPdu};
+use ironrdp_rail::{LocalMoveSizePdu, MinMaxInfoPdu, MoveSizeType, RailPdu};
 use smithay::utils::{Logical, Point, Rectangle};
 use tracing::debug;
 
@@ -23,6 +23,9 @@ use crate::{
 /// the window for the first time, xfreerdp3 stops the drag. It nearly always says
 /// by itself that this is done. This is for when it does not.
 const HANDING_OVER: Duration = Duration::from_secs(1);
+/// xfreerdp3 takes a drag for begun once its window manager says where the window is, and
+/// stops it at our end otherwise. Openbox says so only at the end, or when we ask for it.
+const ASKING: Duration = Duration::from_millis(50);
 /// How long the client's window manager may take to move a window. xfreerdp3
 /// begins a drag where the window is, not where it has asked for it to be.
 const APPLYING: Duration = Duration::from_millis(20);
@@ -55,12 +58,19 @@ enum Hand {
     /// We do, until the client has the window where the pointer is.
     Ready,
     /// The client's window manager does, so it can snap the window to an edge.
-    /// We end our part at this time, or else when the button is up.
-    Theirs { end: Option<Instant> },
+    /// xfreerdp3 needs our part to end at some time, and until then to be asked for the
+    /// place of the window. With others it ends when the button is up.
+    Theirs { until: Option<Until> },
     /// The client's window manager still does, and our part has ended. Next the
     /// client says where the window is. If it only says where the pointer is, and
     /// that is not from before this time, the button was already up.
     Ended { stale: Instant },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Until {
+    end: Instant,
+    ask: Instant,
 }
 
 impl Move {
@@ -161,8 +171,17 @@ impl State {
                 self.window_mut(id)?.position.x += 1;
                 return Some(now);
             }
-            Hand::Theirs { end: Some(end) } if end > now => return Some(end),
-            Hand::Theirs { end: Some(_) } => {
+            Hand::Theirs { until: Some(until) } if until.end > now => {
+                if until.ask > now {
+                    return Some(until.ask);
+                }
+                let ask = now + ASKING;
+                let until = Some(Until { ask, ..until });
+                self.handed()?.hand = Hand::Theirs { until };
+                self.ask_for_place(id);
+                return Some(ask);
+            }
+            Hand::Theirs { until: Some(_) } => {
                 self.tell_move(id, None);
                 let change = self.moving.take()?;
                 // The client may not say when it is up.
@@ -176,9 +195,12 @@ impl State {
                 if told.is_none_or(|told| told.shown.area != area) {
                     return None;
                 }
-                let end = link.is_xfreerdp().then(|| now + HANDING_OVER);
+                let until = link.is_xfreerdp().then(|| Until {
+                    end: now + HANDING_OVER,
+                    ask: now + ASKING,
+                });
                 let change = self.handed()?;
-                change.hand = Hand::Theirs { end };
+                change.hand = Hand::Theirs { until };
                 let inside = change.inside;
                 if !link.is_xfreerdp() {
                     // It adds the way of the window to where the button was pressed.
@@ -189,7 +211,7 @@ impl State {
                     told.handed_over();
                 }
                 self.tell_move(id, Some(inside));
-                return end;
+                return until.map(|until| until.ask);
             }
             _ => {}
         }
@@ -233,6 +255,19 @@ impl State {
                 told.resized_by_client(area, Instant::now() + HANDED);
             }
             window.take_area(area, room);
+        }
+    }
+
+    /// Lets the client's window manager say where the window is. New limits for the size do
+    /// that, and these are none. xfreerdp3 takes them in order with the start of a drag, but
+    /// ignores new places.
+    fn ask_for_place(&self, id: u32) {
+        const MAX: i16 = i16::MAX;
+        if let Some(link) = &self.link {
+            link.rail(&RailPdu::MinMaxInfo(MinMaxInfoPdu {
+                window_id: id,
+                values: [MAX, MAX, 0, 0, 1, 1, MAX, MAX],
+            }));
         }
     }
 

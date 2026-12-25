@@ -209,9 +209,10 @@ with its own preview, layouts and settings, and reports where the window is.
 xfreerdp3 reports nothing while a drag goes on that the host has started. So the host
 ends its part as soon as the window manager drags, or after a second. FreeRDP's client
 for Windows needs the drag to go on until the button is up. Windows of a fixed size are
-not handed over. Openbox tells xfreerdp3 only at the end that it moves the window. On a
-busy computer xfreerdp3 can then miss that the drag has begun. If the drag takes longer
-than a second, the window goes back.
+not handed over. xfreerdp3 stops a drag at the host's end if it has not heard from the
+window manager by then, and the window goes back. Openbox says only at the end that it
+moves the window. So until then the host sends limits for the size of the window again and
+again. They limit nothing, but Openbox answers them with the place of the window.
 
 With `--snapping host` the compositor moves the windows itself, and snaps them with its
 own code: to a half of the screen at the left and right edge, to a quarter in a corner,
