@@ -258,8 +258,8 @@ if not WINDOWS:
     until("the viewer in the background to end", lambda: not viewer())
     subprocess.run(["secret-tool", "clear", "service", "Roamer"], check=True)
     signed_in("somebody")
-    gui = Gui("--agent-state", "/tmp/own")
-    gui.click('label:"Launch Notepad"')
+    # As the menu of the desktop starts it. Whoever clicks there has no terminal.
+    gui = Gui("launch", "--", "pc", "notepad")
     gui.wait('label:"Take over"')
     gui.shot("gui-take-over")
     gui.click('label:"Take over"')
@@ -285,7 +285,7 @@ if not WINDOWS:
     gui.close()
     assert gui.process.wait(timeout=10) == 0
     signed_in()
-    passed("the window asks before taking over, and for the password")
+    passed("an app from the menu asks in the window before taking over, and for the password")
 
 Roamer("forget", "pc").end()
 assert not is_saved()

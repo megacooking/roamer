@@ -27,7 +27,7 @@ def run(*arguments, stdin="", ok=True):
     print(f"$ roamer {' '.join(arguments)}\n{text}", end="", flush=True)
     assert (done.returncode == 0) == ok, f"exit status {done.returncode}"
     if WINDOWS and not STREAM and arguments[0] == "pair" and ok:
-        run("backend", "box", "rdp")
+        run("backend", arguments[-1], "rdp")
     return text
 
 
@@ -826,6 +826,19 @@ esac
 """
 
 
+def unpack():
+    """Puts a download into /tmp/download."""
+    os.makedirs("/tmp/download/licenses")
+    names = ["roamer", "roamer-compositor", "roamer-gui", "roamer-viewer"]
+    for name in names:
+        shutil.copy(f"/{'bin-host' if name == 'roamer-compositor' else 'bin-debug'}/{name}", "/tmp/download")
+    with open("/tmp/download/licenses/ROAMER.txt", "w") as file:
+        file.write("text")
+    with open("/tmp/download/private", "w") as file:
+        file.write("not a part of Roamer")
+    return names
+
+
 def setup():
     """The download sets itself up, for both roles, and removes itself again."""
     # The image keeps the real one for the other parts.
@@ -835,14 +848,7 @@ def setup():
         file.write(SYSTEMCTL_WITH_UNITS)
     os.chmod("/tmp/bin/systemctl", 0o755)
     os.environ["PATH"] = f"/tmp/bin:{os.environ['PATH']}"
-    os.makedirs("/tmp/download/licenses")
-    names = ["roamer", "roamer-compositor", "roamer-gui", "roamer-viewer"]
-    for name in names:
-        shutil.copy(f"/{'bin-host' if name == 'roamer-compositor' else 'bin-debug'}/{name}", "/tmp/download")
-    with open("/tmp/download/licenses/ROAMER.txt", "w") as file:
-        file.write("text")
-    with open("/tmp/download/private", "w") as file:
-        file.write("not a part of Roamer")
+    names = unpack()
     bin, entry = f"{home}/.local/bin", f"{home}/.local/share/applications/roamer.desktop"
     unit = f"{home}/.config/systemd/user/roamer-agent.service"
 
@@ -975,6 +981,206 @@ def setup():
     assert setup([], "--yes").returncode == 0
     assert not os.path.exists(old_agent), "nothing needs it on a client"
     passed("an old version can be undone, and a client loses it at the next setup")
+
+
+def shortcut():
+    """Apps of the host in the menu of the desktop, clicked there."""
+    home = os.environ["HOME"] = "/tmp/home"
+    unpack()
+    entries = f"{home}/.local/share/applications"
+    # What a desktop, a shell and a file of the menu could take for something else.
+    box = r'''my "box" $HOME `id` %f \ 'x' --state=/evil'''
+    editor, terminal = f"Mousepad ({box})", f"XTerm ({box})"
+    run("pair", "127.0.0.1", "--name", box, stdin=code)
+
+    def menu():
+        done = subprocess.run([sys.executable, "/e2e/menu.py"], capture_output=True, text=True, check=True)
+        return [name for name in json.loads(done.stdout) if box in name]
+
+    def click(name):
+        subprocess.run([sys.executable, "/e2e/menu.py", name], check=True)
+
+    def windows_of_roamer():
+        if WAYLAND:
+            return [window for window in screen.windows() if window[0] == "Roamer"]
+        found = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "^Roamer$"], capture_output=True, text=True)
+        return found.stdout.split()
+
+    def launched():
+        found = subprocess.run(["pgrep", "-f", "roamer-gui launch"], capture_output=True, text=True)
+        return found.stdout.split()
+
+    def until(what, check, seconds=10):
+        end = time.time() + seconds
+        while not check():
+            assert time.time() < end, what
+            time.sleep(0.1)
+
+    def only_apps():
+        # If an app is slow, there was a small window until now.
+        until("no window of Roamer", lambda: not windows_of_roamer())
+
+    assert "set up" in run("shortcut", box, "org.xfce.mousepad", ok=False)
+    subprocess.run(["/tmp/download/roamer", "setup", "--yes"], check=True)
+    assert "does not publish" in run("shortcut", box, "debian-uxterm", ok=False)
+    assert "--state" in run("--state", "/tmp/other", "shortcut", box, "org.xfce.mousepad", ok=False)
+    assert menu() == []
+    for _ in range(2):
+        run("shortcut", box, "org.xfce.mousepad")
+    assert menu() == [editor], menu()
+    passed("an app is in the menu once, under its name and that of the host")
+
+    click(editor)
+    _, x, y, w, h = screen.wait_for(titled("Mousepad"), "the editor shows")[0]
+    only_apps()
+    screen.click(x + w // 2, y + h // 3)
+    screen.type("kept text")
+    screen.wait_for(titled("*Untitled"), "typing marks the document as changed")
+    screen.shot("5-clicked")
+    passed("a click on it shows the app and nothing else")
+    [first] = launched()
+    click(editor)
+    until("the second one takes over", lambda: launched() and first not in launched())
+    windows = screen.wait_for(titled("*Untitled"), "the changed document again")
+    assert len(windows) == 1, windows
+    only_apps()
+    subprocess.run(["pkill", "-f", "roamer-gui launch"], check=True)
+    screen.wait_for(lambda w: len(w) == 0, "nothing shows without the program")
+    click(editor)
+    screen.wait_for(titled("*Untitled"), "the changed document once more")
+    passed("a click brings an app back that already runs, with its text")
+    [id] = re.findall(r"^(\S+) +Mousepad", run("sessions", box), re.M)
+    run("close", box, id, "--yes")
+    until("the program ends with its app", lambda: not launched())
+    passed("the program ends with the app")
+    run("shortcut", box, "debian-xterm")
+    click(terminal)
+    click(terminal)
+    screen.wait_for(lambda w: len(w) == 1, "the terminal")
+    until("only one program is left", lambda: len(launched()) == 1)
+    windows = screen.wait_for(lambda w: len(w) == 1, "the terminal after two clicks")
+    only_apps()
+    ids = re.findall(r"^(\S+) +XTerm", run("sessions", box), re.M)
+    assert len(ids) == 1, ids
+    run("close", box, ids[0], "--yes")
+    until("the program ends", lambda: not launched())
+    run("shortcut", "--remove", box, "debian-xterm")
+    assert menu() == [editor]
+    passed("two clicks at once show the app once")
+    if WAYLAND:
+        return  # The rest is about the window of Roamer, and the same with each viewer.
+
+    gui = Gui()
+    gui.wait('label:"Launch XTerm"')
+    gui.shot("5-apps")
+    gui.click('label:"More for XTerm"')
+    gui.shot("5-add")
+    gui.click('label:"Add to your menu"')
+    until("it is in the menu", lambda: sorted(menu()) == [editor, terminal])
+    gui.shot("5-added")
+    gui.do("appearance dark")
+    gui.click('label:"More for Mousepad"')
+    gui.shot("5-dark")
+    gui.click('label:"Remove from your menu"')
+    gui.do("appearance light")
+    until("it is not in the menu", lambda: menu() == [terminal])
+    run("shortcut", "--remove", box, "org.xfce.mousepad")
+    [file] = [name for name in os.listdir(entries) if name.startswith("roamer-app-")]
+    with open(f"{entries}/{file}") as entry:
+        kept = entry.read()
+    print(kept, flush=True)
+    os.unlink(f"{entries}/{file}")
+    run("shortcut", "--remove", box, "debian-xterm")
+    gui.close()
+    assert gui.process.wait(timeout=10) == 0
+    passed("the window adds and removes one, and one that is gone already is no error")
+
+    launch = lambda app="debian-xterm": Gui("launch", "--", box, app)
+    gui = launch("org.example.gone")
+    gui.wait('label:Remove within=dialog')
+    gui.shot("5-not-shared")
+    gui.click("label:Remove within=dialog")
+    gui.wait("label:Remove within=dialog", gone=True)
+    gui.close()
+    assert gui.process.wait(timeout=10) == 0
+    passed("an app that the host does not share any more is explained")
+    ask("stop")
+    gui = launch()
+    until("something says that it takes time", windows_of_roamer)
+    gui.shot("5-waiting")
+    # It ends before it could answer.
+    gui.process.stdin.write("click label:Cancel\n")
+    gui.process.stdin.flush()
+    assert gui.process.wait(timeout=5) == 0
+    gui = launch()
+    # The connection gives up after 20 seconds. The small window has no such button.
+    gui.wait("label:Cancel")
+    gui.wait("label:Cancel", seconds=30, gone=True)
+    gui.wait('label:"Try again"')
+    gui.shot("5-unreachable")
+    assert len(windows_of_roamer()) == 1
+    gui.close()
+    assert gui.process.wait(timeout=10) == 0
+    passed("a host that is off is explained, and nobody has to wait for that")
+
+    def restore():
+        for name in (file, "other.desktop"):
+            with open(f"{entries}/{name}", "w") as entry:
+                entry.write(kept if name == file else "[Desktop Entry]\nType=Application\nName=Other\nExec=xterm\n")
+
+    restore()
+    assert menu() == [terminal]
+    run("forget", box)
+    assert menu() == []
+    restore()
+    gui = launch()
+    gui.wait("label:Remove within=dialog")
+    gui.shot("5-not-paired")
+    gui.click("label:Remove within=dialog")
+    until("it is not in the menu", lambda: menu() == [])
+    gui.close()
+    assert gui.process.wait(timeout=10) == 0
+    passed("a host that is forgotten takes its apps along")
+    restore()
+    assert "of other computers" in subprocess.run(["/tmp/download/roamer", "setup", "--undo", "--yes"], capture_output=True, text=True, check=True).stdout
+    assert os.listdir(entries) == ["other.desktop"], os.listdir(entries)
+    passed("undoing the setup removes them, and nothing of others")
+
+
+def shortcut_on_windows():
+    """The same in the Start menu, for as long as Wine need not draw the window of Roamer."""
+    home = "/tmp/wine/drive_c/users/root/AppData"
+    menu = f"{home}/Roaming/Microsoft/Windows/Start Menu/Programs/Roamer Apps"
+    os.makedirs("/tmp/download")
+    for name in ("roamer", "roamer-gui", "roamer-viewer"):
+        shutil.copy(f"/bin-win/{name}.exe", "/tmp/download")
+    subprocess.run(["wine", "/tmp/download/roamer.exe", "setup", "--yes"], check=True, timeout=30, **quiet)
+    assert os.path.exists(f"{home}/Local/Programs/Roamer/roamer-gui.exe")
+    # Everything that a file and Windows allow in a name.
+    box = "my box 'x' & --state=evil ^!"
+    run("pair", "127.0.0.1", "--name", box, stdin=code)
+    for _ in range(2):
+        run("shortcut", box, "org.xfce.mousepad")
+    assert os.listdir(menu) == [f"Mousepad ({box}).lnk"], os.listdir(menu)
+    with open("/tmp/read.vbs", "w") as script:
+        script.write(f'''Set s = CreateObject("WScript.Shell").CreateShortcut("Z:{menu}/Mousepad ({box}).lnk")
+WScript.Echo s.TargetPath & "|" & s.Arguments
+'''.replace("/", "\\"))
+    said = wine_host.wine("cscript", "//nologo", "Z:\\tmp\\read.vbs")
+    print(said, flush=True)
+    assert f'''\\Programs\\Roamer\\roamer-gui.exe|launch -- "{box}" "org.xfce.mousepad"''' in said
+    passed("an app is in the Start menu once, and the shortcut names only the host and the app")
+
+    def click():
+        subprocess.Popen(["wine", "start", "/unix", f"{menu}/Mousepad ({box}).lnk"], **quiet)
+
+    click()
+    _, x, y, w, h = screen.wait_for(titled("Mousepad"), "the editor shows", seconds=25)[0]
+    screen.click(x + w // 2, y + h // 3)
+    screen.type("kept text")
+    screen.wait_for(titled("*Untitled"), "typing marks the document as changed")
+    screen.shot("5-clicked")
+    passed("a click on it shows the app")
 
 
 def owner():
@@ -1151,7 +1357,7 @@ printf "vaapi\tIntel and AMD GPUs\t$wrong\nnvenc\tNVIDIA GPUs\tno driver\nx264\t
 
 
 try:
-    {"background": background, "window": window, "owner": owner, "setup": setup, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap, "corners": corners, "edges": edges, "desk": desk, "sync": sync}[PART]()
+    {"background": background, "window": window, "owner": owner, "setup": setup, "shortcut": shortcut_on_windows if WINDOWS else shortcut, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap, "corners": corners, "edges": edges, "desk": desk, "sync": sync}[PART]()
 except BaseException:
     screen.shot("failed")
     ask("logs")

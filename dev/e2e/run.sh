@@ -2,7 +2,7 @@
 # Tests the agent and the client in containers, with real apps and
 # xfreerdp3. Needs both images from dev/container/build-rootfs.sh. The parts run at the same time, each with its own containers.
 #
-#   dev/e2e/run.sh [use] [background] [window] [owner] [setup] [cut] [share] [sound] [play] [edges]
+#   dev/e2e/run.sh [use] [background] [window] [owner] [setup] [shortcut] [cut] [share] [sound] [play] [edges]
 #                  [host-use] [host-snap] [host-corners]
 #                  [stream-use] [stream-background] ... [stream-desk]
 #                  [late-stream-use] [late-stream-play]
@@ -29,6 +29,9 @@
 #
 # With WINDOWS=1 the client is roamer.exe in Wine, with roamer-viewer.exe in the parts with
 # stream-, and with FreeRDP for Windows in the others. That needs the image windows, too.
+# There shortcut and stream-shortcut only run if you name them, because they also build the
+# window for Windows. If memory is short, build that before:
+#   dev/windows/test.sh build -j 1 -p roamer-gui
 #
 # Screenshots and logs go to target/e2e/<part>.
 set -euo pipefail
@@ -39,7 +42,7 @@ if [ $# -eq 0 ]; then
 	if [ -n "${WINDOWS:-}" ]; then
 		set -- "$@" stream-edges host-stream-use host-stream-snap host-stream-corners
 	else  # Wine cannot draw the window.
-		set -- "$@" window owner setup stream-desk stream-snap host-stream-snap late-stream-use late-stream-play
+		set -- "$@" window owner setup shortcut stream-shortcut stream-desk stream-snap host-stream-snap late-stream-use late-stream-play
 	fi
 fi
 if [[ -n ${WINDOWS:-} && " $* " == *" stream-snap "* ]]; then
@@ -51,7 +54,8 @@ cargo build -q -p roamer-cli -p roamer-viewer "${gui[@]}"
 dev/compositor/build.sh build -q -p roamer-compositor -p roamer-test-desk
 read -ra client <<< "${CLIENT_OPTIONS:-}"
 if [ -n "${WINDOWS:-}" ]; then
-	dev/windows/test.sh build -q -p roamer-cli -p roamer-viewer
+	[[ " $* " != *"shortcut "* ]] || gui=(-p roamer-gui)
+	dev/windows/test.sh build -q -p roamer-cli -p roamer-viewer "${gui[@]}"
 	dev/windows/install-freerdp.sh
 	client=(--user root --setenv WINDOWS=1 --bind "$PWD/target/freerdp:/freerdp"
 		--bind "$PWD/target/wine/src/target/windows/x86_64-pc-windows-gnu/debug:/bin-win")
