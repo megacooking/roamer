@@ -102,6 +102,9 @@ pub struct Client {
     pub keyboard_layout: u32,
     /// Counts more than the layout.
     pub keymap: Option<String>,
+    /// How often its fastest screen shows a new picture, if it says so. See
+    /// [`roamer_protocol::rate`].
+    pub refresh: Option<u32>,
     pub link: crate::link::Link,
 }
 
@@ -279,6 +282,7 @@ impl Arrival {
             screens: info.screens,
             keyboard_layout: info.keyboard_layout,
             keymap: None,
+            refresh: None,
             link: crate::link::Link::Rdp(link),
         }));
     }

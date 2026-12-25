@@ -31,7 +31,8 @@ printf '[Desktop Entry]\nType=Application\nName=Runner\nExec=xterm -T Runner -e 
 for name in wayland x11; do
 	printf '[Desktop Entry]\nType=Application\nName=Game\nExec=python3 /e2e/game.py %s\n' $name > "$apps/game-$name.desktop"
 done
-as_dev $agent publish tone runner game-wayland game-x11 org.xfce.mousepad debian-xterm org.gnome.TextEditor org.gnome.Terminal
+printf '[Desktop Entry]\nType=Application\nName=Counter\nExec=python3 /e2e/counter.py\n' > "$apps/counter.desktop"
+as_dev $agent publish tone runner counter game-wayland game-x11 org.xfce.mousepad debian-xterm org.gnome.TextEditor org.gnome.Terminal
 if [ "$PART" = sync ]; then
 	for mode in late never release; do
 		printf '[Desktop Entry]\nType=Application\nName=Sync\nExec=/bin-host/roamer-test-sync %s\n' $mode > "$apps/sync-$mode.desktop"

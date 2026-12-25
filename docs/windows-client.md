@@ -119,6 +119,26 @@ Do these in order with a Linux host, and note everything that differs. Then do s
 11. With a Windows host, run `roamer launch`, enter the password, and launch again.
     **It does not ask a second time.**
 
+### Check a fast screen
+
+Nothing of this has run on a real Windows either. It needs a screen with more than 60 Hz, a
+Linux host with a GPU, and a game that you know well.
+
+1. In Settings > System > Display > Advanced display, note the refresh rate. Launch the game,
+   turn VSync on in it, and let it show its pictures in a second (F3 in Minecraft). **They
+   go up to the rate of the screen, or to a half or a third of it, but not below 60.**
+2. Play for five minutes and look around with the mouse. **It is at least as smooth as
+   before, and does not feel later.**
+3. Set the screen to 60 Hz while the game runs. **After a moment it shows 60 pictures in a
+   second, and is as smooth as always.** Set it back. **It gets more again.**
+4. If you have a second monitor with another rate, make that one the main one, and then the
+   other one. Move the game from one to the other each time. **The pictures follow the monitor
+   that the game is on, and it stays smooth.** If the faster monitor gets only about 60 while
+   the slower one is the main one, note the version of Windows.
+5. On the host, look at [the log of the session](linux-host.md#look-for-problems). **The line
+   `another rate` comes a few times at most in five minutes**, and says how many pictures there
+   are from then on.
+
 ### Check the decoders
 
 Nothing of this has run on a real Windows. Do it with a Linux host that has a GPU, and a

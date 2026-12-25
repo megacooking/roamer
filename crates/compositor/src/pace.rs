@@ -41,21 +41,24 @@ impl Pace {
         self.asked = Some(now);
     }
 
-    /// The app has drawn something.
-    pub fn drawn(&mut self, now: Instant) {
+    /// The app has drawn something. Returns how long that took, if it was asked to and has
+    /// done nothing else meanwhile.
+    pub fn drawn(&mut self, now: Instant) -> Option<Duration> {
         let Some(asked) = self.asked.take() else {
             // An app that has not been asked draws whenever it wants, and still
             // needs an answer.
             self.ask_at = self.ask_at.or(Some(now));
-            return;
+            return None;
         };
         self.ask_at = Some(self.due.max(now));
         let took = now - asked;
         // It takes the first long time seriously, and forgets it slowly. If it
         // is much longer, the app just had nothing to draw.
-        if took <= 2 * self.interval {
+        let is_work = took <= 2 * self.interval;
+        if is_work {
             self.drawing = took.max(self.drawing * 15 / 16);
         }
+        is_work.then_some(took)
     }
 
     /// The client was not ready for the last frame, so the next ones should come

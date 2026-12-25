@@ -12,7 +12,10 @@ use ironrdp_pdu::window::{DesktopOrder, MonitoredDesktop, WindowingOrder};
 use ironrdp_rail::{
     RailPdu, ServerSystemParameter, ServerSystemParametersPdu, SystemCommand, ZOrderSyncPdu,
 };
-use roamer_protocol::stream::ToClient;
+use roamer_protocol::{
+    rate::{self, Rate, Stage},
+    stream::ToClient,
+};
 use smithay::{
     backend::{
         allocator::{Format, dmabuf::Dmabuf},
@@ -105,8 +108,10 @@ pub struct State {
     stop: LoopSignal,
     pub display: DisplayHandle,
     started: Instant,
-    /// The shortest time between two frames of a window.
-    interval: Duration,
+    /// The most frames per second, if the owner has said so.
+    max_fps: Option<u32>,
+    /// For the fastest screen of the client.
+    rate: Rate,
 
     compositor: CompositorState,
     pub xdg_shell: XdgShellState,
@@ -226,7 +231,7 @@ impl State {
         stop: LoopSignal,
         display: DisplayHandle,
         presenter: mpsc::Sender<ToPresenter>,
-        max_fps: u32,
+        max_fps: Option<u32>,
         snapping: Snapping,
     ) -> anyhow::Result<Self> {
         let clipboard = Clipboard::new(&display);
@@ -250,7 +255,8 @@ impl State {
             handle,
             stop,
             started: Instant::now(),
-            interval: Duration::from_secs(1) / max_fps,
+            max_fps,
+            rate: Rate::new(u32::MAX, max_fps.map_or(rate::USUAL, |most| most * 1000)),
             compositor: CompositorState::new_v6::<Self>(&display),
             xdg_shell: XdgShellState::new::<Self>(&display),
             shm: ShmState::new::<Self>(&display, []),
@@ -311,10 +317,21 @@ impl State {
     }
 
     fn set_desktop(&mut self, size: Size<i32, Logical>, screens: Vec<Screen>) {
-        let refresh = 1_000_000_000 / i32::try_from(self.interval.as_micros()).unwrap_or(i32::MAX);
+        self.show_output(size);
+        let whole = Rectangle::from_size(size);
+        self.work_area = screens.first().map_or(whole, |screen| screen.room);
+        self.screens = if screens.is_empty() {
+            vec![Screen::new(whole)]
+        } else {
+            screens
+        };
+    }
+
+    /// Tells the apps about their screen.
+    fn show_output(&self, size: Size<i32, Logical>) {
         let mode = OutputMode {
             size: size.to_physical(1),
-            refresh,
+            refresh: i32::try_from(self.rate.screen()).unwrap_or(i32::MAX),
         };
         for old in self.output.modes() {
             self.output.delete_mode(old);
@@ -324,13 +341,33 @@ impl State {
         self.output
             .change_current_state(Some(mode), transform, scale, origin);
         self.output.set_preferred(mode);
-        let whole = Rectangle::from_size(size);
-        self.work_area = screens.first().map_or(whole, |screen| screen.room);
-        self.screens = if screens.is_empty() {
-            vec![Screen::new(whole)]
-        } else {
-            screens
+    }
+
+    /// What a window can get on a screen of the client. FreeRDP says nothing about it.
+    fn rate_on(&self, refresh: Option<u32>) -> Rate {
+        let most = self.max_fps.map(|most| most * 1000);
+        match refresh {
+            Some(refresh) => Rate::new(refresh, most.unwrap_or(u32::MAX)),
+            None => Rate::new(u32::MAX, most.unwrap_or(rate::USUAL)),
+        }
+    }
+
+    /// A window is on another screen of the client.
+    pub fn set_refresh(&mut self, id: u32, refresh: u32) {
+        let rate = self.rate_on(Some(refresh));
+        let Some(window) = self.window_mut(id) else {
+            return;
         };
+        if window.rate.screen() == rate.screen() {
+            return;
+        }
+        debug!(id, refresh = rate.screen(), "a window is on another screen");
+        window.rate = rate.clone();
+        if rate.screen() > self.rate.screen() {
+            // Apps know of only one screen, which is as fast as the fastest.
+            self.rate = rate;
+            self.show_output(self.desktop().size);
+        }
     }
 
     /// Takes a desktop that is as large as all of these together.
@@ -390,7 +427,7 @@ impl State {
     pub fn add(&mut self, kind: Kind) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        let mut window = Window::new(id, kind);
+        let mut window = Window::new(id, kind, self.rate.clone());
         window.framed_by_client = self.is_framed_by_client();
         self.windows.push(window);
         id
@@ -666,6 +703,10 @@ impl State {
             FromClient::Ready(client) => {
                 info!(desktop = ?client.desktop, "a client is ready");
                 let desktop = client.desktop;
+                self.rate = self.rate_on(client.refresh);
+                for window in &mut self.windows {
+                    window.rate = self.rate.clone();
+                }
                 let size = (desktop.width.into(), desktop.height.into()).into();
                 let viewer = client.link.stream();
                 if viewer.is_none() {
@@ -907,7 +948,7 @@ impl State {
                 if let Some(drag) = &mut drag
                     && order.is_some()
                 {
-                    drag.next = Some(now + self.interval);
+                    drag.next = Some(now + self.rate.interval());
                 }
                 orders.extend(order);
                 if let Some(at) = retry {
@@ -936,7 +977,11 @@ impl State {
                 && self.has_screen(window.id, window.owner);
             let on_screen = self.play.window.is_some().then_some(place);
             let window = &mut self.windows[at];
-            let interval = if seen { self.interval } else { UNSEEN_INTERVAL };
+            let interval = if seen {
+                window.rate.interval()
+            } else {
+                UNSEEN_INTERVAL
+            };
             if window.changed && window.is_shown() && !window.busy {
                 if window.pace.due > now {
                     later(window.pace.due);
@@ -946,6 +991,7 @@ impl State {
                     if let Some(mut frame) = frame {
                         frame.on_screen = on_screen;
                         window.busy = true;
+                        window.sent = now;
                         let _ = self.presenter.send(ToPresenter::Frame(frame));
                     }
                 }
@@ -1000,9 +1046,18 @@ impl State {
     }
 
     pub fn presented(&mut self, done: &Done) {
+        let has_viewer = self.link.as_ref().and_then(Link::stream).is_some();
         if let Some(window) = self.window_mut(done.window) {
             window.busy = false;
             window.pace.held(done.held);
+            if has_viewer {
+                let now = Instant::now();
+                window.rate.spent(Stage::Host, now - window.sent);
+                if window.rate.sent(now) {
+                    let (id, pictures) = (done.window, window.rate.pictures());
+                    info!(id, pictures, "another rate");
+                }
+            }
         }
     }
 
@@ -1024,7 +1079,9 @@ impl State {
         let window = &mut self.windows[at];
         if window.has_news() {
             window.changed = true;
-            window.pace.drawn(Instant::now());
+            if let Some(took) = window.pace.drawn(Instant::now()) {
+                window.rate.spent(Stage::App, took);
+            }
         }
         let Some(root) = window.surface() else { return };
         match &window.kind {

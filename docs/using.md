@@ -150,6 +150,17 @@ Roamer Stream sends everything as video. For that it uses the FFmpeg of your sys
 Linux, version 5 to 9, and a part of Windows on Windows. Without them Roamer uses FreeRDP.
 Both sides need the same version of Roamer Stream, so update them together.
 
+### Fast screens
+
+With Roamer Stream, a window gets as many new pictures in a second as the screen shows that
+it is on, also with 120, 144 or 165 Hz. If you move it to another screen, it follows. You set
+nothing up. If one of the computers cannot keep up, it gets every second picture, so 72 at
+144 Hz, or at least 60. That looks better than an uneven number.
+
+A game may have a limit of its own, or VSync. Apps on a Windows host cannot show more than
+the screen of that PC. FreeRDP always gets 60, unless the owner of a Linux host has set
+[another number](linux-host.md#options).
+
 ### Decoding with the graphics card
 
 On Linux, the graphics card decodes the video of large windows if it can, with VAAPI (Intel

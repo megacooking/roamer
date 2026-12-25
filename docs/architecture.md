@@ -325,6 +325,24 @@ Up to two can wait at 60 Hz, and as many as take that long on a faster screen. W
 come in time for two seconds, it leaves one out, so the delay goes away again. Wayland says
 when to draw, and on Windows its desktop, the DWM.
 
+**As many pictures as the screen shows.** The viewer says how often the screen shows a new
+picture that a window is on, and says it again when the window goes to another screen or the
+screen gets another mode. On several screens at once, the fastest one counts on Wayland, and
+on Windows the one with the largest part. The host checks the number, and takes no more than
+its owner allows with `--max-fps`. Only the number of pictures follows from it. Apps see one
+screen, with the rate of the fastest one of the client.
+
+If a computer does not keep up, some refreshes would have nothing new, and things would move
+unevenly. So the host measures how long each picture takes, and how many the viewer could
+not show. If that is clearly too much, the window gets a picture for every second refresh, or
+every third, but never fewer than 60 in a second: 144, 72 and 60, for example. After a while
+it tries the faster one again, each time later. At 60 Hz there is nothing to choose. `rate.rs`
+in `roamer-protocol` has this for both kinds of hosts.
+
+The highest bitrate stays the same at every rate, because a wireless network does not get
+faster with the screen. So a game that needs all of it has fewer bits for each picture at
+144 Hz. FreeRDP says nothing about the screen, and gets 60 pictures as before.
+
 **Libraries.** The viewer loads the FFmpeg and the PulseAudio library of the system
 when it needs them. So one program works with FFmpeg 5 to 9 (libavcodec 59 to 63).
 Without FFmpeg it cannot show anything, and `roamer` uses FreeRDP instead. It does the

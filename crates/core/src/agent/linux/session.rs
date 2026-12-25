@@ -517,7 +517,7 @@ fn start_compositor(
         .args(["--rdp-fd", &LISTENER.to_string()])
         .args(["--socket", WAYLAND_SOCKET])
         .args(["--gpu", &options.gpu])
-        .args(["--max-fps", &options.max_fps.to_string()])
+        .args(options.max_fps.map(|most| format!("--max-fps={most}")))
         .arg("--certificate")
         .arg(directory.join("rdp.crt"))
         .arg("--key")

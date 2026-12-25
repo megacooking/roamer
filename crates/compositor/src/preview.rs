@@ -46,5 +46,6 @@ pub fn frame(window: u32, size: Size<i32, Logical>) -> Frame {
         title_bar: None,
         damage: sides.into(),
         on_screen: None,
+        rate: 60,
     }
 }

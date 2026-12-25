@@ -4,7 +4,7 @@
 #
 #   dev/e2e/run.sh [use] [background] [window] [owner] [setup] [shortcut] [cut] [share] [sound] [play] [edges]
 #                  [host-use] [host-snap] [host-corners]
-#                  [stream-use] [stream-background] ... [stream-desk]
+#                  [stream-use] [stream-background] ... [stream-desk] [stream-refresh]
 #                  [late-stream-use] [late-stream-play]
 #
 # The parts with stream- show the apps with roamer-viewer in the desktop of dev/desk, the
@@ -42,7 +42,7 @@ if [ $# -eq 0 ]; then
 	if [ -n "${WINDOWS:-}" ]; then
 		set -- "$@" stream-edges host-stream-use host-stream-snap host-stream-corners
 	else  # Wine cannot draw the window.
-		set -- "$@" window owner setup shortcut stream-shortcut stream-desk stream-snap host-stream-snap late-stream-use late-stream-play
+		set -- "$@" window owner setup shortcut stream-shortcut stream-desk stream-refresh stream-snap host-stream-snap late-stream-use late-stream-play
 	fi
 fi
 if [[ -n ${WINDOWS:-} && " $* " == *" stream-snap "* ]]; then

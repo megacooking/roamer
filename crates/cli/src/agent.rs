@@ -64,11 +64,12 @@ pub struct Arguments {
     #[cfg(target_os = "linux")]
     #[arg(long, global = true, default_value = "auto")]
     gpu: String,
-    /// The most frames per second that a window can show
+    /// The most frames per second that a window can show [default: what the screen of the
+    /// client shows, or 60 for FreeRDP]
     #[cfg(target_os = "linux")]
-    #[arg(long, global = true, value_name = "NUMBER", default_value_t = 60)]
+    #[arg(long, global = true, value_name = "NUMBER")]
     #[arg(value_parser = clap::value_parser!(u32).range(1..=1000))]
-    max_fps: u32,
+    max_fps: Option<u32>,
     /// The size of text in GTK apps, and of everything in Qt apps, in percent. For
     /// a client with a high-resolution screen. Other apps ignore it
     #[cfg(target_os = "linux")]

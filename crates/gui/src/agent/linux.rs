@@ -28,7 +28,7 @@ pub fn backend(store: &Store) -> Arc<dyn Backend> {
         Options {
             compositor: compositor(),
             gpu: "auto".to_owned(),
-            max_fps: 60,
+            max_fps: None,
             scale_percent: 100,
         },
         store.clone(),

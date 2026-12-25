@@ -7,6 +7,7 @@ use std::{
 };
 
 use ironrdp_rail::MoveSizeType;
+use roamer_protocol::rate::Rate;
 use smithay::{
     backend::renderer::utils::{Buffer, CommitCounter, RendererSurfaceStateUserData, SurfaceView},
     desktop::{
@@ -96,7 +97,11 @@ pub struct Window {
     pub waiting: usize,
     /// The presenter still works on a frame.
     pub busy: bool,
+    /// When it got the frame.
+    pub sent: Instant,
     pub pace: Pace,
+    /// How many pictures there are of it.
+    pub rate: Rate,
     /// Buffers that the app has replaced. It gets them back when it should draw,
     /// or else a game would draw frames that nobody sees and keep the GPU busy.
     pub replaced: Replaced,
@@ -116,7 +121,7 @@ pub struct Replaced {
 }
 
 impl Window {
-    pub fn new(id: u32, kind: Kind) -> Self {
+    pub fn new(id: u32, kind: Kind, rate: Rate) -> Self {
         Self {
             id,
             kind,
@@ -137,7 +142,9 @@ impl Window {
             changed: false,
             waiting: 0,
             busy: false,
+            sent: Instant::now(),
             pace: Pace::default(),
+            rate,
             replaced: Replaced::default(),
             viewer_knows: None,
             framed_by_client: false,
@@ -450,6 +457,7 @@ impl Window {
             title_bar,
             damage,
             on_screen: None,
+            rate: self.rate.pictures(),
         })
     }
 

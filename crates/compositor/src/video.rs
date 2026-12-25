@@ -408,19 +408,12 @@ pub struct Encoding {
     codecs: Vec<Codec>,
     /// The one that the viewer gets. See [`Self::meet`].
     codec: Codec,
-    /// The most pictures in a second. A bitrate counts for so many.
-    pub rate: u32,
 }
 
 impl Encoding {
     /// Takes the chosen encoder, or else the best one that really works. One that works
     /// only without the codec or the settings of the owner is better than none.
-    pub fn find(
-        gpu: Option<&Path>,
-        chosen: Option<Choice>,
-        settings: &Settings,
-        rate: u32,
-    ) -> Option<Self> {
+    pub fn find(gpu: Option<&Path>, chosen: Option<Choice>, settings: &Settings) -> Option<Self> {
         let mut ways = vec![
             settings.clone(),
             settings.without_codec(),
@@ -458,7 +451,6 @@ impl Encoding {
                         settings: with.clone(),
                         codecs,
                         codec: Codec::H264,
-                        rate,
                     });
                 }
                 Err(error) if Some((choice, with)) == is_wanted => {
@@ -477,8 +469,6 @@ impl Encoding {
             settings: Settings::default(),
             codecs: vec![Codec::H264],
             codec: Codec::H264,
-            // Only for a bitrate, and it has none.
-            rate: 60,
         }
     }
 
@@ -622,6 +612,7 @@ impl Encoder {
     /// Takes the one that suits such a video, or else another one.
     pub fn suitable(
         encoding: &Encoding,
+        rate: u32,
         part: Rectangle<i32, Logical>,
         size: Size<i32, Logical>,
         shows: Shows,
@@ -629,7 +620,6 @@ impl Encoder {
         let Encoding {
             backend,
             settings,
-            rate,
             codec,
             ..
         } = encoding;
@@ -649,7 +639,7 @@ impl Encoder {
                 // They have the names of the chosen encoder.
                 settings.options.clear();
             }
-            Self::new((backend, codec), &settings, *rate, part, size, shows)
+            Self::new((backend, codec), &settings, rate, part, size, shows)
         };
         let is_software = matches!(backend, Backend::Software);
         let on_cpu = || with(&Backend::Software, Codec::H264, !is_software);
@@ -850,6 +840,12 @@ impl Encoder {
     /// How many pictures it has got and not given yet.
     pub fn held(&self) -> usize {
         self.outbox.held()
+    }
+
+    /// It keeps to a bitrate, so it has to know how many pictures come in a second.
+    pub fn has_bitrate(&self) -> bool {
+        // SAFETY: the context belongs to `self`.
+        unsafe { (*self.codec.ptr()).rc_max_rate > 0 }
     }
 
     pub fn part(&self) -> Rectangle<i32, Logical> {
@@ -1190,7 +1186,7 @@ mod tests {
     #[test]
     fn a_picture_becomes_h264() {
         let usual = Settings::default();
-        let found = Encoding::find(None, None, &usual, 60).expect("x264 works everywhere");
+        let found = Encoding::find(None, None, &usual).expect("x264 works everywhere");
         let mut canvas = Canvas::default();
         // Both are odd.
         let size = Size::from((333, 201));
@@ -1220,7 +1216,8 @@ mod tests {
         let whole = Rectangle::from_size(size);
         let mut canvas = Canvas::default();
         canvas.resize(size);
-        let make = || Encoder::suitable(&Encoding::on_cpu(), whole, size, Shows::Colors).unwrap();
+        let make =
+            || Encoder::suitable(&Encoding::on_cpu(), 60, whole, size, Shows::Colors).unwrap();
         let mut encoder = make();
         encoder.convert(&canvas, &[whole]).unwrap();
         // It ends where a band does, and where the picture does.
@@ -1252,7 +1249,8 @@ mod tests {
         let encoding = Encoding::on_cpu();
         let part = |width: i32| Rectangle::from_size((width, 100).into());
         let size = Size::from((256, 192));
-        let mut encoder = Encoder::suitable(&encoding, part(200), size, Shows::Opacity).unwrap();
+        let mut encoder =
+            Encoder::suitable(&encoding, 60, part(200), size, Shows::Opacity).unwrap();
         assert!(encoder.takes(part(256), size));
         assert_eq!(encoder.part(), part(256));
         assert!(!encoder.takes(part(257), (320, 192).into()));
@@ -1263,7 +1261,7 @@ mod tests {
         let usual = Settings::default();
         let works = list(None, &usual).into_iter().map(|it| it.works.is_ok());
         assert_eq!(works.collect::<Vec<_>>(), [false, false, true]);
-        let found = Encoding::find(None, Some(Choice::Nvenc), &usual, 60).unwrap();
+        let found = Encoding::find(None, Some(Choice::Nvenc), &usual).unwrap();
         assert!(matches!(found.backend, Backend::Software));
     }
 
@@ -1286,7 +1284,7 @@ mod tests {
         let problem = format!("{:#}", x264.works.as_ref().unwrap_err());
         let expected = "the option no-such-option=1: ";
         assert!(problem.starts_with(expected), "{problem}");
-        let mut found = Encoding::find(None, None, &broken, 60).unwrap();
+        let mut found = Encoding::find(None, None, &broken).unwrap();
         assert_eq!(found.settings, Settings::default());
         // As if they had failed later.
         found.settings = broken;
@@ -1446,7 +1444,7 @@ mod tests {
         assert!(listed.only_settings && listed.codecs.is_empty());
         let problem = format!("{:#}", listed.works.unwrap_err());
         assert_eq!(problem, "only a GPU encodes HEVC");
-        let found = Encoding::find(None, None, &settings, 60).unwrap();
+        let found = Encoding::find(None, None, &settings).unwrap();
         assert_eq!(found.settings, with(&[("qp", "30")]));
         assert_eq!(found.codecs, [Codec::H264]);
     }

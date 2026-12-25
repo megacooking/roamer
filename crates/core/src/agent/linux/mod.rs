@@ -45,7 +45,8 @@ pub struct Options {
     pub compositor: PathBuf,
     /// What the compositor takes for `--gpu`.
     pub gpu: String,
-    pub max_fps: u32,
+    /// Otherwise the screen of the client decides, and FreeRDP gets 60.
+    pub max_fps: Option<u32>,
     /// The size of text and, where the toolkit can do it, of everything else.
     pub scale_percent: u16,
 }

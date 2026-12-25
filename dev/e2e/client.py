@@ -300,6 +300,37 @@ def edges():
     snapping.edges(dragged, run, Shown, passed, code, rdp=not STREAM)
 
 
+def refresh():
+    """A window gets as many pictures as the screen shows, and follows it to another rate."""
+    run("pair", "127.0.0.1", "--name", "box", stdin=code)
+
+    def until(what, right):
+        """How many new pictures the screen shows in a second, and how many the app draws."""
+        for _ in range(20):
+            screen.say("watch")
+            time.sleep(1)
+            seen = [(when, number) for when, number in json.loads(screen.say("watch")) if number is not None]
+            if len(seen) < 2:
+                continue
+            seconds = (seen[-1][0] - seen[0][0]) / 1e9
+            shown, drawn = len({number for _, number in seen}) / seconds, (seen[-1][1] - seen[0][1]) / seconds
+            print(f"{shown:.0f} new pictures in a second, {drawn:.0f} drawn", flush=True)
+            if right(shown, drawn):
+                return passed(what)
+        raise AssertionError(f"never: {what}")
+
+    screen.do("refresh", 120)
+    app = Shown("launch", "box", "counter")
+    screen.wait_for(titled("Counter"), "the counter shows")
+    until("a screen with 120 Hz gets more than 60 pictures in a second", lambda shown, _: shown > 75)
+    screen.do("refresh", 60)
+    until("the app draws no more than a slower screen shows", lambda shown, drawn: shown > 45 and drawn < 70)
+    screen.do("refresh", 144)
+    until("a screen that is faster again gets more", lambda shown, _: shown > 75)
+    screen.shot("refresh")
+    run("close", "box", app.id, "--yes")
+
+
 def share():
     """Several sessions beside each other, and other users of the host."""
     run("pair", "127.0.0.1", "--name", "box", stdin=code)
@@ -1357,7 +1388,7 @@ printf "vaapi\tIntel and AMD GPUs\t$wrong\nnvenc\tNVIDIA GPUs\tno driver\nx264\t
 
 
 try:
-    {"background": background, "window": window, "owner": owner, "setup": setup, "shortcut": shortcut_on_windows if WINDOWS else shortcut, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap, "corners": corners, "edges": edges, "desk": desk, "sync": sync}[PART]()
+    {"background": background, "window": window, "owner": owner, "setup": setup, "shortcut": shortcut_on_windows if WINDOWS else shortcut, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap, "corners": corners, "edges": edges, "desk": desk, "refresh": refresh, "sync": sync}[PART]()
 except BaseException:
     screen.shot("failed")
     ask("logs")

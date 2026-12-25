@@ -298,6 +298,7 @@ fn join(hello: Hello, screens: Vec<Screen>, out: &Out, to_main: &Sender<FromClie
         screens,
         keyboard_layout: hello.keyboard_layout,
         keymap: hello.keymap,
+        refresh: Some(hello.refresh),
         link: Link::Stream(out.clone()),
     }));
 }
@@ -378,7 +379,12 @@ impl State {
                 warn!(window, ?cannot, "the viewer could not decode a window");
                 let _ = self.presenter.send(ToPresenter::Renew(window, cannot));
             }
-            ToHost::Refresh(..) | ToHost::LeftOut(_) => {}
+            ToHost::Refresh(id, refresh) => self.set_refresh(id, refresh),
+            ToHost::LeftOut(id) => {
+                if let Some(window) = self.window_mut(id) {
+                    window.rate.left_out();
+                }
+            }
             ToHost::Focus(Some(id)) => self.activate(id),
             ToHost::Focus(None) => {
                 self.close_popups_outside(None);
@@ -633,6 +639,7 @@ mod tests {
             panic!("it is not ready")
         };
         assert_eq!((client.desktop.width, client.desktop.height), (1, 600));
+        assert_eq!(client.refresh, Some(144_000));
         let out = client.link.stream().unwrap();
         assert!(out.draws_frames());
 

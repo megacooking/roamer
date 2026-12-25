@@ -202,7 +202,8 @@ x264, everything is seen at least as many pictures later as there are B-frames, 
 lookahead adds its own number. NVENC makes B-frames without that delay, but not for HEVC,
 and its lookahead costs 5 pictures more than its number. A GPU without B-frames ignores the
 setting. FreeRDP cannot show pictures that come later, so both count only for Roamer's own
-protocol.
+protocol. These two and `--keyframe-interval` count pictures, so on a screen with 120 Hz they
+take half the time that they take on one with 60 Hz. Bitrates and the buffer do not change.
 
 All of this counts for apps that start from now on. The same settings are on the page
 **This computer** of [the window](using.md#the-gui), behind **Settings**. If an
@@ -257,7 +258,10 @@ ExecStart=%h/.local/bin/roamer agent serve --scale 150
 
 - `--scale 150` makes text larger for a client with a high-resolution screen.
   It works for GTK and Qt apps. xterm, for example, ignores it.
-- `--max-fps 120` lets windows show more than 60 frames per second.
+- `--max-fps 60` keeps a client with a faster screen to 60 pictures in a second, which
+  saves work and bits. Without it, Roamer's own viewer gets as many as
+  [its screen shows](using.md#fast-screens), and FreeRDP 60. A higher number counts for
+  FreeRDP, too.
 - `--gpu none` keeps sessions off the GPU. `--gpu /dev/dri/renderD129` chooses
   one of several. By default sessions use the first that works.
 - `--listen 192.168.1.5:47600` listens on one address only.
@@ -269,7 +273,9 @@ journalctl --user -u roamer-agent
 ```
 
 Each running session has a directory in `$XDG_RUNTIME_DIR/roamer`,
-with the compositor's log in `compositor.log`. It says what encodes video.
+with the compositor's log in `compositor.log`. It says what encodes video, and
+after `another rate` how many pictures a window gets if the client has a
+[fast screen](using.md#fast-screens).
 
 **Slow or uneven pictures?** The user who runs the agent has to be able to open the
 GPU. Somebody who is logged in at the screen always can. For an agent that runs

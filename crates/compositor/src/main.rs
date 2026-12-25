@@ -115,9 +115,10 @@ struct Arguments {
     /// The name of the socket for Wayland apps, in $XDG_RUNTIME_DIR
     #[arg(long, default_value = "wayland-0")]
     socket: String,
-    /// The most frames per second that a window can show
-    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=1000))]
-    max_fps: u32,
+    /// The most frames per second that a window can show [default: what the screen of the
+    /// client shows, or 60 for FreeRDP]
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    max_fps: Option<u32>,
     /// Which GPU to use: auto, none, or the path of a render node
     #[arg(long, default_value = "auto")]
     gpu: String,
@@ -200,7 +201,6 @@ fn main() -> anyhow::Result<()> {
         gpu.clone(),
         arguments.encoder,
         arguments.encoder_settings,
-        arguments.max_fps,
     )?;
     let insert_failed = |error: &dyn std::fmt::Display| anyhow::anyhow!("event loop: {error}");
     handle

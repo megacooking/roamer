@@ -576,7 +576,7 @@ mod tests {
         on_cpu.resize(size);
         gpu.read(&mut canvas, &[whole], &mut on_cpu).unwrap();
         let encoding = Encoding::on_cpu();
-        let make = || Encoder::suitable(&encoding, whole, video, Shows::Colors).unwrap();
+        let make = || Encoder::suitable(&encoding, 60, whole, video, Shows::Colors).unwrap();
         let mut planes = Vec::new();
         let mut encoders = [make(), make()];
         encoders[0].encode(&on_cpu, &[whole]).unwrap();

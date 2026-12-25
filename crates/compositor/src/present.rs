@@ -82,6 +82,8 @@ pub struct Frame {
     pub damage: Vec<Rectangle<i32, Logical>>,
     /// Where it is if the client shows a desktop and no windows.
     pub on_screen: Option<Point<i32, Logical>>,
+    /// How many of them there are in a second. A bitrate counts for so many.
+    pub rate: u32,
 }
 
 /// The frame of this window is on its way and its buffers are free.
@@ -105,7 +107,6 @@ pub fn start(
     gpu: Option<PathBuf>,
     encoder: Option<Choice>,
     settings: Settings,
-    max_fps: u32,
 ) -> anyhow::Result<Started> {
     // More of them wait for memory rather than do more, and the apps need cores too.
     let cores = thread::available_parallelism()?.get();
@@ -118,7 +119,7 @@ pub fn start(
     thread::Builder::new()
         .name("present".to_owned())
         .spawn(move || {
-            let encoding = Encoding::find(gpu.as_deref(), encoder, &settings, max_fps);
+            let encoding = Encoding::find(gpu.as_deref(), encoder, &settings);
             // Its context belongs to this thread.
             let gpu = gpu.and_then(|path| {
                 let gpu = Gpu::open(&path);
@@ -179,6 +180,8 @@ struct Window {
     /// For each of the parts, once something shines through. RDP has no such videos.
     opacity: Vec<Encoder>,
     lossy: Lossy,
+    /// See [`Frame::rate`].
+    rate: u32,
     repeat: Option<Repeat>,
     /// Goes to Roamer's own viewer.
     changes: Changes<Rectangle<i32, Logical>>,
@@ -395,6 +398,14 @@ impl Presenter {
             window.lossy.resize(frame.size);
             window.split(link.stream().is_some());
             window.on_gpu = None;
+            window.changes = Changes::default();
+            frame.damage = vec![whole];
+        }
+        if std::mem::replace(&mut window.rate, frame.rate) != frame.rate
+            && window.colors.iter().any(Encoder::has_bitrate)
+        {
+            // Otherwise it would take too many bits, or too few.
+            window.colors.clear();
             window.changes = Changes::default();
             frame.damage = vec![whole];
         }
@@ -740,8 +751,8 @@ impl Window {
         let is_opaque = self.find_opaque(gpu.as_deref_mut(), &tiles, opaque)?;
         let make = |shows| {
             let parts = self.parts.iter();
-            let encoders =
-                parts.map(|(part, size)| Encoder::suitable(encoding, *part, *size, shows));
+            let encoders = parts
+                .map(|(part, size)| Encoder::suitable(encoding, self.rate, *part, *size, shows));
             encoders.collect::<anyhow::Result<Vec<_>>>()
         };
         if self.colors.is_empty() {
@@ -787,7 +798,7 @@ impl Window {
             let encoder = Encoder::new(
                 (&encoding.backend, Codec::H264),
                 &settings,
-                encoding.rate,
+                self.rate,
                 part,
                 size,
                 Shows::Colors,
