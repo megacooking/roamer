@@ -297,6 +297,9 @@ impl Presenter {
                     // `Shown` comes when there is room.
                     return None;
                 }
+                if let Some(end) = self.flow.is_behind(now) {
+                    return Some(end);
+                }
                 let start = self.flow.next().map_or(start, |ready| ready.max(start));
                 if start > now {
                     return Some(start);

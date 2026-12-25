@@ -5,6 +5,9 @@
 //! while the client is just fast enough. So a frame should arrive when the
 //! client has finished the one before, which has to be predicted, because its
 //! answer takes a while to get here.
+//!
+//! The network can be slower than the pictures, too. Then they would wait there for
+//! seconds, so no more are sent while an answer is overdue.
 
 use std::{
     collections::VecDeque,
@@ -15,6 +18,11 @@ use tracing::trace;
 
 /// Better a short wait at the client than a client that has nothing to do.
 const EARLY: Duration = Duration::from_millis(1);
+/// So much later than usual an answer can come before it is overdue. A wireless network
+/// needs some of it all the time.
+const PATIENCE: Duration = Duration::from_millis(100);
+/// A frame without an answer does not hold up everything for longer than this.
+const LOST: Duration = Duration::from_secs(1);
 /// How much one more frame changes what is known about the client.
 const LEARN: f64 = 0.125;
 
@@ -150,6 +158,17 @@ impl Flow {
             _ => trip,
         });
         self.answered = Some(now);
+        // The client has not said anything about these, and never will.
+        self.in_flight.retain(|other| sent.at < other.at + LOST);
+    }
+
+    /// Until when the network has enough to do. An answer can end this earlier.
+    pub fn is_behind(&self, now: Instant) -> Option<Instant> {
+        let (first, last) = (self.in_flight.front()?, self.in_flight.back()?);
+        let usual = self.trip()? + self.speed.predict(first.work);
+        let is_overdue = first.at + usual + PATIENCE < now;
+        let end = last.at + LOST;
+        (is_overdue && now < end).then_some(end)
     }
 
     /// From sending a frame to the answer, without the work of the client.
@@ -220,6 +239,27 @@ mod tests {
             last = now;
         }
         result
+    }
+
+    #[test]
+    fn a_slow_network_gets_no_more_than_it_takes() {
+        let ms = Duration::from_millis;
+        let (begin, mut flow) = (Instant::now(), Flow::default());
+        let work = Work::Video(1);
+        flow.sent(0, work, begin, begin);
+        flow.told(0, begin + ms(10), Duration::ZERO, ms(2));
+        for number in 1..5 {
+            let now = begin + ms(16 * u64::from(number));
+            assert_eq!(flow.is_behind(now), None);
+            flow.sent(number, work, now, now);
+        }
+        let late = begin + ms(16 + 150);
+        let end = flow.is_behind(late).expect("the answer is overdue");
+        assert_eq!(flow.is_behind(end), None, "it goes on without an answer");
+        for number in 1..5 {
+            flow.told(number, late, Duration::ZERO, ms(2));
+        }
+        assert_eq!(flow.is_behind(late), None);
     }
 
     #[test]
