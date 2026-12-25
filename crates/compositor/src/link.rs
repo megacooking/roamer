@@ -17,7 +17,6 @@ use crate::{
     pixels::Canvas,
     planar, rdp, shown,
     stream::Out,
-    video,
 };
 
 type Areas = [Rectangle<i32, Logical>];
@@ -222,7 +221,8 @@ impl Link {
 
 fn region(area: Rectangle<i32, Logical>) -> Avc420Region {
     let area = planar::rectangle(area);
-    let (quantizer, quality) = (video::QUALITY, 100);
+    // FreeRDP only passes them on.
+    let (quantizer, quality) = (23, 100);
     Avc420Region::new(
         area.left,
         area.top,

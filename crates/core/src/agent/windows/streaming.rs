@@ -15,7 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use roamer_protocol::message::{App, AppId};
+use roamer_protocol::{
+    message::{App, AppId},
+    video::Settings,
+};
 use roamer_windows_host::Apps;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader, Lines, ReadBuf},
@@ -157,7 +160,15 @@ impl Streamed {
     pub async fn show(self: &Arc<Self>) -> Result<Shows, BackendError> {
         let failed = failed("show the apps");
         let pipes = Pipes::new(&self.user).map_err(&failed)?;
-        let mut arguments = format!("agent {COMMAND} {}", pipes.name());
+        let settings = self.store.encoder_settings().map_err(|error| {
+            BackendError::Failed(format!("could not read the settings for video: {error}"))
+        })?;
+        // As programs on Windows read their arguments. Nothing in it ends with a backslash.
+        let settings = settings.to_argument().replace('"', "\\\"");
+        let mut arguments = format!(
+            "agent {COMMAND} --encoder-settings \"{settings}\" {}",
+            pipes.name()
+        );
         for it in self.apps() {
             // A path cannot contain quotes.
             arguments += &format!(" {} \"{}\"", it.job.name(), it.path);
@@ -199,7 +210,7 @@ impl Streamed {
 
 /// What the other program does. `apps` are the names of the jobs, each with the path of
 /// the program in it.
-pub fn show_apps(pipes: &str, apps: &[String]) -> io::Result<()> {
+pub fn show_apps(pipes: &str, settings: &Settings, apps: &[String]) -> io::Result<()> {
     let [from, to, log] = process::open_pipes(pipes)?;
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::new("info"))
@@ -214,8 +225,10 @@ pub fn show_apps(pipes: &str, apps: &[String]) -> io::Result<()> {
     let work = jobs.collect::<io::Result<_>>().map_err(anyhow::Error::from);
     let work = work.and_then(|jobs| {
         let apps = Apps::new(jobs, &programs);
-        roamer_windows_host::run(apps, from, to, || {
+        roamer_windows_host::run(apps, settings, from, to, || {
             let _ = writeln!(&log, "{READY}");
+            let settings = settings.to_argument();
+            info!(settings, "Media Foundation encodes video");
         })
     });
     if let Err(error) = work {

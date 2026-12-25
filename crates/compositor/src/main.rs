@@ -48,6 +48,7 @@ use std::{
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
+use roamer_protocol::video::Settings;
 use smithay::{
     reexports::{
         calloop::{
@@ -87,12 +88,15 @@ struct Program {
 
 #[derive(Subcommand)]
 enum Question {
-    /// List the encoders for video, best first: a name, what it needs, and why it
-    /// does not work here, with tabs in between
+    /// List the encoders for video, best first: a name, what it needs, why it does not
+    /// work here, and `settings` if that is only because of these, with tabs in between
     Encoders {
         /// Which GPU to use: auto, none, or the path of a render node
         #[arg(long, default_value = "auto")]
         gpu: String,
+        /// What they have to take. See the other option with this name
+        #[arg(long, default_value = "{}", value_parser = Settings::from_argument)]
+        encoder_settings: Settings,
     },
 }
 
@@ -119,6 +123,9 @@ struct Arguments {
     /// Which encoder to use for video [default: the first that works]
     #[arg(long)]
     encoder: Option<Choice>,
+    /// How to encode, as JSON. The agent writes this
+    #[arg(long, default_value = "{}", value_parser = Settings::from_argument)]
+    encoder_settings: Settings,
     /// Who moves windows that the user drags, and snaps them to the edges of the screen.
     /// On a Wayland desktop, Roamer's own viewer always leaves that to the desktop
     #[arg(long, default_value = "client")]
@@ -136,12 +143,17 @@ fn find_gpu(chosen: &str) -> Option<PathBuf> {
     }
 }
 
-fn list_encoders(gpu: &str) {
-    for (encoder, works) in video::list(find_gpu(gpu).as_deref()) {
-        let help = encoder.get_help().map(ToString::to_string);
-        let problem = works.err().map(|error| format!("{error:#}"));
+fn list_encoders(gpu: &str, settings: &Settings) {
+    for encoder in video::list(find_gpu(gpu).as_deref(), settings) {
+        let help = encoder.name.get_help().map(ToString::to_string);
+        let problem = encoder.works.err().map(|error| format!("{error:#}"));
         let [help, problem] = [help, problem].map(Option::unwrap_or_default);
-        println!("{}\t{help}\t{problem}", encoder.get_name());
+        let only = if encoder.only_settings {
+            "settings"
+        } else {
+            ""
+        };
+        println!("{}\t{help}\t{problem}\t{only}", encoder.name.get_name());
     }
 }
 
@@ -152,8 +164,12 @@ fn main() -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let program = Program::parse();
-    if let Some(Question::Encoders { gpu }) = program.question {
-        list_encoders(&gpu);
+    if let Some(Question::Encoders {
+        gpu,
+        encoder_settings,
+    }) = program.question
+    {
+        list_encoders(&gpu, &encoder_settings);
         return Ok(());
     }
     let arguments = program.arguments.context("nothing to do")?;
@@ -175,7 +191,13 @@ fn main() -> anyhow::Result<()> {
         presenter,
         formats,
         can_encode,
-    } = present::start(to_main, gpu.clone(), arguments.encoder)?;
+    } = present::start(
+        to_main,
+        gpu.clone(),
+        arguments.encoder,
+        arguments.encoder_settings,
+        arguments.max_fps,
+    )?;
     let insert_failed = |error: &dyn std::fmt::Display| anyhow::anyhow!("event loop: {error}");
     handle
         .insert_source(done, |event, (), state| match event {

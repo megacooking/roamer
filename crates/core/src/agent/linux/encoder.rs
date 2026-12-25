@@ -5,6 +5,7 @@
 
 use std::{path::Path, process::Stdio, time::Duration};
 
+use roamer_protocol::video::Settings;
 use tokio::{process::Command, time::timeout};
 
 use crate::agent::backend::{BackendError, Encoder};
@@ -12,13 +13,19 @@ use crate::agent::backend::{BackendError, Encoder};
 /// It tries each of them. A GPU that sleeps needs a moment to wake up.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-pub async fn find(compositor: &Path, gpu: &str) -> Result<Vec<Encoder>, BackendError> {
+/// Says which encoders there are, and whether they work with these settings.
+pub async fn find(
+    compositor: &Path,
+    gpu: &str,
+    settings: &Settings,
+) -> Result<Vec<Encoder>, BackendError> {
     let program = compositor.display();
     let failed = |why: &dyn std::fmt::Display| {
         BackendError::Failed(format!("could not ask {program}: {why}"))
     };
     let asked = Command::new(compositor)
         .args(["encoders", "--gpu", gpu])
+        .args(["--encoder-settings", &settings.to_argument()])
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output();
@@ -33,11 +40,12 @@ pub async fn find(compositor: &Path, gpu: &str) -> Result<Vec<Encoder>, BackendE
 
 fn read(lines: &str) -> Vec<Encoder> {
     let encoder = |line: &str| {
-        let mut parts = line.splitn(3, '\t').map(str::to_owned);
+        let mut parts = line.splitn(4, '\t').map(str::to_owned);
         Some(Encoder {
             name: parts.next()?,
             hardware: parts.next()?,
             problem: parts.next().filter(|problem| !problem.is_empty()),
+            only_settings: parts.next().is_some_and(|part| part == "settings"),
         })
     };
     lines.lines().filter_map(encoder).collect()
@@ -53,11 +61,16 @@ mod tests {
             name: name.to_owned(),
             hardware: hardware.to_owned(),
             problem: problem.map(str::to_owned),
+            only_settings: problem == Some("no such option"),
         };
         assert_eq!(
-            read("nvenc\tNVIDIA GPUs\topen it: no\nx264\tThe CPU\t\n"),
+            read(
+                "nvenc\tNVIDIA GPUs\topen it: no\t\nvaapi\tOthers\tno such option\tsettings\n\
+                 x264\tThe CPU\t\t\n"
+            ),
             [
                 encoder("nvenc", "NVIDIA GPUs", Some("open it: no")),
+                encoder("vaapi", "Others", Some("no such option")),
                 encoder("x264", "The CPU", None),
             ]
         );
@@ -65,7 +78,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_compositor_is_named() {
-        let error = find(Path::new("/no/roamer-compositor"), "auto").await;
+        let error = find(
+            Path::new("/no/roamer-compositor"),
+            "auto",
+            &Settings::default(),
+        )
+        .await;
         assert!(
             error
                 .unwrap_err()

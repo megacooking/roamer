@@ -14,22 +14,29 @@ use std::{
 };
 
 use libloading::Library;
-use tracing::{debug, info};
+use roamer_protocol::video::{Coder, Outbox, Profile, RateControl, Settings};
+use tracing::{debug, info, warn};
 use windows::{
     Win32::{
         Media::MediaFoundation::{
-            CLSID_MSH264DecoderMFT, CLSID_MSH264EncoderMFT, CODECAPI_AVEncCommonRateControlMode,
-            CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoEncodeQP, CODECAPI_AVLowLatencyMode,
-            ICodecAPI, IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform,
-            MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY,
-            MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-            MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE,
-            MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX, MF_VERSION, MFMediaType_Video,
-            MFNominalRange_0_255, MFSTARTUP_LITE, MFT_MESSAGE_COMMAND_DRAIN,
+            CLSID_MSH264DecoderMFT, CLSID_MSH264EncoderMFT, CODECAPI_AVEncCommonBufferSize,
+            CODECAPI_AVEncCommonMaxBitRate, CODECAPI_AVEncCommonMeanBitRate,
+            CODECAPI_AVEncCommonQualityVsSpeed, CODECAPI_AVEncCommonRateControlMode,
+            CODECAPI_AVEncH264CABACEnable, CODECAPI_AVEncMPVDefaultBPictureCount,
+            CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncNumWorkerThreads, CODECAPI_AVEncVideoEncodeQP,
+            CODECAPI_AVEncVideoMaxNumRefFrame, CODECAPI_AVEncVideoMaxQP, CODECAPI_AVEncVideoMinQP,
+            CODECAPI_AVLowLatencyMode, ICodecAPI, IMFMediaBuffer, IMFMediaType, IMFSample,
+            IMFTransform, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
+            MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE,
+            MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
+            MF_MT_SUBTYPE, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX, MF_VERSION,
+            MFMediaType_Video, MFNominalRange_0_255, MFSTARTUP_LITE, MFT_MESSAGE_COMMAND_DRAIN,
             MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
             MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFVideoFormat_H264,
             MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFVideoTransferMatrix_BT709,
-            eAVEncCommonRateControlMode_Quality, eAVEncH264VProfile_Main,
+            eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_PeakConstrainedVBR,
+            eAVEncCommonRateControlMode_Quality, eAVEncH264VProfile_Base, eAVEncH264VProfile_High,
+            eAVEncH264VProfile_Main,
         },
         System::{
             Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
@@ -302,32 +309,118 @@ impl Decoder {
 }
 
 /// So many bits for each pixel are enough to look good. It counts only for an encoder
-/// that does not know [`QUALITY`].
+/// that does not know a constant quality.
 const BITS: f64 = 0.12;
-/// Lower is better and larger. What stands still is not sent again, so every picture has
-/// to look good.
-const QUALITY: u64 = 23;
+/// The encoder of Windows takes no lower one.
+const LOWEST_QP: u32 = 16;
 /// Only a client that has lost something needs a whole picture again, and it gets a new
 /// encoder.
 const NEVER: u32 = 0x7FFF_FFFF;
+/// An encoder that holds back more pictures than this has to give them.
+const MOST_HELD: usize = 16;
 
 pub struct Encoder {
     size: (u32, u32),
     rate: u32,
+    settings: Settings,
     /// Nothing if the last one takes no more.
     transform: Option<Transform>,
+    outbox: Outbox,
 }
 
 impl Encoder {
     /// Both lengths must be even.
-    pub fn new(size: (u32, u32), rate: u32) -> Option<Self> {
+    pub fn new(size: (u32, u32), rate: u32, settings: &Settings) -> Option<Self> {
         let mut it = Self {
             size,
             rate,
+            settings: settings.clone().sound(),
             transform: None,
+            outbox: Outbox::default(),
         };
-        it.transform = Some(it.begin()?);
-        Some(it)
+        it.transform = it.begin();
+        if it.transform.is_none() && it.settings != Settings::default() {
+            warn!("the settings of the encoder do not work here, so they do not count");
+            it.settings = Settings::default();
+            it.transform = it.begin();
+        }
+        it.transform.is_some().then_some(it)
+    }
+
+    /// How many pictures it has got and not given yet.
+    pub fn held(&self) -> usize {
+        self.outbox.held()
+    }
+
+    /// What Media Foundation calls the settings.
+    fn options(&self) -> Vec<(GUID, VARIANT)> {
+        let settings = &self.settings;
+        let mut options = vec![
+            (
+                CODECAPI_AVLowLatencyMode,
+                VARIANT::from(settings.b_frames == 0),
+            ),
+            (
+                CODECAPI_AVEncMPVGOPSize,
+                VARIANT::from(match settings.keyframe_interval {
+                    0 => NEVER,
+                    interval => interval,
+                }),
+            ),
+            (
+                CODECAPI_AVEncCommonRateControlMode,
+                VARIANT::from(match settings.rate_control {
+                    RateControl::Quality => eAVEncCommonRateControlMode_Quality.0,
+                    RateControl::Constant => eAVEncCommonRateControlMode_CBR.0,
+                    RateControl::Variable => eAVEncCommonRateControlMode_PeakConstrainedVBR.0,
+                } as u32),
+            ),
+        ];
+        let mut set = |name, value: u32| options.push((name, VARIANT::from(value)));
+        if let Some((usual, most)) = settings.bitrates() {
+            set(CODECAPI_AVEncCommonMeanBitRate, usual * 1000);
+            set(CODECAPI_AVEncCommonMaxBitRate, most * 1000);
+            // In bytes.
+            let buffer = settings.buffer_for(most).saturating_mul(1000 / 8);
+            set(CODECAPI_AVEncCommonBufferSize, buffer);
+            let (best, worst) = settings.limits();
+            if let Some(best) = best {
+                set(CODECAPI_AVEncVideoMinQP, best);
+            }
+            if let Some(worst) = worst {
+                set(CODECAPI_AVEncVideoMaxQP, worst);
+            }
+        }
+        if let Some(speed) = settings.preset.speed() {
+            // 100 is the slowest.
+            set(
+                CODECAPI_AVEncCommonQualityVsSpeed,
+                u32::from(7 - speed) * 100 / 6,
+            );
+        }
+        if settings.b_frames > 0 {
+            set(CODECAPI_AVEncMPVDefaultBPictureCount, settings.b_frames);
+        }
+        if settings.references > 0 {
+            set(CODECAPI_AVEncVideoMaxNumRefFrame, settings.references);
+        }
+        if settings.threads > 0 {
+            set(CODECAPI_AVEncNumWorkerThreads, settings.threads);
+        }
+        if settings.rate_control == RateControl::Quality {
+            // The other three numbers in it are for certain kinds of pictures.
+            let qp = u64::from(settings.qp.max(LOWEST_QP));
+            options.push((CODECAPI_AVEncVideoEncodeQP, VARIANT::from(qp)));
+        }
+        let is_cabac = match settings.coder {
+            Coder::Automatic => None,
+            Coder::Cabac => Some(true),
+            Coder::Cavlc => Some(false),
+        };
+        if let Some(is_cabac) = is_cabac {
+            options.push((CODECAPI_AVEncH264CABACEnable, VARIANT::from(is_cabac)));
+        }
+        options
     }
 
     fn begin(&self) -> Option<Transform> {
@@ -343,6 +436,12 @@ impl Encoder {
         let ((width, height), rate) = (self.size, self.rate);
         let bits = (f64::from(width * height) * f64::from(rate) * BITS) as u32;
         let bits = bits.clamp(2_000_000, 60_000_000);
+        let bits = (self.settings.bitrates()).map_or(bits, |(usual, _)| usual * 1000);
+        let profile = match self.settings.profile {
+            Profile::Baseline => eAVEncH264VProfile_Base,
+            Profile::Main | Profile::Automatic => eAVEncH264VProfile_Main,
+            Profile::High => eAVEncH264VProfile_High,
+        };
         let video = |format| {
             let it = transform.media_type(format)?;
             // SAFETY: the pointers live long enough.
@@ -359,15 +458,7 @@ impl Encoder {
         // documentation asks for.
         unsafe {
             if let Ok(options) = transform.it.cast::<ICodecAPI>() {
-                for (name, value) in [
-                    (CODECAPI_AVLowLatencyMode, VARIANT::from(true)),
-                    (CODECAPI_AVEncMPVGOPSize, VARIANT::from(NEVER)),
-                    (
-                        CODECAPI_AVEncCommonRateControlMode,
-                        VARIANT::from(eAVEncCommonRateControlMode_Quality.0 as u32),
-                    ),
-                    (CODECAPI_AVEncVideoEncodeQP, VARIANT::from(QUALITY)),
-                ] {
+                for (name, value) in self.options() {
                     if let Err(error) = options.SetValue(&name, &value) {
                         debug!(%error, ?name, "the encoder does not know an option");
                     }
@@ -375,7 +466,7 @@ impl Encoder {
             }
             let output = video(&MFVideoFormat_H264)?;
             output.SetUINT32(&MF_MT_AVG_BITRATE, bits)?;
-            output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32)?;
+            output.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.0 as u32)?;
             transform.it.SetOutputType(0, &output, 0)?;
             transform
                 .it
@@ -385,40 +476,48 @@ impl Encoder {
     }
 
     /// Takes the brightness of all rows, and then the colors, with rows of the width.
-    /// Every picture gives a video. If this fails, the next one gets a new transform.
+    /// Every picture gives a video, unless the settings ask for B-frames. Then nothing may
+    /// come for the first ones. If this fails, the next one gets a new transform.
     pub fn encode(&mut self, picture: &[u8]) -> Option<Vec<u8>> {
         let mut transform = match self.transform.take() {
             Some(transform) => transform,
             None => self.begin()?,
         };
-        let video = Self::encode_with(&mut transform, picture);
-        let video = video.inspect_err(|error| debug!(%error, "could not encode"));
-        let video = video.ok()?;
-        if !video.is_empty() {
+        let made = Self::encode_with(&mut transform, picture);
+        let made = made.inspect_err(|error| debug!(%error, "could not encode"));
+        let video = self.outbox.next(made.ok()?);
+        let most_held = match self.settings.b_frames {
+            0 => 0,
+            _ => MOST_HELD,
+        };
+        if self.outbox.held() <= most_held {
             self.transform = Some(transform);
             return Some(video);
         }
         // With low latency this should not happen, but one of the encoders of Wine waits
         // for about 50 pictures. It gives what it holds, but takes nothing after that.
         debug!("the encoder holds a picture back");
+        self.outbox = Outbox::default();
         // SAFETY: this message has no parameter.
         let drained = unsafe { transform.it.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) };
-        let video = drained.and_then(|()| Self::take_all(&transform));
-        let video = video.inspect_err(|error| debug!(%error, "could not get a video"));
-        video.ok().filter(|video| !video.is_empty())
+        let rest = drained.and_then(|()| Self::take_all(&transform));
+        let rest = rest.inspect_err(|error| debug!(%error, "could not get a video"));
+        // The client shows only the last one.
+        let video = [vec![video], rest.ok()?].concat().concat();
+        Some(video).filter(|video| !video.is_empty())
     }
 
-    fn encode_with(transform: &mut Transform, picture: &[u8]) -> Result<Vec<u8>> {
+    fn encode_with(transform: &mut Transform, picture: &[u8]) -> Result<Vec<Vec<u8>>> {
         transform.put(picture)?;
         Self::take_all(transform)
     }
 
-    fn take_all(transform: &Transform) -> Result<Vec<u8>> {
-        let mut video = Vec::new();
+    fn take_all(transform: &Transform) -> Result<Vec<Vec<u8>>> {
+        let mut made = Vec::new();
         loop {
             match transform.take() {
-                Ok(data) => video.extend(data),
-                Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(video),
+                Ok(data) => made.push(data),
+                Err(error) if error.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(made),
                 Err(error) => return Err(error),
             }
         }
@@ -433,8 +532,10 @@ mod tests {
     #[test]
     fn pictures_come_back_almost_as_they_were() {
         let (width, height) = (320_usize, 240_usize);
-        let (Some(mut encoder), Some(mut decoder)) = (Encoder::new((320, 240), 60), Decoder::new())
-        else {
+        let (Some(mut encoder), Some(mut decoder)) = (
+            Encoder::new((320, 240), 60, &Settings::default()),
+            Decoder::new(),
+        ) else {
             return eprintln!("there is no H.264 here");
         };
         let brightness = |number: usize| 20 + (number / 2) as u8;
@@ -455,5 +556,41 @@ mod tests {
         // Some give each picture only with the next one.
         assert!(late <= 1, "{late} did not come");
         assert!(decoder.decode(b"no video").is_none());
+    }
+
+    /// Wine ignores most of them, so this only shows that none of them breaks something.
+    #[test]
+    fn every_setting_still_makes_a_video() {
+        let usual = Settings::default();
+        if Encoder::new((320, 240), 60, &usual).is_none() {
+            return eprintln!("there is no H.264 here");
+        }
+        let ways = [
+            r#"{"rate-control": "constant", "bitrate": 5000, "buffer": 50}"#,
+            r#"{"rate-control": "variable", "min-qp": 10, "max-qp": 40}"#,
+            r#"{"preset": "slowest", "references": 2, "threads": 2}"#,
+            r#"{"preset": "fastest", "qp": 1, "keyframe-interval": 30}"#,
+            r#"{"profile": "baseline", "b-frames": 2, "coder": "cabac"}"#,
+            r#"{"profile": "high", "coder": "cabac", "b-frames": 2}"#,
+        ];
+        for way in ways {
+            let settings = Settings::from_argument(way).unwrap();
+            let encoder = Encoder::new((320, 240), 60, &settings);
+            let mut encoder = encoder.unwrap_or_else(|| panic!("{way}"));
+            let (mut sent, mut empty) = (0, 0);
+            for number in 0..60_u8 {
+                let picture = vec![number * 4; 320 * 240 * 3 / 2];
+                let video = encoder.encode(&picture);
+                let video = video.unwrap_or_else(|| panic!("{way}: nothing for {number}"));
+                *(if video.is_empty() {
+                    &mut empty
+                } else {
+                    &mut sent
+                }) += 1;
+            }
+            println!("{way}: {sent} sent, {empty} empty, {} held", encoder.held());
+            let may_wait = settings.sound().b_frames > 0;
+            assert!(sent > 0 && (empty == 0 || may_wait), "{way}: {empty}");
+        }
     }
 }

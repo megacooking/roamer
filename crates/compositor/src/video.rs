@@ -20,6 +20,7 @@ use rayon::{
     iter::{IndexedParallelIterator, ParallelIterator},
     slice::ParallelSliceMut,
 };
+use roamer_protocol::video::{Coder, Outbox, Preset, Profile, RateControl, Settings, Switch};
 use smithay::utils::{Logical, Rectangle, Size};
 use tracing::{debug, info, warn};
 use yuv::{
@@ -32,8 +33,6 @@ use crate::{
     pixels::{BYTES, Canvas},
 };
 
-/// Lower is better and larger. This shows a little loss.
-pub const QUALITY: u8 = 23;
 /// Rows that one thread converts at a time.
 const BAND: usize = 64;
 /// Neither blue nor red.
@@ -125,13 +124,28 @@ pub enum Choice {
     X264,
 }
 
-/// Says which encoders there are, and what keeps them from working here.
-pub fn list(gpu: Option<&Path>) -> Vec<(PossibleValue, anyhow::Result<()>)> {
-    let choices = Choice::value_variants().iter();
-    let named = choices.filter_map(|choice| Some((choice.to_possible_value()?, *choice)));
-    named
-        .map(|(name, choice)| (name, Backend::open(choice, gpu).map(drop)))
-        .collect()
+/// An encoder that can be chosen.
+pub struct Listed {
+    pub name: PossibleValue,
+    /// Whether it works here with the settings of the owner.
+    pub works: anyhow::Result<()>,
+    /// It does not, but it would without them.
+    pub only_settings: bool,
+}
+
+pub fn list(gpu: Option<&Path>, settings: &Settings) -> Vec<Listed> {
+    let usual = Settings::default();
+    let look = |choice: &Choice| {
+        let works = Backend::open(*choice, gpu, settings).map(drop);
+        let only_settings =
+            works.is_err() && *settings != usual && Backend::open(*choice, gpu, &usual).is_ok();
+        Some(Listed {
+            name: choice.to_possible_value()?,
+            works,
+            only_settings,
+        })
+    };
+    Choice::value_variants().iter().filter_map(look).collect()
 }
 
 /// What encodes on this machine.
@@ -159,25 +173,7 @@ impl fmt::Display for Backend {
 }
 
 impl Backend {
-    /// Takes the chosen one, or else the best one that really works.
-    pub fn find(gpu: Option<&Path>, chosen: Option<Choice>) -> Option<Self> {
-        let others = Choice::value_variants().iter().copied();
-        for choice in chosen.into_iter().chain(others) {
-            match Self::open(choice, gpu) {
-                Ok(backend) => {
-                    info!("video is encoded by {backend}");
-                    return Some(backend);
-                }
-                Err(error) if Some(choice) == chosen => {
-                    warn!("{choice:?} was chosen for video, but does not work here: {error:#}");
-                }
-                Err(error) => debug!(?choice, "this encoder does not work here: {error:#}"),
-            }
-        }
-        None
-    }
-
-    fn open(choice: Choice, gpu: Option<&Path>) -> anyhow::Result<Self> {
+    fn open(choice: Choice, gpu: Option<&Path>, settings: &Settings) -> anyhow::Result<Self> {
         // SAFETY: this only sets a number.
         unsafe { ff::av_log_set_level(ff::AV_LOG_QUIET) };
         let gpu = gpu.context("there is no GPU to use");
@@ -186,60 +182,210 @@ impl Backend {
                 let path = gpu?;
                 let open = |low_power| {
                     let device = Device::open(path)?;
-                    Self::Vaapi { device, low_power }.tried()
+                    Self::Vaapi { device, low_power }.tried(settings)
                 };
                 open(true).or_else(|_| open(false))
             }
-            Choice::Nvenc => gpu.and(Self::Nvenc.tried()),
-            Choice::X264 => Self::Software.tried(),
+            Choice::Nvenc => gpu.and_then(|_| Self::Nvenc.tried(settings)),
+            Choice::X264 => Self::Software.tried(settings),
         }
     }
 
     /// Fails if it cannot encode a picture.
-    fn tried(self) -> anyhow::Result<Self> {
+    fn tried(self, settings: &Settings) -> anyhow::Result<Self> {
         let mut canvas = Canvas::default();
         let size = Size::from((320, 240));
         canvas.resize(size);
         let whole = Rectangle::from_size(size);
-        let mut encoder = Encoder::new(&self, whole, size, Shows::Colors)?;
+        let mut encoder = Encoder::new(&self, settings, 60, whole, size, Shows::Colors)?;
         encoder.encode(&canvas, &[whole])?;
         Ok(self)
     }
 
-    fn options(&self) -> (&'static CStr, Vec<(&'static str, String)>) {
-        let quality = QUALITY.to_string();
-        let text = str::to_owned;
+    fn codec(&self) -> &'static CStr {
         match self {
-            Self::Vaapi { low_power, .. } => (
-                c"h264_vaapi",
-                vec![
-                    ("low_power", u8::from(*low_power).to_string()),
-                    ("rc_mode", text("CQP")),
-                    ("qp", quality),
-                    // One picture goes in, and the same one comes out.
-                    ("async_depth", text("1")),
-                ],
-            ),
-            Self::Nvenc => (
-                c"h264_nvenc",
-                vec![
-                    ("preset", text("p2")),
-                    ("tune", text("ull")),
-                    ("rc", text("constqp")),
-                    ("qp", quality),
-                    ("zerolatency", text("1")),
-                    ("delay", text("0")),
-                ],
-            ),
-            Self::Software => (
-                c"libx264",
-                vec![
-                    ("preset", text("ultrafast")),
-                    ("tune", text("zerolatency")),
-                    ("qp", quality),
-                ],
-            ),
+            Self::Vaapi { .. } => c"h264_vaapi",
+            Self::Nvenc => c"h264_nvenc",
+            Self::Software => c"libx264",
         }
+    }
+
+    /// What this encoder calls the settings, and what makes one picture come out for each
+    /// that goes in.
+    fn options(&self, settings: &Settings) -> Vec<(&'static str, String)> {
+        let mut options = Vec::new();
+        let mut set = |name, value: &str| options.push((name, value.to_owned()));
+        let speed = settings.preset.speed();
+        let qp = settings.qp.to_string();
+        let is_adaptive = match settings.adaptive_quantization {
+            Switch::Automatic => None,
+            Switch::Off => Some("0"),
+            Switch::On => Some("1"),
+        };
+        match self {
+            Self::Vaapi { low_power, .. } => {
+                set("low_power", if *low_power { "1" } else { "0" });
+                set("async_depth", "1");
+                match settings.rate_control {
+                    RateControl::Quality => {
+                        set("rc_mode", "CQP");
+                        set("qp", &qp);
+                    }
+                    RateControl::Constant => set("rc_mode", "CBR"),
+                    RateControl::Variable => set("rc_mode", "VBR"),
+                }
+                if let Some(speed) = speed {
+                    set("quality", &speed.to_string());
+                }
+            }
+            Self::Nvenc => {
+                set(
+                    "preset",
+                    &format!("p{}", speed.map_or(2, |speed| 8 - speed)),
+                );
+                set("tune", "ull");
+                // B-frames then build only on older pictures, and hold nothing back.
+                set("zerolatency", "1");
+                // It looks ahead only if it may hold back that many pictures and 5 more.
+                let delay = match settings.lookahead {
+                    0 => 0,
+                    lookahead => lookahead + settings.b_frames + 5,
+                };
+                set("delay", &delay.to_string());
+                match settings.rate_control {
+                    RateControl::Quality => {
+                        set("rc", "constqp");
+                        set("qp", &qp);
+                    }
+                    RateControl::Constant => set("rc", "cbr"),
+                    RateControl::Variable => set("rc", "vbr"),
+                }
+                if let Some(is_adaptive) = is_adaptive {
+                    set("spatial-aq", is_adaptive);
+                }
+                set("rc-lookahead", &settings.lookahead.to_string());
+            }
+            Self::Software => {
+                set("preset", x264_preset(settings.preset));
+                set("tune", "zerolatency");
+                if settings.rate_control == RateControl::Quality {
+                    set("qp", &qp);
+                }
+                if let Some(is_adaptive) = is_adaptive {
+                    set("aq-mode", is_adaptive);
+                }
+                set("rc-lookahead", &settings.lookahead.to_string());
+                // It would only add to the delay.
+                set("b-pyramid", "none");
+            }
+        }
+        match (settings.profile, self) {
+            (Profile::Automatic, _) => {}
+            (Profile::Baseline, Self::Vaapi { .. }) => set("profile", "constrained_baseline"),
+            (Profile::Baseline, _) => set("profile", "baseline"),
+            (Profile::Main, _) => set("profile", "main"),
+            (Profile::High, _) => set("profile", "high"),
+        }
+        match settings.coder {
+            Coder::Automatic => {}
+            Coder::Cabac => set("coder", "cabac"),
+            Coder::Cavlc => set("coder", "cavlc"),
+        }
+        options
+    }
+}
+
+fn x264_preset(preset: Preset) -> &'static str {
+    match preset {
+        Preset::Slowest => "veryslow",
+        Preset::Slower => "slower",
+        Preset::Slow => "slow",
+        Preset::Medium => "medium",
+        Preset::Fast => "fast",
+        Preset::Faster => "veryfast",
+        Preset::Fastest | Preset::Automatic => "ultrafast",
+    }
+}
+
+/// What encodes, and how the owner wants it.
+pub struct Encoding {
+    pub backend: Backend,
+    pub settings: Settings,
+    /// The most pictures in a second. A bitrate counts for so many.
+    pub rate: u32,
+}
+
+impl Encoding {
+    /// Takes the chosen encoder, or else the best one that really works. One that works
+    /// only without the settings of the owner is better than none.
+    pub fn find(
+        gpu: Option<&Path>,
+        chosen: Option<Choice>,
+        settings: &Settings,
+        rate: u32,
+    ) -> Option<Self> {
+        let usual = Settings::default();
+        let ways = || {
+            [settings, &usual]
+                .into_iter()
+                .take(1 + usize::from(*settings != usual))
+        };
+        let others = Choice::value_variants().iter();
+        let others = ways().flat_map(|settings| others.clone().map(move |it| (*it, settings)));
+        let chosen = chosen
+            .into_iter()
+            .flat_map(|it| ways().map(move |settings| (it, settings)));
+        let is_wanted = chosen.clone().next();
+        for (choice, with) in chosen.chain(others) {
+            match Backend::open(choice, gpu, with) {
+                Ok(backend) => {
+                    info!("video is encoded by {backend}");
+                    if with == settings {
+                        info!(
+                            settings = settings.to_argument(),
+                            "the encoder takes them all"
+                        );
+                    } else {
+                        warn!("the settings of the encoder do not work here, so they do not count");
+                    }
+                    return Some(Self {
+                        backend,
+                        settings: with.clone(),
+                        rate,
+                    });
+                }
+                Err(error) if Some((choice, with)) == is_wanted => {
+                    warn!("{choice:?} was chosen for video, but does not work here: {error:#}");
+                }
+                Err(error) => debug!(?choice, "this encoder does not work here: {error:#}"),
+            }
+        }
+        None
+    }
+
+    /// Always there, because this program is linked with it.
+    pub fn on_cpu() -> Self {
+        Self {
+            backend: Backend::Software,
+            settings: Settings::default(),
+            // Only for a bitrate, and it has none.
+            rate: 60,
+        }
+    }
+
+    /// Gives up what may be the reason that something did not work. Returns false if
+    /// nothing is left.
+    pub fn simplify(&mut self) -> bool {
+        if self.settings != Settings::default() {
+            warn!("the settings of the encoder do not work, so they do not count any more");
+            self.settings = Settings::default();
+        } else if matches!(self.backend, Backend::Software) {
+            return false;
+        } else {
+            warn!("{} does not encode any more, so the CPU does", self.backend);
+            self.backend = Backend::Software;
+        }
+        true
     }
 }
 
@@ -298,6 +444,9 @@ pub struct Encoder {
     shared: Option<(Owned<ff::AVFrame>, Planes)>,
     width: usize,
     height: usize,
+    /// How many pictures went in.
+    count: i64,
+    outbox: Outbox,
 }
 
 /// Whether pictures of this size can be encoded.
@@ -309,32 +458,62 @@ pub fn fits(size: Size<i32, Logical>) -> bool {
 impl Encoder {
     /// Takes the one that suits such a video, or else another one.
     pub fn suitable(
-        backend: &Backend,
+        encoding: &Encoding,
         part: Rectangle<i32, Logical>,
         size: Size<i32, Logical>,
         shows: Shows,
     ) -> anyhow::Result<Self> {
-        let is_for_cpu = shows == Shows::Opacity || size.w * size.h < SMALL;
-        let (first, second) = if is_for_cpu {
-            (&Backend::Software, backend)
-        } else {
-            (backend, &Backend::Software)
+        let Encoding {
+            backend,
+            settings,
+            rate,
+        } = encoding;
+        let settings = match shows {
+            Shows::Colors => settings.clone(),
+            // Loss is easy to see here, and most of the time nothing changes. But it has
+            // to come as late as the colors.
+            Shows::Opacity => Settings {
+                b_frames: settings.b_frames,
+                ..Settings::default()
+            },
         };
-        Self::new(first, part, size, shows).or_else(|error| {
-            debug!(?size, "{first} does not encode this: {error:#}");
-            Self::new(second, part, size, shows)
-        })
+        let is_for_cpu = shows == Shows::Opacity || size.w * size.h < SMALL;
+        let with = |backend, is_other: bool| {
+            let mut settings = settings.clone();
+            if is_other {
+                // They have the names of the chosen encoder.
+                settings.options.clear();
+            }
+            Self::new(backend, &settings, *rate, part, size, shows)
+        };
+        let is_software = matches!(backend, Backend::Software);
+        let on_cpu = || with(&Backend::Software, !is_software);
+        if is_for_cpu {
+            on_cpu().or_else(|error| {
+                debug!(?size, "the CPU does not encode this: {error:#}");
+                with(backend, false)
+            })
+        } else {
+            with(backend, false).or_else(|error| {
+                debug!(?size, "{backend} does not encode this: {error:#}");
+                on_cpu()
+            })
+        }
     }
 
     /// `size` is that of the video. It must be even, and no smaller than the part.
     pub fn new(
         backend: &Backend,
+        settings: &Settings,
+        rate: u32,
         part: Rectangle<i32, Logical>,
         size: Size<i32, Logical>,
         shows: Shows,
     ) -> anyhow::Result<Self> {
         let (width, height) = (size.w, size.h);
-        let (name, options) = backend.options();
+        let settings = settings.clone().sound();
+        let options = backend.options(&settings);
+        let name = backend.codec();
         // SAFETY: the name ends with a zero.
         let codec = unsafe { ff::avcodec_find_encoder_by_name(name.as_ptr()) };
         if codec.is_null() {
@@ -351,18 +530,40 @@ impl Encoder {
             let context = &mut *context.ptr();
             context.width = width;
             context.height = height;
-            context.time_base = ff::AVRational { num: 1, den: 60 };
-            context.framerate = ff::AVRational { num: 60, den: 1 };
+            let rate = number(rate);
+            context.time_base = ff::AVRational { num: 1, den: rate };
+            context.framerate = ff::AVRational { num: rate, den: 1 };
             context.pix_fmt = if uploads.is_some() {
                 ff::AVPixelFormat::AV_PIX_FMT_VAAPI
             } else {
                 ff::AVPixelFormat::AV_PIX_FMT_NV12
             };
-            // Nothing gets lost on the way, so only the first picture has to
-            // stand for itself.
-            context.gop_size = i32::from(i16::MAX);
-            context.max_b_frames = 0;
-            context.flags |= ff::AV_CODEC_FLAG_LOW_DELAY.cast_signed();
+            context.gop_size = match settings.keyframe_interval {
+                0 => i32::from(i16::MAX),
+                interval => number(interval),
+            };
+            context.max_b_frames = number(settings.b_frames);
+            if settings.b_frames == 0 {
+                context.flags |= ff::AV_CODEC_FLAG_LOW_DELAY.cast_signed();
+            }
+            if let Some((usual, most)) = settings.bitrates() {
+                context.bit_rate = i64::from(usual) * 1000;
+                context.rc_max_rate = i64::from(most) * 1000;
+                context.rc_buffer_size = number(settings.buffer_for(most).saturating_mul(1000));
+                let (best, worst) = settings.limits();
+                if let Some(best) = best {
+                    context.qmin = number(best);
+                }
+                if let Some(worst) = worst {
+                    context.qmax = number(worst);
+                }
+            }
+            if settings.references > 0 {
+                context.refs = number(settings.references);
+            }
+            if settings.threads > 0 && matches!(backend, Backend::Software) {
+                context.thread_count = number(settings.threads);
+            }
             // What RDP says.
             context.color_range = ff::AVColorRange::AVCOL_RANGE_JPEG;
             context.colorspace = ff::AVColorSpace::AVCOL_SPC_BT709;
@@ -378,6 +579,24 @@ impl Encoder {
                 "set an option",
                 ff::av_opt_set((*context.ptr()).priv_data, name.as_ptr(), value.as_ptr(), 0)
             );
+        }
+        // Those of the owner come last, so they win.
+        let own = settings.options.split_whitespace();
+        for (name, value) in own.filter_map(|option| option.split_once('=')) {
+            let set = || -> anyhow::Result<()> {
+                let (name, value) = (CString::new(name)?, CString::new(value)?);
+                check!(
+                    "set it",
+                    ff::av_opt_set(
+                        context.ptr().cast(),
+                        name.as_ptr(),
+                        value.as_ptr(),
+                        ff::AV_OPT_SEARCH_CHILDREN,
+                    )
+                );
+                Ok(())
+            };
+            set().with_context(|| format!("the option {name}={value}"))?;
         }
         check!(
             "open the encoder",
@@ -408,12 +627,19 @@ impl Encoder {
             shared: None,
             width: usize::try_from(width)?,
             height: usize::try_from(height)?,
+            count: 0,
+            outbox: Outbox::default(),
         };
         // Otherwise anything could be beyond the part.
         let (lumas, colors, _) = it.planes()?;
         lumas.fill(0);
         colors.fill(GRAY);
         Ok(it)
+    }
+
+    /// How many pictures it has got and not given yet.
+    pub fn held(&self) -> usize {
+        self.outbox.held()
     }
 
     pub fn part(&self) -> Rectangle<i32, Logical> {
@@ -427,7 +653,8 @@ impl Encoder {
         is_same(self.width, size.w) && is_same(self.height, size.h)
     }
 
-    /// Encodes the canvas. Only `damage` is new since the last time.
+    /// Encodes the canvas. Only `damage` is new since the last time. Gives nothing if the
+    /// encoder waits for more pictures.
     pub fn encode(
         &mut self,
         canvas: &Canvas,
@@ -435,7 +662,8 @@ impl Encoder {
     ) -> anyhow::Result<Vec<u8>> {
         self.convert(canvas, damage)?;
         let Some(uploads) = &self.uploads else {
-            return self.submit(self.picture.ptr());
+            let picture = self.picture.ptr();
+            return self.submit(picture);
         };
         // SAFETY: this takes nothing.
         let upload = Owned::new(unsafe { ff::av_frame_alloc() })?;
@@ -453,11 +681,21 @@ impl Encoder {
     /// Where the GPU can put a picture for [`Self::encode_shared`]. Fails if the
     /// encoder cannot read what the GPU draws.
     pub fn shared(&mut self) -> anyhow::Result<&mut Planes> {
+        if self.keeps_pictures() {
+            bail!("the encoder may still read the last picture");
+        }
         let shared = match self.shared.take() {
             Some(shared) => shared,
             None => self.share()?,
         };
         Ok(&mut self.shared.insert(shared).1)
+    }
+
+    /// It cannot encode a picture before the next ones are there.
+    fn keeps_pictures(&self) -> bool {
+        // SAFETY: the context belongs to `self`.
+        let most = unsafe { (*self.codec.ptr()).max_b_frames };
+        most > 0 || self.held() > 0
     }
 
     pub fn is_shared(&self) -> bool {
@@ -509,9 +747,10 @@ impl Encoder {
     }
 
     /// Encodes what the GPU has put into [`Self::shared`].
-    pub fn encode_shared(&self) -> anyhow::Result<Vec<u8>> {
+    pub fn encode_shared(&mut self) -> anyhow::Result<Vec<u8>> {
         let (picture, _) = self.shared.as_ref().context("nothing is shared")?;
-        self.submit(picture.ptr())
+        let picture = picture.ptr();
+        self.submit(picture)
     }
 
     /// The brightness and the colors of the picture, and how long their rows are.
@@ -588,25 +827,33 @@ impl Encoder {
         Ok(())
     }
 
-    fn submit(&self, picture: *mut ff::AVFrame) -> anyhow::Result<Vec<u8>> {
+    fn submit(&mut self, picture: *mut ff::AVFrame) -> anyhow::Result<Vec<u8>> {
+        // SAFETY: the picture is one of ours. An encoder that changes their order needs
+        // to know it.
+        unsafe { (*picture).pts = self.count };
+        self.count += 1;
         check!("encode", ff::avcodec_send_frame(self.codec.ptr(), picture));
-        let mut encoded = Vec::new();
+        let mut made = Vec::new();
         loop {
             // SAFETY: both belong to `self`.
             let code = unsafe { ff::avcodec_receive_packet(self.codec.ptr(), self.packet.ptr()) };
-            if code == ff::AVERROR(ff::EAGAIN) && !encoded.is_empty() {
-                return Ok(encoded);
+            if code == ff::AVERROR(ff::EAGAIN) {
+                return Ok(self.outbox.next(made));
             }
             if code < 0 {
                 bail!("encode: {}", message(code));
             }
             // SAFETY: the packet has this many bytes until it is reused.
-            encoded.extend_from_slice(unsafe {
+            made.push(unsafe {
                 let packet = &*self.packet.ptr();
-                slice::from_raw_parts(packet.data, usize::try_from(packet.size)?)
+                slice::from_raw_parts(packet.data, usize::try_from(packet.size)?).to_vec()
             });
         }
     }
+}
+
+fn number(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
 }
 
 /// The GPU to use if nobody has chosen one: the first that has a driver.
@@ -694,14 +941,15 @@ mod tests {
 
     #[test]
     fn a_picture_becomes_h264() {
-        let backend = Backend::find(None, None).expect("x264 works everywhere");
+        let usual = Settings::default();
+        let found = Encoding::find(None, None, &usual, 60).expect("x264 works everywhere");
         let mut canvas = Canvas::default();
         // Both are odd.
         let size = Size::from((333, 201));
         canvas.resize(size);
         let whole = Rectangle::from_size(size);
         let even = Size::from((334, 202));
-        let encoder = Encoder::new(&backend, whole, even, Shows::Colors);
+        let encoder = Encoder::new(&found.backend, &usual, 60, whole, even, Shows::Colors);
         let mut encoder = encoder.expect("an encoder");
         let first = encoder.encode(&canvas, &[whole]).expect("a picture");
         assert_eq!(first[..4], [0, 0, 0, 1], "it begins with a start code");
@@ -716,7 +964,7 @@ mod tests {
         let whole = Rectangle::from_size(size);
         let mut canvas = Canvas::default();
         canvas.resize(size);
-        let make = || Encoder::new(&Backend::Software, whole, size, Shows::Colors).unwrap();
+        let make = || Encoder::suitable(&Encoding::on_cpu(), whole, size, Shows::Colors).unwrap();
         let mut encoder = make();
         encoder.convert(&canvas, &[whole]).unwrap();
         // It ends where a band does, and where the picture does.
@@ -745,10 +993,10 @@ mod tests {
 
     #[test]
     fn a_video_stays_while_its_size_does() {
-        let backend = Backend::Software;
+        let encoding = Encoding::on_cpu();
         let part = |width: i32| Rectangle::from_size((width, 100).into());
         let size = Size::from((256, 192));
-        let mut encoder = Encoder::suitable(&backend, part(200), size, Shows::Opacity).unwrap();
+        let mut encoder = Encoder::suitable(&encoding, part(200), size, Shows::Opacity).unwrap();
         assert!(encoder.takes(part(256), size));
         assert_eq!(encoder.part(), part(256));
         assert!(!encoder.takes(part(257), (320, 192).into()));
@@ -756,9 +1004,148 @@ mod tests {
 
     #[test]
     fn a_choice_that_does_not_work_leaves_another() {
-        let works: Vec<_> = list(None).into_iter().map(|(_, it)| it.is_ok()).collect();
-        assert_eq!(works, [false, false, true]);
-        let backend = Backend::find(None, Some(Choice::Nvenc));
-        assert!(matches!(backend, Some(Backend::Software)));
+        let usual = Settings::default();
+        let works = list(None, &usual).into_iter().map(|it| it.works.is_ok());
+        assert_eq!(works.collect::<Vec<_>>(), [false, false, true]);
+        let found = Encoding::find(None, Some(Choice::Nvenc), &usual, 60).unwrap();
+        assert!(matches!(found.backend, Backend::Software));
+    }
+
+    fn with(changes: &[(&str, &str)]) -> Settings {
+        let mut settings = Settings::default();
+        for (name, value) in changes {
+            let setting = roamer_protocol::video::settings().find(|it| it.name == *name);
+            settings.set(setting.unwrap(), value).unwrap();
+        }
+        settings
+    }
+
+    #[test]
+    fn settings_that_do_not_work_do_not_count() {
+        let broken = with(&[("options", "no-such-option=1"), ("qp", "30")]);
+        let [vaapi, _, x264] = &list(None, &broken)[..] else {
+            panic!("another encoder")
+        };
+        assert!(x264.only_settings && !vaapi.only_settings);
+        let problem = format!("{:#}", x264.works.as_ref().unwrap_err());
+        let expected = "the option no-such-option=1: ";
+        assert!(problem.starts_with(expected), "{problem}");
+        let mut found = Encoding::find(None, None, &broken, 60).unwrap();
+        assert_eq!(found.settings, Settings::default());
+        // As if they had failed later.
+        found.settings = broken;
+        assert!(found.simplify());
+        assert_eq!(found.settings, Settings::default());
+        assert!(!found.simplify());
+    }
+
+    /// Encodes a moving picture in every way that there is. With a GPU, that one, too.
+    #[test]
+    fn every_setting_makes_a_video_and_delays_only_what_it_says() {
+        let gpu = first_gpu();
+        let size = Size::from((640, 512));
+        let whole = Rectangle::from_size(size);
+        let ways: [(&[(&str, &str)], usize); 12] = [
+            (&[], 0),
+            (&[("rate-control", "constant"), ("bitrate", "5000")], 0),
+            (
+                &[
+                    ("rate-control", "variable"),
+                    ("min-qp", "10"),
+                    ("max-qp", "40"),
+                ],
+                0,
+            ),
+            (&[("preset", "slowest"), ("references", "4")], 0),
+            (&[("preset", "medium"), ("keyframe-interval", "10")], 0),
+            (&[("preset", "fastest"), ("threads", "4")], 0),
+            (&[("profile", "baseline"), ("b-frames", "2")], 0),
+            (&[("profile", "main"), ("coder", "cavlc")], 0),
+            (&[("profile", "high"), ("coder", "cabac")], 0),
+            (
+                &[
+                    ("rate-control", "variable"),
+                    ("adaptive-quantization", "on"),
+                ],
+                0,
+            ),
+            (&[("b-frames", "2")], 2),
+            (
+                &[
+                    ("rate-control", "variable"),
+                    ("lookahead", "8"),
+                    ("b-frames", "4"),
+                ],
+                17,
+            ),
+        ];
+        let backends: Vec<_> = Choice::value_variants()
+            .iter()
+            .filter_map(|it| Backend::open(*it, gpu.as_deref(), &Settings::default()).ok())
+            .collect();
+        for backend in &backends {
+            for (changes, most) in ways {
+                let settings = with(changes);
+                let encoder = Encoder::new(backend, &settings, 60, whole, size, Shows::Colors);
+                let mut encoder = encoder.unwrap_or_else(|error| {
+                    panic!("{backend} with {changes:?}: {error:#}");
+                });
+                let mut canvas = Canvas::default();
+                canvas.resize(size);
+                let mut sent = 0;
+                for number in 0..40_u8 {
+                    let area = Rectangle::new((i32::from(number) * 8, 64).into(), (64, 64).into());
+                    canvas.write(area, &vec![number * 6; 64 * 64 * BYTES]);
+                    let video = encoder.encode(&canvas, &[area]).unwrap();
+                    if video.is_empty() {
+                        assert!(sent <= 1, "{backend}, {changes:?}: a gap at {number}");
+                    } else {
+                        assert_eq!(video[..3], [0, 0, 0]);
+                        sent += 1;
+                    }
+                }
+                println!("{backend}, {changes:?}: holds {}", encoder.held());
+                assert!(encoder.held() <= most, "{backend}, {changes:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bitrate_is_kept() {
+        let gpu = first_gpu();
+        let size = Size::from((640, 512));
+        let whole = Rectangle::from_size(size);
+        let settings = with(&[("rate-control", "constant"), ("bitrate", "4000")]);
+        let mut noise = 1_u32;
+        let mut next = || {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            noise.to_le_bytes()[0] / 4
+        };
+        let length = usize::try_from(size.w * size.h).unwrap() * BYTES;
+        // No encoder remembers so many by itself.
+        let pictures = [(); 8].map(|()| (0..length).map(|_| next()).collect::<Vec<_>>());
+        for choice in Choice::value_variants() {
+            let Ok(backend) = Backend::open(*choice, gpu.as_deref(), &settings) else {
+                continue;
+            };
+            for rate in [60, 120] {
+                let encoder = Encoder::new(&backend, &settings, rate, whole, size, Shows::Colors);
+                let mut encoder = encoder.unwrap();
+                let mut canvas = Canvas::default();
+                canvas.resize(size);
+                let mut bytes = 0;
+                // Two seconds, of which the first begins with a whole picture.
+                for number in 0..2 * rate {
+                    canvas.write(whole, &pictures[usize::try_from(number % 8).unwrap()]);
+                    let video = encoder.encode(&canvas, &[whole]).unwrap();
+                    bytes += if number < rate { 0 } else { video.len() };
+                }
+                let kbit = bytes * 8 / 1000;
+                println!("{backend}, {rate} pictures: {kbit} kbit in a second");
+                assert!((2000..5000).contains(&kbit), "{backend}, {rate}: {kbit}");
+            }
+        }
     }
 }

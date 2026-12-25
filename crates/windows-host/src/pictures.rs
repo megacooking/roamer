@@ -3,7 +3,10 @@
 use std::{borrow::Cow, sync::OnceLock, time::Instant};
 
 use rayon::prelude::*;
-use roamer_protocol::stream::{self, Area};
+use roamer_protocol::{
+    stream::{self, Area},
+    video::{Changes, Settings},
+};
 use roamer_windows_desktop::h264::Encoder;
 use tracing::warn;
 use yuv::{
@@ -129,7 +132,7 @@ pub fn can_encode() -> bool {
     static CAN_ENCODE: OnceLock<bool> = OnceLock::new();
     *CAN_ENCODE.get_or_init(|| {
         let (width, height) = stream::video_size([0; 4]);
-        let can = Encoder::new((width.into(), height.into()), RATE).is_some();
+        let can = Encoder::new((width.into(), height.into()), RATE, &Settings::default()).is_some();
         if !can {
             warn!("this Windows cannot encode video, so apps are shown only over RDP");
         }
@@ -145,41 +148,70 @@ pub struct Update {
 }
 
 /// What the client has of one window.
-#[derive(Default)]
 pub struct Sent {
+    settings: Settings,
     last: Option<Frame>,
     repeat: Option<Repeat>,
     /// For each part of the window, with the size of its video.
     encoders: Vec<((u16, u16), Encoder)>,
+    changes: Changes<Area>,
 }
 
 /// Sends the same again. [`stream::Picture`] says why.
 struct Repeat {
     areas: Vec<Area>,
     at: Instant,
-    left: u32,
+    /// How often it was sent again.
+    done: usize,
 }
 
 impl Sent {
+    pub fn new(settings: Settings) -> Self {
+        Self {
+            settings,
+            last: None,
+            repeat: None,
+            encoders: Vec::new(),
+            changes: Changes::default(),
+        }
+    }
+
+    /// How many pictures the encoders have got and not given yet.
+    fn held(&self) -> usize {
+        let held = self.encoders.iter().map(|(_, encoder)| encoder.held());
+        held.max().unwrap_or(0)
+    }
+
     /// Returns nothing if there is nothing to send.
     pub fn next(&mut self, new: Frame, now: Instant) -> Option<Update> {
         let old = self.last.take();
         let old = old.filter(|old| (old.width, old.height) == (new.width, new.height));
+        if old.is_none() {
+            self.changes = Changes::default();
+        }
         let changed = match &old {
             Some(old) => new.differs(old),
             None => vec![true; new.columns() * new.height.div_ceil(TILE)],
         };
         let size = (new.width as u16, new.height as u16);
-        let (areas, left) = if changed.contains(&true) {
-            (new.areas(&changed), stream::REPEATS)
+        let (areas, done) = if changed.contains(&true) {
+            (new.areas(&changed), 0)
         } else {
             let Some(repeat) = self.repeat.take_if(|repeat| repeat.at <= now) else {
                 self.last = Some(new);
                 return None;
             };
-            (repeat.areas, repeat.left - 1)
+            (repeat.areas, repeat.done + 1)
         };
-        let Some(videos) = self.encode(&new, &areas) else {
+        let held = self.held();
+        let whole = || vec![[0, 0, size.0, size.1]];
+        let is_one = self.encoders.len() == 1;
+        let mut all = self.changes.with(&areas, held);
+        if held > 0 && !is_one {
+            // Each part holds others.
+            all = whole();
+        }
+        let Some(videos) = self.encode(&new, &all) else {
             // The next picture then begins from nothing.
             warn!("could not encode a window");
             self.encoders.clear();
@@ -188,15 +220,15 @@ impl Sent {
         self.last = Some(new);
         // With several videos, another one may still owe something.
         let is_one = self.encoders.len() == 1;
-        let whole = || vec![[0, 0, size.0, size.1]];
-        self.repeat = (left > 0).then(|| Repeat {
-            areas: if is_one { areas.clone() } else { whole() },
-            at: now + stream::CALM,
-            left,
+        let (needed, pause) = stream::repeats(self.held());
+        self.repeat = (done < needed).then(|| Repeat {
+            areas: if is_one { areas } else { whole() },
+            at: now + pause,
+            done,
         });
         Some(Update {
             size,
-            areas,
+            areas: all,
             videos,
         })
     }
@@ -207,7 +239,7 @@ impl Sent {
         let sizes = || parts.iter().map(|part| stream::video_size(*part));
         if !self.encoders.iter().map(|(size, _)| *size).eq(sizes()) {
             let make = |size: (u16, u16)| {
-                let encoder = Encoder::new((size.0.into(), size.1.into()), RATE)?;
+                let encoder = Encoder::new((size.0.into(), size.1.into()), RATE, &self.settings)?;
                 Some((size, encoder))
             };
             self.encoders = sizes().map(make).collect::<Option<_>>()?;
@@ -262,11 +294,11 @@ mod tests {
 
     #[test]
     fn every_change_becomes_video() {
-        if Encoder::new((192, 192), RATE).is_none() {
+        if Encoder::new((192, 192), RATE, &Settings::default()).is_none() {
             return eprintln!("there is no H.264 here");
         }
         let mut now = Instant::now();
-        let mut sent = Sent::default();
+        let mut sent = Sent::new(Settings::default());
         let mut window = frame(150, 300);
         let first = sent.next(window.clone(), now).expect("a picture");
         assert_eq!((first.size, first.areas.len()), ((150, 300), 1));

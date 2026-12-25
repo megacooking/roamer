@@ -246,8 +246,19 @@ const STEP: u16 = 64;
 
 /// See [`Picture`].
 pub const CALM: Duration = Duration::from_millis(50);
+/// Longer than a picture of a game takes.
+const HURRY: Duration = Duration::from_millis(20);
 /// See [`Picture`].
 pub const REPEATS: u32 = 2;
+
+/// How often the host sends the last areas again if its encoders hold back so many
+/// pictures, and how long it waits before the next time.
+#[must_use]
+pub fn repeats(held: usize) -> (usize, Duration) {
+    // Each one brings out a picture that is waited for.
+    let pause = if held == 0 { CALM } else { HURRY };
+    (REPEATS as usize + held, pause)
+}
 
 /// The part of a window that each of its videos shows.
 pub fn parts((width, height): (u16, u16)) -> Vec<Area> {
@@ -283,6 +294,10 @@ pub fn video_size([_, _, width, height]: Area) -> (u16, u16) {
 /// Some decoders give a picture only when they get the next one or two. So whenever a
 /// window has stood still for [`CALM`], the host sends its last areas again, but not more
 /// than [`REPEATS`] times.
+///
+/// With B-frames, the encoder of the host also gives a picture later. Until then the
+/// videos have no data, and then the areas are those of all pictures that are on the way.
+/// See [`repeats`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picture {
     pub frame: u32,

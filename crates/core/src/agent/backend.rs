@@ -28,8 +28,10 @@ pub struct Encoder {
     pub name: String,
     /// The hardware that it needs.
     pub hardware: String,
-    /// What keeps it from working here.
+    /// What keeps it from working here, with the settings of the owner.
     pub problem: Option<String>,
+    /// It is only the settings. If this one is chosen, it works without them.
+    pub only_settings: bool,
 }
 
 /// Runs apps with an existing display server.
@@ -51,8 +53,8 @@ pub trait Backend: Send + Sync {
         Ok(())
     }
 
-    /// The encoders that the owner can choose from, best first. None if the
-    /// display server does not leave that choice.
+    /// The encoders that the owner can choose from, best first, and whether they work
+    /// with the settings of the owner. None if there is no choice.
     async fn encoders(&self) -> Result<Vec<Encoder>, BackendError> {
         Ok(Vec::new())
     }

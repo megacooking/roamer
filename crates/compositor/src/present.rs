@@ -14,8 +14,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use anyhow::bail;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-use roamer_protocol::stream;
+use roamer_protocol::{
+    stream,
+    video::{Changes, Settings},
+};
 use smithay::{
     backend::{
         allocator::{Format, dmabuf::Dmabuf},
@@ -37,7 +41,7 @@ use crate::{
     state::State,
     stream::Out,
     title::{self, Painter, TitleBar},
-    video::{self, Backend, Choice, Encoder, Shows},
+    video::{self, Choice, Encoder, Encoding, Shows},
 };
 
 const MAX_THREADS: usize = 8;
@@ -92,11 +96,13 @@ pub struct Started {
 }
 
 /// `gpu` draws the windows of apps that use it too, and encodes video, if it can.
-/// `encoder` is the one that the owner has chosen for that.
+/// `encoder` is the one that the owner has chosen for that, and `settings` say how.
 pub fn start(
     to_main: Sender<FromPresenter>,
     gpu: Option<PathBuf>,
     encoder: Option<Choice>,
+    settings: Settings,
+    max_fps: u32,
 ) -> anyhow::Result<Started> {
     // More of them wait for memory rather than do more, and the apps need cores too.
     let cores = thread::available_parallelism()?.get();
@@ -109,7 +115,7 @@ pub fn start(
     thread::Builder::new()
         .name("present".to_owned())
         .spawn(move || {
-            let backend = Backend::find(gpu.as_deref(), encoder);
+            let encoding = Encoding::find(gpu.as_deref(), encoder, &settings, max_fps);
             // Its context belongs to this thread.
             let gpu = gpu.and_then(|path| {
                 let gpu = Gpu::open(&path);
@@ -117,8 +123,8 @@ pub fn start(
                     .ok()
             });
             let formats = gpu.as_ref().map(Gpu::formats).unwrap_or_default();
-            let _ = found.send((formats, backend.is_some()));
-            Presenter::new(to_main, backend, gpu).run(&receiver);
+            let _ = found.send((formats, encoding.is_some()));
+            Presenter::new(to_main, encoding, gpu).run(&receiver);
         })?;
     let (formats, can_encode) = formats.recv()?;
     Ok(Started {
@@ -145,7 +151,7 @@ struct Presenter {
     windows: HashMap<u32, Window>,
     painter: Painter,
     /// Nothing if this machine cannot encode video.
-    backend: Option<Backend>,
+    encoding: Option<Encoding>,
     gpu: Option<Gpu>,
     started: Instant,
 }
@@ -169,6 +175,8 @@ struct Window {
     opacity: Vec<Encoder>,
     lossy: Lossy,
     repeat: Option<Repeat>,
+    /// Goes to Roamer's own viewer.
+    changes: Changes<Rectangle<i32, Logical>>,
     /// The number of its first frame, until the client has shown it.
     first: Option<u32>,
     was_sent: bool,
@@ -179,18 +187,19 @@ struct Repeat {
     damage: Areas,
     opaque: Areas,
     at: Instant,
-    left: u32,
+    /// How often it was sent again.
+    done: usize,
 }
 
 impl Presenter {
-    fn new(to_main: Sender<FromPresenter>, backend: Option<Backend>, gpu: Option<Gpu>) -> Self {
+    fn new(to_main: Sender<FromPresenter>, encoding: Option<Encoding>, gpu: Option<Gpu>) -> Self {
         Self {
             to_main,
             link: None,
             flow: Flow::default(),
             windows: HashMap::new(),
             painter: Painter::default(),
-            backend,
+            encoding,
             gpu,
             started: Instant::now(),
         }
@@ -313,11 +322,13 @@ impl Presenter {
                 let Some(it) = window.repeat.take_if(|repeat| repeat.at <= now) else {
                     continue;
                 };
-                let backend = &mut self.backend;
-                let sent = window.send_video(*id, out, backend, gpu, &it.damage, &it.opaque);
-                window.repeat = (it.left > 1).then(|| Repeat {
-                    at: now + stream::CALM,
-                    left: it.left - 1,
+                let encoding = &mut self.encoding;
+                let sent = window.send_video(*id, out, encoding, gpu, &it.damage, &it.opaque);
+                let done = it.done + 1;
+                let (needed, pause) = stream::repeats(window.held());
+                window.repeat = (done < needed).then(|| Repeat {
+                    at: now + pause,
+                    done,
                     ..it
                 });
                 sent
@@ -364,6 +375,7 @@ impl Presenter {
             window.lossy.resize(frame.size);
             window.split(link.stream().is_some());
             window.on_gpu = None;
+            window.changes = Changes::default();
             frame.damage = vec![whole];
         }
         if window.surface.is_none() {
@@ -408,8 +420,8 @@ impl Presenter {
             drop(frame.layers);
         }
         if let Some(out) = link.stream() {
-            let (backend, gpu) = (&mut self.backend, self.gpu.as_mut());
-            if let Some(sent) = window.send_video(id, out, backend, gpu, &damage, &opaque) {
+            let (encoding, gpu) = (&mut self.encoding, self.gpu.as_mut());
+            if let Some(sent) = window.send_video(id, out, encoding, gpu, &damage, &opaque) {
                 window.sent(sent.0);
                 self.flow.sent(sent.0, sent.1, now, Instant::now());
                 // With several videos, another one may still owe something.
@@ -417,8 +429,8 @@ impl Presenter {
                 window.repeat = Some(Repeat {
                     damage: if is_one { damage } else { vec![whole] },
                     opaque,
-                    at: now + stream::CALM,
-                    left: stream::REPEATS,
+                    at: now + stream::repeats(window.held()).1,
+                    done: 0,
                 });
             }
         } else {
@@ -448,12 +460,12 @@ impl Presenter {
             return;
         };
         let size = window.canvas.size();
-        if let Some(backend) = &self.backend
+        if let Some(encoding) = &mut self.encoding
             && window.lossy.is_video(&exact, now)
             && video::fits(size)
             && link.takes_video()
         {
-            match window.encode(backend, self.gpu.as_mut(), &exact, opaque) {
+            match window.encode(encoding, self.gpu.as_mut(), &exact, opaque) {
                 Ok(video) => {
                     let sent = link.video(surface, &video.areas, &video.encoded, time);
                     if let Some(sent) = sent {
@@ -470,9 +482,12 @@ impl Presenter {
                     }
                 }
                 Err(error) => {
-                    warn!(%error, "no more video, because it could not be encoded");
+                    warn!(%error, "could not encode a window");
                     window.colors.clear();
-                    self.backend = None;
+                    if !encoding.simplify() {
+                        warn!("so there is no more video");
+                        self.encoding = None;
+                    }
                 }
             }
         }
@@ -491,6 +506,12 @@ impl Window {
             self.first = Some(frame);
             self.was_sent = true;
         }
+    }
+
+    /// How many pictures the encoders have got and not given yet.
+    fn held(&self) -> usize {
+        let all = self.colors.iter().chain(&self.opacity);
+        all.map(Encoder::held).max().unwrap_or(0)
     }
 
     /// Decides which videos show the window, now that it has another size.
@@ -600,7 +621,7 @@ impl Window {
         &mut self,
         id: u32,
         out: &Out,
-        backend: &mut Option<Backend>,
+        encoding: &mut Option<Encoding>,
         gpu: Option<&mut Gpu>,
         damage: &Areas,
         opaque: &Areas,
@@ -608,7 +629,14 @@ impl Window {
         if damage.is_empty() {
             return None;
         }
-        let videos = self.videos(backend, gpu, damage, opaque);
+        let held = self.held();
+        let mut damage = &self.changes.with(damage, held);
+        let whole = vec![Rectangle::from_size(self.canvas.size())];
+        if held > 0 && self.parts.len() > 1 {
+            // Each part holds others.
+            damage = &whole;
+        }
+        let videos = self.videos(encoding, gpu, damage, opaque);
         let videos = videos.inspect_err(|error| {
             warn!(%error, "could not encode a window");
             // The next frame begins from nothing.
@@ -619,32 +647,32 @@ impl Window {
         Some((frame, Work::Video(size.w * size.h)))
     }
 
-    /// Makes all videos of a window for Roamer's own viewer. If this fails once, only
-    /// the CPU encodes from then on.
+    /// Makes all videos of a window for Roamer's own viewer.
     fn videos(
         &mut self,
-        backend: &mut Option<Backend>,
+        encoding: &mut Option<Encoding>,
         mut gpu: Option<&mut Gpu>,
         damage: &Areas,
         opaque: &Areas,
     ) -> anyhow::Result<Vec<Vec<u8>>> {
-        let backend = backend.get_or_insert(Backend::Software);
-        let encoded = self.try_videos(backend, gpu.as_deref_mut(), damage, opaque);
-        encoded.or_else(|error| {
+        let encoding = encoding.get_or_insert_with(Encoding::on_cpu);
+        loop {
+            let encoded = self.try_videos(encoding, gpu.as_deref_mut(), damage, opaque);
+            let Err(error) = encoded else {
+                return encoded;
+            };
             self.colors.clear();
             self.opacity.clear();
-            if matches!(backend, Backend::Software) {
+            warn!(%error, "could not encode a window");
+            if !encoding.simplify() {
                 return Err(error);
             }
-            warn!(%error, "{backend} does not encode any more, so the CPU does");
-            *backend = Backend::Software;
-            self.try_videos(backend, gpu, damage, opaque)
-        })
+        }
     }
 
     fn try_videos(
         &mut self,
-        backend: &Backend,
+        encoding: &Encoding,
         mut gpu: Option<&mut Gpu>,
         damage: &Areas,
         opaque: &Areas,
@@ -654,7 +682,7 @@ impl Window {
         let make = |shows| {
             let parts = self.parts.iter();
             let encoders =
-                parts.map(|(part, size)| Encoder::suitable(backend, *part, *size, shows));
+                parts.map(|(part, size)| Encoder::suitable(encoding, *part, *size, shows));
             encoders.collect::<anyhow::Result<Vec<_>>>()
         };
         if self.colors.is_empty() {
@@ -681,7 +709,7 @@ impl Window {
     /// Makes video of the damage for RDP, but not where a window is translucent.
     fn encode(
         &mut self,
-        backend: &Backend,
+        encoding: &Encoding,
         mut gpu: Option<&mut Gpu>,
         damage: &Areas,
         opaque: &Areas,
@@ -697,12 +725,25 @@ impl Window {
         let whole = vec![Rectangle::from_size(self.canvas.size())];
         let new = if self.colors.is_empty() {
             let (part, size) = self.parts[0];
-            self.colors = vec![Encoder::new(backend, part, size, Shows::Colors)?];
+            let settings = encoding.settings.without_delay();
+            let encoder = Encoder::new(
+                &encoding.backend,
+                &settings,
+                encoding.rate,
+                part,
+                size,
+                Shows::Colors,
+            )?;
+            self.colors = vec![encoder];
             &whole
         } else {
             &areas
         };
         let encoded = self.encode_colors(gpu, new)?.concat();
+        if encoded.is_empty() {
+            // The own options of the owner can do that.
+            bail!("the encoder holds pictures back, which FreeRDP cannot take");
+        }
         Ok(Video {
             encoded,
             areas,

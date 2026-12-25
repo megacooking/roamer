@@ -7,8 +7,10 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context, Result, bail};
-use clap::{Args, Subcommand, ValueEnum};
+use anyhow::{Context, Result, anyhow, bail};
+use clap::{
+    Arg, ArgMatches, Args, FromArgMatches, Subcommand, ValueEnum, builder::PossibleValuesParser,
+};
 #[cfg(any(target_os = "linux", windows))]
 use roamer_core::agent::setup;
 #[cfg(windows)]
@@ -17,6 +19,7 @@ use roamer_core::agent::windows::{
 };
 #[cfg(target_os = "linux")]
 use roamer_core::agent::{
+    backend::Encoder,
     linux::{LinuxBackend, Options, compositor},
     store::Snapping,
 };
@@ -28,6 +31,7 @@ use roamer_protocol::{
     computer_name,
     message::AppId,
     pairing::{MAX_ATTEMPTS, VALID_FOR},
+    video::{self, Kind, Setting, Settings},
 };
 use tracing_subscriber::EnvFilter;
 
@@ -141,12 +145,22 @@ enum Command {
     /// Show the windows of apps to a client. Only the agent starts this
     #[cfg(windows)]
     #[command(name = streaming::COMMAND, hide = true)]
-    ShowApps { pipes: String, apps: Vec<String> },
-    /// Show or choose what encodes the video of apps: a GPU or the CPU
-    #[cfg(target_os = "linux")]
+    ShowApps {
+        #[arg(long, value_parser = Settings::from_argument)]
+        encoder_settings: Settings,
+        pipes: String,
+        apps: Vec<String>,
+    },
+    /// Show or choose what encodes the video of apps, and how. All of it is H.264
     Encoder {
         /// A name from the list, or auto for the first that works
+        #[cfg(target_os = "linux")]
         name: Option<String>,
+        #[command(flatten)]
+        changes: Changes,
+        /// Go back to the defaults first
+        #[arg(long)]
+        reset: bool,
     },
     /// Show or choose who moves the windows that you drag, and snaps them to the edges
     /// of the screen. On a Wayland desktop, Roamer's own viewer always leaves it to
@@ -220,8 +234,13 @@ pub fn main(arguments: Arguments) -> Result<()> {
     }
     // It runs as the user, who may not read the files of the agent.
     #[cfg(windows)]
-    if let Command::ShowApps { pipes, apps } = &arguments.command {
-        return Ok(streaming::show_apps(pipes, apps)?);
+    if let Command::ShowApps {
+        encoder_settings,
+        pipes,
+        apps,
+    } = &arguments.command
+    {
+        return Ok(streaming::show_apps(pipes, encoder_settings, apps)?);
     }
     #[cfg(windows)]
     prepare(&state, arguments.state.is_some())?;
@@ -280,8 +299,17 @@ async fn run(command: Command, store: Store, backend: Arc<dyn Backend>) -> Resul
         Command::Stream { allow } => allow_streaming(&store, allow),
         #[cfg(windows)]
         Command::Account { account } => choose_account(&store, account),
-        #[cfg(target_os = "linux")]
-        Command::Encoder { name } => choose_encoder(&store, backend.as_ref(), name).await,
+        Command::Encoder {
+            #[cfg(target_os = "linux")]
+            name,
+            changes,
+            reset,
+        } => {
+            set_up_encoder(&store, &changes, reset)?;
+            #[cfg(target_os = "linux")]
+            choose_encoder(&store, backend.as_ref(), name).await?;
+            show_encoder_settings(&store)
+        }
         #[cfg(target_os = "linux")]
         Command::Snapping { who } => choose_snapping(&store, who),
         Command::Apps => apps(&store, backend.as_ref()).await,
@@ -437,7 +465,9 @@ async fn choose_encoder(store: &Store, backend: &dyn Backend, name: Option<Strin
             let encoder = known.with_context(|| {
                 format!("there is no encoder \"{name}\". List them with: roamer agent encoder")
             })?;
-            if let Some(problem) = &encoder.problem {
+            if let Some(problem) = &encoder.problem
+                && !encoder.only_settings
+            {
                 bail!("{name} does not work here: {problem}");
             }
             store.set_encoder(Some(name.to_owned()))?;
@@ -445,6 +475,7 @@ async fn choose_encoder(store: &Store, backend: &dyn Backend, name: Option<Strin
     }
     let chosen = store.encoder()?;
     let first = encoders.iter().find(|encoder| encoder.problem.is_none());
+    let first = first.or_else(|| encoders.iter().find(|encoder| encoder.only_settings));
     let first = first.map_or("nothing", |encoder| &encoder.name);
     let line = |name: &str, about: &str| {
         let is_chosen = name == chosen.as_deref().unwrap_or("auto");
@@ -454,6 +485,10 @@ async fn choose_encoder(store: &Store, backend: &dyn Backend, name: Option<Strin
     for encoder in &encoders {
         let hardware = &encoder.hardware;
         match &encoder.problem {
+            Some(problem) if encoder.only_settings => {
+                let why = format!("{hardware}. Does not take the settings: {problem}");
+                line(&encoder.name, &why);
+            }
             Some(problem) => {
                 line(
                     &encoder.name,
@@ -463,10 +498,107 @@ async fn choose_encoder(store: &Store, backend: &dyn Backend, name: Option<Strin
             None => line(&encoder.name, hardware),
         }
     }
+    let is_used = |encoder: &&Encoder| chosen.as_ref().is_none_or(|it| encoder.name == *it);
+    let used: Vec<_> = encoders.iter().filter(is_used).collect();
+    if used.iter().all(|it| it.problem.is_some()) && used.iter().any(|it| it.only_settings) {
+        println!("\nThe settings do not work, so they do not count.");
+    }
+    println!("\nChoose with: roamer agent encoder NAME\n");
+    Ok(())
+}
+
+/// Changes all of them or none.
+fn set_up_encoder(store: &Store, changes: &Changes, reset: bool) -> Result<()> {
+    let old = store.encoder_settings()?;
+    let mut new = if reset {
+        Settings::default()
+    } else {
+        old.clone()
+    };
+    for (setting, value) in &changes.0 {
+        let set = new.set(setting, value);
+        set.map_err(|wrong| anyhow!("--{}: {wrong}", setting.name))?;
+    }
+    if new != old {
+        store.set_encoder_settings(new)?;
+    }
+    Ok(())
+}
+
+fn show_encoder_settings(store: &Store) -> Result<()> {
+    let settings = store.encoder_settings()?;
+    let usual = Settings::default();
+    for setting in video::settings() {
+        let (value, default) = (settings.get(setting), usual.get(setting));
+        let mut about = Vec::new();
+        if value != default {
+            let default = if default.is_empty() { "none" } else { &default };
+            about.push(format!("changed from {default}"));
+        }
+        if !setting.counts(&settings) {
+            let kind = settings.get(video::rate_control());
+            about.push(format!("does not count with --rate-control {kind}"));
+        }
+        let line = format!("  --{:<22} {value:<10} {}", setting.name, about.join(", "));
+        println!("{}", line.trim_end());
+    }
     println!(
-        "\n* encodes the video of apps that start from now on. Choose with: roamer agent encoder NAME"
+        "\n{} Change it with, for example:\n  \
+         roamer agent encoder --rate-control constant --bitrate 20000\n\
+         What each one does: roamer agent encoder --help",
+        video::COUNTS
     );
     Ok(())
+}
+
+/// The settings to change, with an option for each that there is.
+struct Changes(Vec<(&'static Setting, String)>);
+
+impl Args for Changes {
+    fn augment_args(command: clap::Command) -> clap::Command {
+        let usual = Settings::default();
+        video::settings().fold(command, |command, setting| {
+            let default = usual.get(setting);
+            let default = if default.is_empty() {
+                String::new()
+            } else {
+                format!(" [default: {default}]")
+            };
+            let arg = Arg::new(setting.name)
+                .long(setting.name)
+                .help_heading("Settings")
+                .help(format!("{}{default}", setting.help))
+                .allow_hyphen_values(true);
+            command.arg(match setting.kind {
+                Kind::Number { .. } => arg.value_name("NUMBER"),
+                Kind::Choice(choices) => {
+                    let names = choices.iter().map(|(name, _)| *name);
+                    arg.value_name("NAME")
+                        .value_parser(PossibleValuesParser::new(names))
+                }
+                Kind::Text => arg.value_name("NAME=VALUE …"),
+            })
+        })
+    }
+
+    fn augment_args_for_update(command: clap::Command) -> clap::Command {
+        Self::augment_args(command)
+    }
+}
+
+impl FromArgMatches for Changes {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        let given = |setting: &'static Setting| {
+            let value = matches.get_one::<String>(setting.name)?;
+            Some((setting, value.clone()))
+        };
+        Ok(Self(video::settings().filter_map(given).collect()))
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "linux")]

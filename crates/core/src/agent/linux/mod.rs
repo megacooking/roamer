@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use roamer_protocol::{
     message::{App, AppId, Session, SessionId},
     stream::HELLO,
+    video::Settings,
 };
 use tokio::io::AsyncWriteExt;
 
@@ -53,6 +54,7 @@ pub struct Options {
 /// from then on.
 struct Chosen {
     encoder: Option<String>,
+    encoder_settings: Settings,
     snapping: Snapping,
 }
 
@@ -60,6 +62,7 @@ impl Chosen {
     fn read(store: &Store) -> Result<Self, StoreError> {
         Ok(Self {
             encoder: store.encoder()?,
+            encoder_settings: store.encoder_settings()?,
             snapping: store.snapping()?,
         })
     }
@@ -100,7 +103,12 @@ impl Backend for LinuxBackend {
     }
 
     async fn encoders(&self) -> Result<Vec<Encoder>, BackendError> {
-        encoder::find(&self.options.compositor, &self.options.gpu).await
+        let chosen = Chosen::read(&self.store);
+        let chosen = chosen.map_err(|error| BackendError::Failed(error.to_string()))?;
+        let Options {
+            compositor, gpu, ..
+        } = &self.options;
+        encoder::find(compositor, gpu, &chosen.encoder_settings).await
     }
 
     async fn launch(&self, app: &AppId, _take_over: bool) -> Result<Session, BackendError> {

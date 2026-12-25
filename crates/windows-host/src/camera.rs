@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use roamer_protocol::{pipe::Out, stream::Picture};
+use roamer_protocol::{pipe::Out, stream::Picture, video::Settings};
 
 use crate::{
     pictures::{RATE, Sent},
@@ -65,11 +65,11 @@ impl Drop for Camera {
 }
 
 impl Camera {
-    pub fn start(out: Out) -> std::io::Result<Self> {
+    pub fn start(out: Out, settings: Settings) -> std::io::Result<Self> {
         let shared = Arc::<Shared>::default();
         let its = shared.clone();
         let thread = thread::Builder::new().name("camera".to_owned());
-        let thread = thread.spawn(move || watch(&its, &out))?;
+        let thread = thread.spawn(move || watch(&its, &settings, &out))?;
         Ok(Self {
             shared,
             thread: Some(thread),
@@ -108,7 +108,7 @@ struct Watched {
     next: Instant,
 }
 
-fn watch(shared: &Shared, out: &Out) {
+fn watch(shared: &Shared, settings: &Settings, out: &Out) {
     let mut lens = Lens::default();
     let mut watched = BTreeMap::<u32, Watched>::new();
     let mut frame = 0;
@@ -135,7 +135,7 @@ fn watch(shared: &Shared, out: &Out) {
         for (id, target) in targets {
             let now = Instant::now();
             let it = watched.entry(id).or_insert_with(|| Watched {
-                sent: Sent::default(),
+                sent: Sent::new(settings.clone()),
                 pause: PAUSE,
                 next: now,
             });

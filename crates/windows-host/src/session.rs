@@ -14,6 +14,7 @@ use roamer_protocol::{
     lanes::Message,
     pipe::{Gone, Out, Pipe},
     stream::{self, CURSOR, Edge, Hello, Mode, ToClient, ToHost},
+    video::Settings,
 };
 use roamer_windows_desktop::clipboard::{self, Clipboard};
 use tracing::{debug, info, warn};
@@ -110,7 +111,13 @@ thread_local! {
 }
 
 /// Serves the client until it leaves. Calls `ready` before it waits for the client.
-pub fn run(apps: Apps, from: File, to: File, ready: impl FnOnce()) -> anyhow::Result<()> {
+pub fn run(
+    apps: Apps,
+    settings: &Settings,
+    from: File,
+    to: File,
+    ready: impl FnOnce(),
+) -> anyhow::Result<()> {
     // SAFETY: takes no pointers. Otherwise Windows would tell sizes that are not those
     // on the screen.
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
@@ -137,7 +144,7 @@ pub fn run(apps: Apps, from: File, to: File, ready: impl FnOnce()) -> anyhow::Re
         windows: BTreeMap::new(),
         last_id: 0,
         client_draws_bars: hello.frames,
-        camera: Camera::start(out.clone())?,
+        camera: Camera::start(out.clone(), settings.clone())?,
         sound: Sound::start(out.clone()),
         cursor: Cursor::default(),
         clipboard: clipboard.ok(),

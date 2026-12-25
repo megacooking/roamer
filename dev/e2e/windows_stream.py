@@ -196,12 +196,19 @@ app.end(signal.SIGINT if not WINDOWS else signal.SIGKILL)
 screen.wait_for(lambda one: not one, "nothing shows")
 running = session()
 assert running
+told = agent("encoder", "--rate-control", "constant", "--bitrate", "9000", "--b-frames", "2", "--profile", "high")
+assert re.search("--bitrate +9000 +changed from 20000", told) and "--options" not in told, told
+assert "it is a number from 0 to 2" in agent("encoder", "--b-frames", "3")
 app = Shown("connect", "pc", running)
 again = screen.wait_for(titled("Notepad"), "Notepad is back")[0]
 assert again[3] > w + 90, again
 time.sleep(1)
 shot("5-again")
 passed("the app goes on without a client, and comes back as it was")
+used = re.findall(r"settings=.*", open(wine_host.LOG).read())
+assert '\\"bitrate\\":9000' in used[-1] and '\\"b-frames\\":2' in used[-1], used
+assert '\\"b-frames\\":0' in used[0], used
+passed("the owner's settings for video reach the encoder")
 
 roamer("close", "pc", running, "--yes")
 app.end()

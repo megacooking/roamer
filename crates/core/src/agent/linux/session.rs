@@ -526,6 +526,7 @@ fn start_compositor(
         .arg(sound)
         .args(["--snapping", chosen.snapping.name()])
         .args((chosen.encoder.as_ref()).map(|encoder| format!("--encoder={encoder}")))
+        .args(["--encoder-settings", &chosen.encoder_settings.to_argument()])
         .env_clear()
         .envs(inherited_environment())
         .env("XDG_RUNTIME_DIR", directory)
