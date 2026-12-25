@@ -33,8 +33,10 @@ class Snap:
 
     def place(self):
         # The frame that shows where it will go has no title.
-        [window] = [one for one in self.screen.windows() if one[0]]
-        return self.inside(window)
+        windows = self.screen.windows()
+        shown = [one for one in windows if one[0]]
+        assert len(shown) == 1, f"not one window: {windows}"
+        return self.inside(shown[0])
 
     def inside(self, window):
         """Its place without the border around it that Windows does not show."""
@@ -52,6 +54,13 @@ class Snap:
             time.sleep(0.1)
         self.screen.button(True)
         time.sleep(0.05)
+
+    def creep(self, steps=12):
+        """Goes on as slowly as someone who takes care."""
+        for _ in range(steps):
+            self.at = (self.at[0], self.at[1] + 1)
+            self.screen.point(*self.at)
+            time.sleep(0.06)
 
     def pull(self, to, seconds):
         start, steps = self.at, max(2, round(seconds * 100))
@@ -126,12 +135,8 @@ def snap(it, run, Shown, passed, code, ours):
         it.drag("off the left half", middle, free)
         screen.shot(f"2-off-{app}")
         it.drag("the right half", (1700, 450), RIGHT, 0.2)
-        # As slowly as someone who takes care.
         it.press()
-        for _ in range(12):
-            it.at = (it.at[0], it.at[1] + 1)
-            screen.point(*it.at)
-            time.sleep(0.06)
+        it.creep()
         it.pull(middle, 0.3)
         it.let_go("off the right half, slowly", free)
         it.drag("the top edge", (700, -200), WHOLE)
@@ -270,6 +275,22 @@ def edges(it, run, Shown, passed, code, rdp):
     screen.wait_for(lambda w: len(w) == 1, "the app shows")
     size = it.place()[2:]
     free = is_free(size, middle)
+
+    def drag_back(what):
+        if not rdp:
+            return it.drag(what, middle, free)
+        # FreeRDP takes hold of the window where the pointer is when it hears of the drag. A
+        # pointer that is fast by then stays ahead of the window by a step or two.
+        it.press()
+        it.creep()
+        end = time.time() + 5
+        while it.place()[2:] != size:
+            assert time.time() < end, f"{what}: {it.place()} before it moves"
+            it.creep(1)
+        it.creep(8)
+        it.pull(middle, 0.4)
+        it.let_go(what, free)
+
     time.sleep(1.5)
     it.press()
     it.pull((0, 450), 0.4)
@@ -278,7 +299,7 @@ def edges(it, run, Shown, passed, code, rdp):
     # Openbox keeps a part of it on the screen.
     it.let_go("the left edge", lambda at: at[2:] == size and at[0] < 0)
     screen.shot("1-edge")
-    it.drag("back", middle, free)
+    drag_back("back")
     screen.keys("Super_L+Left")
     it.becomes("Super and Left", free)
     passed("the host does not snap when the client is to do it")
@@ -290,7 +311,7 @@ def edges(it, run, Shown, passed, code, rdp):
     it.ask(LEFT)
     it.becomes("the left half", LEFT)
     screen.shot("2-half")
-    it.drag("off the left half", middle, free)
+    drag_back("off the left half")
     passed("a window that the client's window manager has snapped gets its size back")
 
     if screen.wine:
