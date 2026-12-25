@@ -45,6 +45,7 @@ use crate::{
     camera::Camera,
     cursor::{self, Cursor},
     input::Input,
+    pictures::codec_for,
     sound::Sound,
     window::{self, Found, Rectangle},
 };
@@ -135,7 +136,8 @@ pub fn run(
     let Some(hello) = hello(&mut pipe)? else {
         return Ok(());
     };
-    info!(desktop = ?hello.desktop, hello.frames, "a viewer connects");
+    let codec = codec_for(settings, &hello.decoders);
+    info!(desktop = ?hello.desktop, hello.frames, %codec, "a viewer connects");
     let out = pipe.out.clone();
     let clipboard = Clipboard::of(window);
     let clipboard = clipboard.inspect_err(|error| warn!(%error, "there is no clipboard"));
@@ -144,7 +146,7 @@ pub fn run(
         windows: BTreeMap::new(),
         last_id: 0,
         client_draws_bars: hello.frames,
-        camera: Camera::start(out.clone(), settings.clone())?,
+        camera: Camera::start(out.clone(), settings.clone(), codec)?,
         sound: Sound::start(out.clone()),
         cursor: Cursor::default(),
         clipboard: clipboard.ok(),
@@ -417,9 +419,9 @@ impl Session {
         match message {
             ToHost::Hello(_) => {}
             ToHost::Shown(_) => self.camera.shown(),
-            ToHost::Renew { window, .. } => {
-                warn!(window, "the viewer could not decode a window");
-                self.camera.renew(window);
+            ToHost::Renew { window, cannot } => {
+                warn!(window, ?cannot, "the viewer could not decode a window");
+                self.camera.renew(window, cannot);
             }
             ToHost::Heard(bytes) => self.sound.heard(bytes),
             ToHost::Key(key, pressed) => {

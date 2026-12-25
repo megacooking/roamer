@@ -191,7 +191,8 @@ the password of that account. `roamer login pc` changes them.
 
 ## Set up the video encoder
 
-Without a password, Media Foundation encodes everything as H.264. As an administrator:
+Without a password, Media Foundation encodes everything as H.264, with the CPU. As an
+administrator:
 
 ```powershell
 roamer agent encoder                                              # what is set now
@@ -204,6 +205,19 @@ without `--adaptive-quantization`, `--lookahead` and `--options`, which Windows 
 have. There are at most 2 B-frames, and `--qp` counts from 16 on. They are also on the
 page **This computer** of the window, behind **Settings**. They count from the next time
 that a client connects. Remote Desktop has its own video, and ignores them.
+
+**HEVC and AV1** look better with the same bits. Only a graphics card encodes them here, and
+**this has never run on a real Windows**. So `automatic` is H.264, and you have to choose
+them:
+
+```powershell
+roamer agent encoder --codec hevc      # or av1
+```
+
+Windows below 640x480 pixels still get H.264. So does everything if the graphics card or
+its driver has no such encoder, or if [the client](using.md#decoding-with-the-graphics-card)
+cannot decode it. The log of the agent says which it is. `--b-frames`, `--profile` and
+`--coder` count only for H.264.
 
 ## Check it
 
@@ -262,6 +276,19 @@ Turn on **Without a password** in the setup, click **Set up**, and run
     connect again and play a video. **It looks clearly worse.** Then run
     `roamer agent encoder --reset --b-frames 2`, and connect again. **Moving things do not
     jump back and forth, and the last letter that you type appears.** End with
+    `roamer agent encoder --reset`.
+
+13. Now for HEVC and AV1, which have never run on a real Windows. Use a Linux client whose
+    `roamer-viewer decoders` has a line with `hevc gpu`. Publish a game or a browser with a
+    video, and show it before you change anything. **It is as before, and the agent's log
+    says `encodes a window codec=H.264`.** Note how it looks in fast scenes.
+14. Run `roamer agent encoder --codec hevc` as an administrator, and connect again. **The
+    log says `codec=HEVC`, the colors are the same as on the PC, and nothing comes later
+    than before.** If it says `could not encode HEVC, so it is H.264 now`, note the lines
+    before it and the graphics card. The app still has to show.
+15. Look at the Task Manager of the PC. **The part Video Encode of the GPU is busy.** Resize
+    the window, open a menu, and play for five minutes.
+16. Do steps 14 and 15 with `--codec av1`, if the graphics card has it. End with
     `roamer agent encoder --reset`.
 
 ### With Remote Desktop

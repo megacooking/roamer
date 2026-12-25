@@ -4,11 +4,11 @@ use std::{borrow::Cow, sync::OnceLock, time::Instant};
 
 use rayon::prelude::*;
 use roamer_protocol::{
-    stream::{self, Area, Video},
+    stream::{self, Area, Decodes, SMALLEST_FOR_GPU, Video},
     video::{Changes, Codec, Settings},
 };
 use roamer_windows_desktop::video::Encoder;
-use tracing::warn;
+use tracing::{info, warn};
 use yuv::{
     BufferStoreMut, YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix,
     bgra_to_yuv_nv12,
@@ -132,12 +132,24 @@ pub fn can_encode() -> bool {
     static CAN_ENCODE: OnceLock<bool> = OnceLock::new();
     *CAN_ENCODE.get_or_init(|| {
         let (width, height) = stream::video_size([0; 4]);
-        let can = Encoder::new((width.into(), height.into()), RATE, &Settings::default()).is_some();
+        let size = (width.into(), height.into());
+        let can = Encoder::new(Codec::H264, size, RATE, &Settings::default()).is_some();
         if !can {
             warn!("this Windows cannot encode video, so apps are shown only over RDP");
         }
         can
     })
+}
+
+/// What a client gets. Nobody has measured the newer codecs on Windows, so somebody has to
+/// choose them.
+pub fn codec_for(settings: &Settings, decoders: &[Decodes]) -> Codec {
+    let codec = settings.codec.codec().unwrap_or(Codec::H264);
+    if codec == Codec::H264 || decoders.iter().any(|it| it.codec == codec) {
+        return codec;
+    }
+    warn!("the client cannot decode {codec}, so it gets H.264");
+    Codec::H264
 }
 
 /// What goes to the client.
@@ -150,6 +162,8 @@ pub struct Update {
 /// What the client has of one window.
 pub struct Sent {
     settings: Settings,
+    /// Large parts get it, and small ones H.264. It becomes H.264 if it does not work.
+    codec: Codec,
     last: Option<Frame>,
     repeat: Option<Repeat>,
     /// For each part of the window, with the size of its video.
@@ -168,9 +182,10 @@ struct Repeat {
 }
 
 impl Sent {
-    pub fn new(settings: Settings) -> Self {
+    pub fn new(settings: Settings, codec: Codec) -> Self {
         Self {
             settings,
+            codec,
             last: None,
             repeat: None,
             encoders: Vec::new(),
@@ -214,7 +229,15 @@ impl Sent {
             // Each part holds others.
             all = whole();
         }
-        let Some(videos) = self.encode(&new, &all) else {
+        let mut videos = self.encode(&new, &all);
+        if videos.is_none() && self.codec != Codec::H264 {
+            warn!("could not encode {}, so it is H.264 now", self.codec);
+            self.codec = Codec::H264;
+            self.encoders.clear();
+            all = whole();
+            videos = self.encode(&new, &all);
+        }
+        let Some(videos) = videos else {
             // The next picture then begins from nothing.
             warn!("could not encode a window");
             self.encoders.clear();
@@ -242,7 +265,11 @@ impl Sent {
         let sizes = || parts.iter().map(|part| stream::video_size(*part));
         if !self.encoders.iter().map(|(size, _)| *size).eq(sizes()) {
             let make = |size: (u16, u16)| {
-                let encoder = Encoder::new((size.0.into(), size.1.into()), RATE, &self.settings)?;
+                let (width, height) = (size.0.into(), size.1.into());
+                let is_small = i32::from(size.0) * i32::from(size.1) < SMALLEST_FOR_GPU;
+                let codec = if is_small { Codec::H264 } else { self.codec };
+                let encoder = Encoder::new(codec, (width, height), RATE, &self.settings)?;
+                info!(%codec, width, height, "encodes a window");
                 Some((size, encoder))
             };
             self.encoders = sizes().map(make).collect::<Option<_>>()?;
@@ -259,7 +286,7 @@ impl Sent {
                 let begins = !*has_begun && !data.is_empty();
                 *has_begun |= begins;
                 Some(Video {
-                    codec: Codec::H264,
+                    codec: encoder.codec(),
                     begins,
                     data,
                 })
@@ -278,6 +305,8 @@ fn overlap(one: &Area, other: &Area) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use roamer_protocol::video::CodecChoice;
+
     use super::*;
 
     fn frame(width: usize, height: usize) -> Frame {
@@ -307,11 +336,11 @@ mod tests {
 
     #[test]
     fn every_change_becomes_video() {
-        if Encoder::new((192, 192), RATE, &Settings::default()).is_none() {
+        if Encoder::new(Codec::H264, (192, 192), RATE, &Settings::default()).is_none() {
             return eprintln!("there is no H.264 here");
         }
         let mut now = Instant::now();
-        let mut sent = Sent::new(Settings::default());
+        let mut sent = Sent::new(Settings::default(), Codec::H264);
         let mut window = frame(150, 300);
         let first = sent.next(window.clone(), now).expect("a picture");
         assert_eq!((first.size, first.areas.len()), ((150, 300), 1));
@@ -331,6 +360,34 @@ mod tests {
             assert!(!next.videos[0].begins && !next.videos[0].data.is_empty());
         }
         assert_eq!(sent.next(frame(10, 10), now).unwrap().size, (10, 10));
+    }
+
+    #[test]
+    fn a_window_shows_even_if_its_codec_does_not_work() {
+        if !can_encode() {
+            return eprintln!("there is no H.264 here");
+        }
+        let mut settings = Settings::default();
+        assert_eq!(codec_for(&settings, &[]), Codec::H264);
+        settings.codec = CodecChoice::Av1;
+        assert_eq!(codec_for(&settings, &[]), Codec::H264);
+        let decodes = Decodes {
+            codec: Codec::Av1,
+            on_gpu: true,
+            is_smooth: false,
+        };
+        let codec = codec_for(&settings, &[decodes]);
+        assert_eq!(codec, Codec::Av1);
+        let mut sent = Sent::new(settings, codec);
+        let mut window = frame(1280, 720);
+        let first = sent
+            .next(window.clone(), Instant::now())
+            .expect("a picture");
+        assert!(first.videos[0].begins);
+        paint(&mut window, 0, 0);
+        let next = sent.next(window, Instant::now()).expect("a picture");
+        assert!(!next.videos[0].begins && !next.videos[0].data.is_empty());
+        println!("it is {}", next.videos[0].codec);
     }
 
     #[test]

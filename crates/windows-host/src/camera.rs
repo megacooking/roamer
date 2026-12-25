@@ -10,7 +10,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use roamer_protocol::{pipe::Out, stream::Picture, video::Settings};
+use roamer_protocol::{
+    pipe::Out,
+    stream::Picture,
+    video::{Codec, Settings},
+};
 
 use crate::{
     pictures::{RATE, Sent},
@@ -29,6 +33,8 @@ struct Wanted {
     targets: BTreeMap<u32, Target>,
     /// The windows whose videos have to begin again.
     renewed: Vec<u32>,
+    /// What the client cannot decode after all.
+    cannot: Option<Codec>,
     /// Something may change now.
     hurry: bool,
     stops: bool,
@@ -67,11 +73,11 @@ impl Drop for Camera {
 }
 
 impl Camera {
-    pub fn start(out: Out, settings: Settings) -> std::io::Result<Self> {
+    pub fn start(out: Out, settings: Settings, codec: Codec) -> std::io::Result<Self> {
         let shared = Arc::<Shared>::default();
         let its = shared.clone();
         let thread = thread::Builder::new().name("camera".to_owned());
-        let thread = thread.spawn(move || watch(&its, &settings, &out))?;
+        let thread = thread.spawn(move || watch(&its, &settings, codec, &out))?;
         Ok(Self {
             shared,
             thread: Some(thread),
@@ -88,8 +94,9 @@ impl Camera {
     }
 
     /// The client cannot go on with the videos of this window.
-    pub fn renew(&self, window: u32) {
+    pub fn renew(&self, window: u32, cannot: Option<Codec>) {
         self.shared.change(|wanted| {
+            wanted.cannot = cannot.or(wanted.cannot);
             wanted.renewed.push(window);
             wanted.hurry = true;
         });
@@ -118,7 +125,7 @@ struct Watched {
     next: Instant,
 }
 
-fn watch(shared: &Shared, settings: &Settings, out: &Out) {
+fn watch(shared: &Shared, settings: &Settings, mut codec: Codec, out: &Out) {
     let mut lens = Lens::default();
     let mut watched = BTreeMap::<u32, Watched>::new();
     let mut frame = 0;
@@ -143,12 +150,15 @@ fn watch(shared: &Shared, settings: &Settings, out: &Out) {
         for id in std::mem::take(&mut wanted.renewed) {
             watched.remove(&id);
         }
+        if wanted.cannot == Some(codec) {
+            codec = Codec::H264;
+        }
         drop(wanted);
         watched.retain(|id, _| targets.contains_key(id));
         for (id, target) in targets {
             let now = Instant::now();
             let it = watched.entry(id).or_insert_with(|| Watched {
-                sent: Sent::new(settings.clone()),
+                sent: Sent::new(settings.clone(), codec),
                 pause: PAUSE,
                 next: now,
             });

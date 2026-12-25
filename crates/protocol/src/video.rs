@@ -189,7 +189,7 @@ pub struct Settings {
 
 /// The lowest and the highest quantizer. See [`Codec::quantizer`].
 const BEST: u32 = 0;
-const WORST: u32 = 51;
+pub const WORST: u32 = 51;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -266,8 +266,7 @@ const SETTINGS: &[Setting] = &[
         title: "Codec",
         help: if cfg!(windows) {
             "HEVC and AV1 look better with the same bits, but need a graphics card on both \
-             computers. Automatic takes H.264, which works everywhere, as do the others where \
-             they cannot"
+             computers. Automatic is H.264 for now, and so are the others where they do not work"
         } else {
             "HEVC and AV1 look better with the same bits, but need a GPU here. Automatic takes \
              them for clients that show them as smoothly as H.264. Without a GPU, and for \
@@ -281,7 +280,7 @@ const SETTINGS: &[Setting] = &[
         ]),
         only: &[],
         is_h264: false,
-        on_windows: false,
+        on_windows: true,
     },
     Setting {
         name: "rate-control",

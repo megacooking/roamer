@@ -14,14 +14,16 @@ use std::{
     mem::ManuallyDrop,
     ptr::{self, null_mut},
     sync::OnceLock,
+    thread,
+    time::{Duration, Instant},
 };
 
 use libloading::Library;
-use roamer_protocol::video::{Codec, Coder, Outbox, Profile, RateControl, Settings};
+use roamer_protocol::video::{Codec, Coder, Outbox, Profile, RateControl, Settings, WORST};
 use tracing::{debug, info, warn};
 use windows::{
     Win32::{
-        Foundation::HMODULE,
+        Foundation::{E_ABORT, HMODULE},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D10::ID3D10Multithread,
@@ -38,20 +40,25 @@ use windows::{
             CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncNumWorkerThreads, CODECAPI_AVEncVideoEncodeQP,
             CODECAPI_AVEncVideoMaxNumRefFrame, CODECAPI_AVEncVideoMaxQP, CODECAPI_AVEncVideoMinQP,
             CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate, IMFDXGIBuffer, IMFDXGIDeviceManager,
-            IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_E_TRANSFORM_NEED_MORE_INPUT,
-            MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE,
+            IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
+            METransformHaveOutput, METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE,
+            MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT,
+            MF_EVENT_TYPE, MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE,
             MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
             MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX,
-            MF_SA_D3D11_AWARE, MF_VERSION, MFMediaType_Video, MFNominalRange_0_255, MFSTARTUP_LITE,
-            MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_SORTANDFILTER,
-            MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-            MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER,
-            MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
-            MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+            MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFMediaType_Video,
+            MFNominalRange_0_255, MFSTARTUP_LITE, MFT_CATEGORY_VIDEO_DECODER,
+            MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE,
+            MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN,
+            MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+            MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+            MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFVideoFormat_AV1,
+            MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
             MFVideoInterlace_Progressive, MFVideoTransferMatrix_BT709,
-            eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_PeakConstrainedVBR,
-            eAVEncCommonRateControlMode_Quality, eAVEncH264VProfile_Base, eAVEncH264VProfile_High,
-            eAVEncH264VProfile_Main,
+            eAVEncAV1VProfile_Main_420_8, eAVEncCommonRateControlMode_CBR,
+            eAVEncCommonRateControlMode_PeakConstrainedVBR, eAVEncCommonRateControlMode_Quality,
+            eAVEncH264VProfile_Base, eAVEncH264VProfile_High, eAVEncH264VProfile_Main,
+            eAVEncH265VProfile_Main_420_8,
         },
         System::{
             Com::{
@@ -217,10 +224,47 @@ fn card(platform: &Platform) -> Option<&'static Card> {
     found.as_ref()
 }
 
+/// What a transform of a graphics card says. Without its word, it takes and gives nothing.
+struct Events {
+    it: IMFMediaEventGenerator,
+    /// How many pictures it wants, and how many videos it has.
+    wants: u32,
+    has: u32,
+    /// How many pictures it has got whose videos have not come yet.
+    owes: u32,
+}
+
+/// A graphics card needs a few milliseconds for a picture. When it begins, it may sleep.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+impl Events {
+    fn wait(&mut self, is_enough: impl Fn(&Self) -> bool) -> Result<()> {
+        let end = Instant::now() + PATIENCE;
+        while !is_enough(self) {
+            // SAFETY: takes no pointers.
+            let event = unsafe { self.it.GetEvent(MF_EVENT_FLAG_NO_WAIT) };
+            match event {
+                // SAFETY: the event is there.
+                Ok(event) => match MF_EVENT_TYPE(unsafe { event.GetType()? } as i32) {
+                    kind if kind == METransformNeedInput => self.wants += 1,
+                    kind if kind == METransformHaveOutput => self.has += 1,
+                    _ => {}
+                },
+                Err(error) if error.code() != MF_E_NO_EVENTS_AVAILABLE => return Err(error),
+                Err(_) if Instant::now() > end => return Err(E_ABORT.into()),
+                Err(_) => thread::sleep(Duration::from_micros(300)),
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A decoder or an encoder.
 struct Transform {
     platform: &'static Platform,
     it: IMFTransform,
+    /// Only for one of a graphics card.
+    events: Option<Events>,
     /// In units of 100 ns. It only has to grow.
     time: i64,
 }
@@ -241,8 +285,28 @@ impl Transform {
         Self {
             platform,
             it,
+            events: None,
             time: 0,
         }
+    }
+
+    /// One of a graphics card. It stays locked until somebody says that he knows of events.
+    fn with_events(platform: &'static Platform, it: IMFTransform) -> Result<Self> {
+        // SAFETY: the pointers live long enough.
+        unsafe {
+            it.GetAttributes()?
+                .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?
+        };
+        let events = Events {
+            it: it.cast()?,
+            wants: 0,
+            has: 0,
+            owes: 0,
+        };
+        Ok(Self {
+            events: Some(events),
+            ..Self::from(platform, it)
+        })
     }
 
     fn media_type(&self, format: &GUID) -> Result<IMFMediaType> {
@@ -278,6 +342,11 @@ impl Transform {
     fn put(&mut self, data: &[u8]) -> Result<()> {
         let size = u32::try_from(data.len()).map_err(|_| Error::empty())?;
         let (sample, buffer) = self.sample(size)?;
+        if let Some(events) = &mut self.events {
+            events.wait(|it| it.wants > 0)?;
+            events.wants -= 1;
+            events.owes += 1;
+        }
         // SAFETY: the buffer has room for all of the data.
         unsafe {
             let mut start = null_mut();
@@ -293,12 +362,20 @@ impl Transform {
     }
 
     /// Takes one result, if there is one.
-    fn take(&self) -> Result<Vec<u8>> {
+    fn take(&mut self) -> Result<Vec<u8>> {
         self.take_from(false)
     }
 
     /// If it has to come from the graphics card, anything else is an error.
-    fn take_from(&self, needs_card: bool) -> Result<Vec<u8>> {
+    fn take_from(&mut self, needs_card: bool) -> Result<Vec<u8>> {
+        if let Some(events) = &mut self.events {
+            if events.owes == 0 {
+                return Err(MF_E_TRANSFORM_NEED_MORE_INPUT.into());
+            }
+            events.wait(|it| it.has > 0)?;
+            events.has -= 1;
+            events.owes -= 1;
+        }
         // SAFETY: the structures are filled as the documentation says. What the
         // transform puts into them is taken out again and dropped.
         unsafe {
@@ -485,7 +562,7 @@ impl Decoder {
 /// So many bits for each pixel are enough to look good. It counts only for an encoder
 /// that does not know a constant quality.
 const BITS: f64 = 0.12;
-/// The encoder of Windows takes no lower one.
+/// The encoder of Windows for H.264 takes no lower one.
 const LOWEST_QP: u32 = 16;
 /// Only a client that has lost something needs a whole picture again, and it gets a new
 /// encoder.
@@ -494,6 +571,7 @@ const NEVER: u32 = 0x7FFF_FFFF;
 const MOST_HELD: usize = 16;
 
 pub struct Encoder {
+    codec: Codec,
     size: (u32, u32),
     rate: u32,
     settings: Settings,
@@ -503,15 +581,20 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    /// Both lengths must be even.
-    pub fn new(size: (u32, u32), rate: u32, settings: &Settings) -> Option<Self> {
+    /// Both lengths must be even. Windows encodes H.264, and a graphics card the others.
+    pub fn new(codec: Codec, size: (u32, u32), rate: u32, settings: &Settings) -> Option<Self> {
         let mut it = Self {
+            codec,
             size,
             rate,
-            settings: settings.clone().sound(),
+            settings: settings.for_codec(codec),
             transform: None,
             outbox: Outbox::default(),
         };
+        if codec != Codec::H264 {
+            // With B-frames, nobody could tell a late video from one that never comes.
+            it.settings.b_frames = 0;
+        }
         it.transform = it.begin();
         if it.transform.is_none() && it.settings != Settings::default() {
             warn!("the settings of the encoder do not work here, so they do not count");
@@ -521,13 +604,17 @@ impl Encoder {
         it.transform.is_some().then_some(it)
     }
 
+    pub fn codec(&self) -> Codec {
+        self.codec
+    }
+
     /// How many pictures it has got and not given yet.
     pub fn held(&self) -> usize {
         self.outbox.held()
     }
 
-    /// What Media Foundation calls the settings.
-    fn options(&self) -> Vec<(GUID, VARIANT)> {
+    /// What Media Foundation calls the settings. `worst` is the QP of the least quality.
+    fn options(&self, worst: u32) -> Vec<(GUID, VARIANT)> {
         let settings = &self.settings;
         let mut options = vec![
             (
@@ -557,12 +644,12 @@ impl Encoder {
             // In bytes.
             let buffer = settings.buffer_for(most).saturating_mul(1000 / 8);
             set(CODECAPI_AVEncCommonBufferSize, buffer);
-            let (best, worst) = settings.limits();
+            let (best, limit) = settings.limits();
             if let Some(best) = best {
-                set(CODECAPI_AVEncVideoMinQP, best);
+                set(CODECAPI_AVEncVideoMinQP, self.codec.quantizer(best, worst));
             }
-            if let Some(worst) = worst {
-                set(CODECAPI_AVEncVideoMaxQP, worst);
+            if let Some(limit) = limit {
+                set(CODECAPI_AVEncVideoMaxQP, self.codec.quantizer(limit, worst));
             }
         }
         if let Some(speed) = settings.preset.speed() {
@@ -583,10 +670,15 @@ impl Encoder {
         }
         if settings.rate_control == RateControl::Quality {
             // The other three numbers in it are for certain kinds of pictures.
-            let qp = u64::from(settings.qp.max(LOWEST_QP));
+            let qp = match self.codec {
+                Codec::H264 => settings.qp.max(LOWEST_QP),
+                other => other.quantizer(settings.qp, worst),
+            };
+            let qp = u64::from(qp);
             options.push((CODECAPI_AVEncVideoEncodeQP, VARIANT::from(qp)));
         }
         let is_cabac = match settings.coder {
+            _ if self.codec != Codec::H264 => None,
             Coder::Automatic => None,
             Coder::Cabac => Some(true),
             Coder::Cavlc => Some(false),
@@ -598,12 +690,26 @@ impl Encoder {
     }
 
     fn begin(&self) -> Option<Transform> {
-        let transform = Transform::new(&CLSID_MSH264EncoderMFT)?;
         let (width, height) = self.size;
-        self.prepare(&transform)
-            .inspect_err(|error| info!(%error, width, height, "cannot encode video"))
-            .ok()?;
-        Some(transform)
+        let prepare = |transform: Transform| {
+            let codec = self.codec;
+            self.prepare(&transform)
+                .inspect_err(|error| info!(%error, %codec, width, height, "cannot encode video"))
+                .ok()?;
+            Some(transform)
+        };
+        if self.codec == Codec::H264 {
+            return prepare(Transform::new(&CLSID_MSH264EncoderMFT)?);
+        }
+        use_com();
+        let platform = platform()?;
+        let flags = MFT_ENUM_FLAG_HARDWARE;
+        let found = platform.find(MFT_CATEGORY_VIDEO_ENCODER, flags, self.codec);
+        found.iter().find_map(|it| {
+            // SAFETY: the entry makes a transform.
+            let it = unsafe { it.ActivateObject() }.ok()?;
+            prepare(Transform::with_events(platform, it).ok()?)
+        })
     }
 
     fn prepare(&self, transform: &Transform) -> Result<()> {
@@ -611,11 +717,14 @@ impl Encoder {
         let bits = (f64::from(width * height) * f64::from(rate) * BITS) as u32;
         let bits = bits.clamp(2_000_000, 60_000_000);
         let bits = (self.settings.bitrates()).map_or(bits, |(usual, _)| usual * 1000);
-        let profile = match self.settings.profile {
-            Profile::Baseline => eAVEncH264VProfile_Base,
-            Profile::Main | Profile::Automatic => eAVEncH264VProfile_Main,
-            Profile::High => eAVEncH264VProfile_High,
+        let profile = match (self.codec, self.settings.profile) {
+            (Codec::Hevc, _) => eAVEncH265VProfile_Main_420_8.0,
+            (Codec::Av1, _) => eAVEncAV1VProfile_Main_420_8.0,
+            (Codec::H264, Profile::Baseline) => eAVEncH264VProfile_Base.0,
+            (Codec::H264, Profile::Main | Profile::Automatic) => eAVEncH264VProfile_Main.0,
+            (Codec::H264, Profile::High) => eAVEncH264VProfile_High.0,
         };
+        let coded = format_of(self.codec);
         let video = |format| {
             let it = transform.media_type(format)?;
             // SAFETY: the pointers live long enough.
@@ -632,15 +741,15 @@ impl Encoder {
         // documentation asks for.
         unsafe {
             if let Ok(options) = transform.it.cast::<ICodecAPI>() {
-                for (name, value) in self.options() {
+                for (name, value) in self.options(worst_qp(&options)) {
                     if let Err(error) = options.SetValue(&name, &value) {
                         debug!(%error, ?name, "the encoder does not know an option");
                     }
                 }
             }
-            let output = video(&MFVideoFormat_H264)?;
+            let output = video(&coded)?;
             output.SetUINT32(&MF_MT_AVG_BITRATE, bits)?;
-            output.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.0 as u32)?;
+            output.SetUINT32(&MF_MT_MPEG2_PROFILE, profile as u32)?;
             transform.it.SetOutputType(0, &output, 0)?;
             transform
                 .it
@@ -674,7 +783,7 @@ impl Encoder {
         self.outbox = Outbox::default();
         // SAFETY: this message has no parameter.
         let drained = unsafe { transform.it.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0) };
-        let rest = drained.and_then(|()| Self::take_all(&transform));
+        let rest = drained.and_then(|()| Self::take_all(&mut transform));
         let rest = rest.inspect_err(|error| debug!(%error, "could not get a video"));
         // The client shows only the last one.
         let video = [vec![video], rest.ok()?].concat().concat();
@@ -686,7 +795,7 @@ impl Encoder {
         Self::take_all(transform)
     }
 
-    fn take_all(transform: &Transform) -> Result<Vec<Vec<u8>>> {
+    fn take_all(transform: &mut Transform) -> Result<Vec<Vec<u8>>> {
         let mut made = Vec::new();
         loop {
             match transform.take() {
@@ -698,6 +807,17 @@ impl Encoder {
     }
 }
 
+/// AV1 counts its QP in another way, and the drivers do not agree on how.
+fn worst_qp(options: &ICodecAPI) -> u32 {
+    let [mut least, mut most, mut step]: [VARIANT; 3] = std::array::from_fn(|_| VARIANT::default());
+    let name = &CODECAPI_AVEncVideoEncodeQP;
+    // SAFETY: the pointers live long enough.
+    let known = unsafe { options.GetParameterRange(name, &mut least, &mut most, &mut step) };
+    let most = known.and_then(|()| u64::try_from(&most));
+    // Only the lowest 16 bits are for all pictures.
+    most.map_or(WORST, |most| (most & 0xFFFF) as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -707,7 +827,7 @@ mod tests {
     fn pictures_come_back_almost_as_they_were() {
         let (width, height) = (320_usize, 240_usize);
         let (Some(mut encoder), Some(mut decoder)) = (
-            Encoder::new((320, 240), 60, &Settings::default()),
+            Encoder::new(Codec::H264, (320, 240), 60, &Settings::default()),
             Decoder::new(Codec::H264, false, (320, 240)),
         ) else {
             return eprintln!("there is no H.264 here");
@@ -751,11 +871,27 @@ mod tests {
         println!("a graphics card: {}", card(platform).is_some());
     }
 
+    /// Wine has none, and the computer of the CI neither.
+    #[test]
+    fn a_graphics_card_gives_each_video_at_once() {
+        for codec in [Codec::Hevc, Codec::Av1] {
+            let settings = Settings::default();
+            let Some(mut encoder) = Encoder::new(codec, (640, 512), 60, &settings) else {
+                println!("SKIPPED: no graphics card encodes {codec}");
+                continue;
+            };
+            for number in 0..30_u8 {
+                let picture = vec![number * 4; 640 * 512 * 3 / 2];
+                assert!(!encoder.encode(&picture).expect("a video").is_empty());
+            }
+        }
+    }
+
     /// Wine ignores most of them, so this only shows that none of them breaks something.
     #[test]
     fn every_setting_still_makes_a_video() {
         let usual = Settings::default();
-        if Encoder::new((320, 240), 60, &usual).is_none() {
+        if Encoder::new(Codec::H264, (320, 240), 60, &usual).is_none() {
             return eprintln!("there is no H.264 here");
         }
         let ways = [
@@ -768,7 +904,7 @@ mod tests {
         ];
         for way in ways {
             let settings = Settings::from_argument(way).unwrap();
-            let encoder = Encoder::new((320, 240), 60, &settings);
+            let encoder = Encoder::new(Codec::H264, (320, 240), 60, &settings);
             let mut encoder = encoder.unwrap_or_else(|| panic!("{way}"));
             let (mut sent, mut empty) = (0, 0);
             for number in 0..60_u8 {
