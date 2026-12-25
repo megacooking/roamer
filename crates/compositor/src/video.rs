@@ -703,7 +703,9 @@ impl Encoder {
     fn keeps_pictures(&self) -> bool {
         // SAFETY: the context belongs to `self`.
         let most = unsafe { (*self.codec.ptr()).max_b_frames };
-        most > 0 || self.held() > 0
+        // One that has given everything until now ignores that it could have B-frames,
+        // as many GPUs do. After that, none waits for more pictures.
+        self.held() > 0 || most > 0 && self.count <= i64::from(most)
     }
 
     pub fn is_shared(&self) -> bool {
