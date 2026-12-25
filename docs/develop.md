@@ -51,7 +51,10 @@ WINDOWS=1 dev/e2e/windows.sh           # both in Wine
 dev/container/clean.sh                 # deletes the containers
 ```
 
-GitHub runs all of this for every push to `main` and every pull request, and once
+[dev/smooth/run.sh](../dev/smooth/run.sh) measures how smooth a game is on a good and on a
+wireless network, which it makes up. It needs a GPU and a computer with nothing else to do.
+
+GitHub runs all but that for every push to `main` and every pull request, and once
 a week. See [ci.yml](../.github/workflows/ci.yml). It also checks the licences and
 known security holes of all dependencies, with the rules in [deny.toml](../deny.toml).
 It has no GPU and no Windows Pro, so those stay to be checked by hand. Wine cannot draw

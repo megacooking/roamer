@@ -187,7 +187,12 @@ what an encoder calls them. If an encoder refuses them, it gets the defaults, be
 without a picture would be worse.
 
 **Pace.** An app gets the signal to draw its next picture when the client can
-take one. A slow network lowers the frame rate and does not build up a delay.
+take one. A slow network lowers the frame rate and does not build up a delay: while an
+answer of the client is overdue, no more pictures are sent.
+
+A commit without anything new does not count as a picture. Xwayland makes one each time
+that a game puts the pointer back into the middle of its window, so for every picture
+while the player looks around.
 
 **Games with FreeRDP.** A game that takes the pointer gets the movement of the mouse itself,
 so it can turn without end. RDP has this only for a whole screen. While a game
@@ -288,7 +293,15 @@ its place in Wayland.
 **Games** get the movement of the mouse through Wayland's own protocols for that.
 Their window stays a window.
 
-**Decoding.** The viewer loads the FFmpeg and the PulseAudio library of the system
+**Decoding** has a thread of its own, so the mouse never waits for a picture. Large pictures
+come in four slices, which FFmpeg decodes at the same time.
+
+**One picture for each refresh.** On a wireless network some pictures come late, and then
+several at once. The viewer draws the next one only when the screen has shown the last one.
+Up to two can wait. When all have come in time for two seconds, it leaves one out, so the
+delay goes away again. Wayland says when to draw, and on Windows its desktop, the DWM.
+
+**Libraries.** The viewer loads the FFmpeg and the PulseAudio library of the system
 when it needs them. So one program works with FFmpeg 5 to 9 (libavcodec 59 to 63).
 Without FFmpeg it cannot show anything, and `roamer` uses FreeRDP instead. It does the
 same if the host has nothing that encodes video.

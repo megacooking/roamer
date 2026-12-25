@@ -91,7 +91,8 @@ Do these in order with a Linux host, and note everything that differs. Then do s
 8. Close the terminal window while an app is shown. **The app's window goes away**,
    and `roamer sessions HOST` still shows the session.
 9. Start a game that takes the pointer. **You can turn without end.** Leave it
-   with Alt+Tab and come back.
+   with Alt+Tab and come back. Then look around with the mouse for a minute. **It moves as
+   smoothly as when you walk without the mouse**, also over Wi-Fi.
 10. Run `roamer launch -b HOST APP` with two apps, and close the terminal. **Both
     apps stay, and no console window appears.**
 11. With a Windows host, run `roamer launch`, enter the password, and launch again.
