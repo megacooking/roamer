@@ -20,9 +20,10 @@ use std::{
 };
 
 use roamer_protocol::{
-    keys,
+    keys, rate,
     stream::{Area, Edge, Mode, Screen},
 };
+use roamer_windows_desktop::screen::{self, Refresh};
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
@@ -257,8 +258,7 @@ pub fn origin() -> (i32, i32) {
     }
 }
 
-/// All monitors, the main one first.
-pub fn screens() -> Vec<Screen> {
+fn monitors() -> Vec<HMONITOR> {
     unsafe extern "system" fn add(which: HMONITOR, _: HDC, _: *mut RECT, all: LPARAM) -> BOOL {
         // SAFETY: it is the list below, which nobody else uses meanwhile.
         unsafe { &mut *(all.0 as *mut Vec<HMONITOR>) }.push(which);
@@ -268,12 +268,23 @@ pub fn screens() -> Vec<Screen> {
     let list = LPARAM(&raw mut all as isize);
     // SAFETY: `add` gets the list only during this call.
     let _ = unsafe { EnumDisplayMonitors(None, None, Some(add), list) };
+    all
+}
+
+/// How often the fastest monitor shows a new picture, in thousandths of a Hz.
+pub fn fastest() -> u32 {
+    let all = monitors().into_iter().map(screen::of_monitor);
+    all.max().unwrap_or(rate::USUAL)
+}
+
+/// All monitors, the main one first.
+pub fn screens() -> Vec<Screen> {
     let (left, top) = origin();
     let area = |it: RECT| {
         let (width, height) = size_of_rect(&it);
         [it.left - left, it.top - top, width, height]
     };
-    let mut all: Vec<_> = all.into_iter().map(monitor).collect();
+    let mut all: Vec<_> = monitors().into_iter().map(monitor).collect();
     all.sort_by_key(|it| it.dwFlags & MONITORINFOF_PRIMARY == 0);
     let screen = |it: MONITORINFO| Screen {
         area: area(it.rcMonitor),
@@ -354,6 +365,11 @@ fn around(about: &About, (width, height): (i32, i32), style: WINDOW_STYLE) -> RE
 }
 
 impl Window {
+    /// How often its monitor shows a new picture, in thousandths of a Hz.
+    pub fn refresh(&self, known: &mut Refresh) -> u32 {
+        known.of(self.handle)
+    }
+
     /// It is not shown yet.
     pub fn new(spec: &Spec) -> io::Result<Self> {
         let about = About {

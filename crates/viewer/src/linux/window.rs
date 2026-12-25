@@ -58,6 +58,10 @@ pub struct Window {
     buffers: Vec<Buffer>,
     /// Those that are drawn, with the areas that are new.
     pacing: Pacing<(Buffer, Vec<Area>)>,
+    /// The screens that it is on.
+    pub screens: Vec<u32>,
+    /// What the host knows of them. See [`ToHost::Refresh`].
+    refresh: u32,
     /// What the desktop wants, until it has said everything.
     pending: Wanted,
     wanted: Wanted,
@@ -104,6 +108,8 @@ impl Showing for Window {
             local: None,
             buffers: Vec::new(),
             pacing: Pacing::default(),
+            screens: Vec::new(),
+            refresh: 0,
             pending: Wanted::default(),
             wanted: Wanted::default(),
             asked: Asked::default(),
@@ -371,7 +377,8 @@ impl App {
         }
         if let Some(window) = self.windows.get_mut(&id) {
             window.local = None;
-            window.pacing = Pacing::default();
+            window.pacing = Pacing::new(window.refresh);
+            window.screens.clear();
             window.buffers.clear();
             window.configured = false;
         }
@@ -443,7 +450,11 @@ impl App {
             left_out = Some(buffer);
         };
         let picture = (buffer, areas.to_vec());
-        let now = window.pacing.add(picture, Instant::now(), skip);
+        let at = Instant::now();
+        let now = window.pacing.add(picture, at, skip);
+        if left_out.is_some() && window.pacing.is_seen(at) {
+            self.replies.tell(&ToHost::LeftOut(id));
+        }
         window.buffers.extend(left_out);
         if let Some(picture) = now {
             window.commit(picture, &self.handle, id);
@@ -452,6 +463,22 @@ impl App {
     }
 
     // ---- What the desktop says ----
+
+    /// Tells the host how fast the screens are that its windows are on. On several, the
+    /// fastest one counts.
+    pub fn tell_refresh(&mut self) {
+        for (id, window) in &mut self.windows {
+            let screens = window.screens.iter();
+            let fastest = screens.filter_map(|it| Some(self.screens.get(it)?.refresh));
+            let Some(refresh) = fastest.max() else {
+                continue;
+            };
+            if std::mem::replace(&mut window.refresh, refresh) != refresh {
+                window.pacing.set_refresh(refresh);
+                self.replies.tell(&ToHost::Refresh(*id, refresh));
+            }
+        }
+    }
 
     fn configured(&mut self, id: u32, serial: u32) {
         let Some(window) = self.windows.get_mut(&id) else {

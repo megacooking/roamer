@@ -15,7 +15,7 @@ use crate::{message::Connection, video::Codec};
 pub const BACKEND: &str = "stream";
 
 /// Changes when an older viewer would not understand something.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// A viewer writes this line to its standard error output with its first picture.
 pub const SHOWN: &str = "shown";
@@ -198,11 +198,19 @@ pub enum ToHost {
         window: u32,
         cannot: Option<Codec>,
     },
+    /// The window is now on a screen with another rate than [`Hello::refresh`], or than the
+    /// last one. The number is as there.
+    Refresh(u32, u32),
+    /// A picture of this window was not shown, because newer ones had come already.
+    LeftOut(u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     pub desktop: (u16, u16),
+    /// How often the fastest screen shows a new picture, in thousandths of a Hz. It counts for
+    /// each window until there is a [`ToHost::Refresh`]. See [`crate::rate`].
+    pub refresh: u32,
     /// The keymap of the client's desktop, as XKB writes it.
     pub keymap: Option<String>,
     /// The number that Windows has for the layout of the keyboard, for a client without
@@ -437,7 +445,7 @@ mod tests {
 
     #[test]
     fn an_old_viewer_has_no_screens() {
-        let old = r#"{"hello":{"desktop":[1,2],"keymap":null,"frames":true,"video":false}}"#;
+        let old = r#"{"hello":{"desktop":[1,2],"refresh":60000,"keymap":null,"frames":true,"video":false}}"#;
         let ToHost::Hello(hello) = serde_json::from_str(old).unwrap() else {
             panic!("another message");
         };

@@ -2,4 +2,5 @@
 #![cfg(windows)]
 
 pub mod clipboard;
+pub mod screen;
 pub mod video;

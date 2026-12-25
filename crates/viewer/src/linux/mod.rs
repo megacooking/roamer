@@ -17,6 +17,7 @@ use std::{
 use anyhow::Context;
 use roamer_protocol::{
     pipe::{Gone, Out, Pipe},
+    rate,
     stream::{self, Area, Content, Edge, Hello},
     video::Codec,
 };
@@ -72,6 +73,7 @@ pub struct App {
     pub windows: BTreeMap<u32, Window>,
     pub input: Input,
     pub clipboard: Option<Clipboard>,
+    /// By the numbers that the desktop gives them.
     screens: BTreeMap<u32, Screen>,
     speakers: Speakers,
     decoding: Decoding,
@@ -79,12 +81,24 @@ pub struct App {
     pub announced: bool,
 }
 
-/// Its size, once in its own pixels and once as the windows see it.
-#[derive(Default)]
 struct Screen {
+    /// Its size, once in its own pixels and once as the windows see it.
     pixels: (i32, i32),
     scale: i32,
     logical: Option<(i32, i32)>,
+    /// How often it shows a new picture, in thousandths of a Hz.
+    refresh: u32,
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self {
+            pixels: (0, 0),
+            scale: 1,
+            logical: None,
+            refresh: rate::USUAL,
+        }
+    }
 }
 
 impl Screen {
@@ -180,6 +194,7 @@ pub fn show(app: String) -> anyhow::Result<()> {
         }
         app.show_pictures();
         app.tell_focus();
+        app.tell_refresh();
         let next = app.ask_for_sizes();
         connection.flush()?;
         let Some(guard) = queue.prepare_read() else {
@@ -223,14 +238,17 @@ impl App {
             .filter(|size| size.0 > 0 && size.1 > 0)
             .unwrap_or((1920, 1080));
         let short = |length: i32| u16::try_from(length).unwrap_or(u16::MAX);
+        let refresh = self.screens.values().map(|screen| screen.refresh).max();
+        let refresh = refresh.unwrap_or(rate::USUAL);
         Hello {
             desktop: (short(width), short(height)),
+            refresh,
             keymap: self.input.keymap.take(),
             keyboard_layout: 0,
             frames: self.decorations.is_some(),
             // In Wayland a program cannot place its windows.
             screens: Vec::new(),
-            decoders: decoders().told(),
+            decoders: decoders().told(refresh),
         }
     }
 }
@@ -311,13 +329,27 @@ impl Desktop for App {
 
 impl Dispatch<WlRegistry, GlobalListContents> for App {
     fn event(
-        _: &mut Self,
-        _: &WlRegistry,
-        _: wl_registry::Event,
+        app: &mut Self,
+        registry: &WlRegistry,
+        event: wl_registry::Event,
         _: &GlobalListContents,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        handle: &QueueHandle<Self>,
     ) {
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if interface == WlOutput::interface().name => {
+                let _: WlOutput = registry.bind(name, version.min(3), handle, name);
+                app.screens.insert(name, Screen::default());
+            }
+            wl_registry::Event::GlobalRemove { name } => {
+                app.screens.remove(&name);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -338,8 +370,13 @@ impl Dispatch<WlOutput, u32> for App {
                 flags: WEnum::Value(flags),
                 width,
                 height,
-                ..
-            } if flags.contains(wl_output::Mode::Current) => screen.pixels = (width, height),
+                refresh,
+            } if flags.contains(wl_output::Mode::Current) => {
+                screen.pixels = (width, height);
+                // 0 if the desktop does not know it.
+                let refresh = u32::try_from(refresh).ok().filter(|refresh| *refresh > 0);
+                screen.refresh = refresh.unwrap_or(rate::USUAL);
+            }
             wl_output::Event::Scale { factor } => screen.scale = factor,
             _ => {}
         }
@@ -366,13 +403,23 @@ impl Dispatch<ZxdgOutputV1, u32> for App {
 /// It has the number of its window.
 impl Dispatch<WlSurface, u32> for App {
     fn event(
-        _: &mut Self,
+        app: &mut Self,
         _: &WlSurface,
-        _: wl_surface::Event,
-        _: &u32,
+        event: wl_surface::Event,
+        id: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        let Some(window) = app.windows.get_mut(id) else {
+            return;
+        };
+        match event {
+            wl_surface::Event::Enter { output } => window.screens.extend(output.data::<u32>()),
+            wl_surface::Event::Leave { output } => {
+                window.screens.retain(|it| Some(it) != output.data::<u32>());
+            }
+            _ => {}
+        }
     }
 }
 

@@ -203,7 +203,7 @@ pub async fn serve(
     let Some(ToHost::Hello(hello)) = message(&mut from_client, to_main).await? else {
         bail!("it did not say hello");
     };
-    info!(desktop = ?hello.desktop, hello.frames, decoders = ?hello.decoders, "a viewer connects");
+    info!(desktop = ?hello.desktop, hello.refresh, hello.frames, decoders = ?hello.decoders, "a viewer connects");
     let (messages, mut outgoing) = mpsc::unbounded_channel();
     let screens = screens(&hello.screens);
     let out = Out {
@@ -378,6 +378,7 @@ impl State {
                 warn!(window, ?cannot, "the viewer could not decode a window");
                 let _ = self.presenter.send(ToPresenter::Renew(window, cannot));
             }
+            ToHost::Refresh(..) | ToHost::LeftOut(_) => {}
             ToHost::Focus(Some(id)) => self.activate(id),
             ToHost::Focus(None) => {
                 self.close_popups_outside(None);
@@ -573,6 +574,7 @@ mod tests {
     fn hello() -> ToHost {
         ToHost::Hello(Hello {
             desktop: (0, 600),
+            refresh: 144_000,
             keymap: None,
             keyboard_layout: 0,
             frames: true,

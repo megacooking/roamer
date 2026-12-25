@@ -23,7 +23,7 @@ use roamer_protocol::{
     stream::{self, Area, Content, Edge, FRAME_COLOR, FRAME_WIDTH, Hello, Mode, Screen, ToHost},
     video::Codec,
 };
-use roamer_windows_desktop::{clipboard::Clipboard, video};
+use roamer_windows_desktop::{clipboard::Clipboard, screen::Refresh, video};
 use tracing::{debug, warn};
 
 use self::native::{Helper, Pointer, Refreshes, Spec};
@@ -135,6 +135,8 @@ pub struct Window {
     pacing: Pacing<Waiting>,
     /// What the screen shows next. See [`Refreshes::ask`].
     refresh: usize,
+    /// What the host knows of its screen, in thousandths of a Hz. See [`ToHost::Refresh`].
+    rate: u32,
     /// Its contents have another size than before.
     is_resized: bool,
     local: Option<native::Window>,
@@ -159,6 +161,7 @@ impl Showing for Window {
             canvas: Arc::default(),
             pacing: Pacing::default(),
             refresh: 0,
+            rate: 0,
             is_resized: false,
             local: None,
             wanted: Wanted::default(),
@@ -237,6 +240,7 @@ struct App {
     speakers: Speakers,
     decoding: Decoding,
     refreshes: Refreshes,
+    rates: Refresh,
     announced: bool,
     clipboard: Option<Clipboard>,
     /// The window that has the keyboard, which is never a popup.
@@ -291,6 +295,7 @@ pub fn show(app: String) -> anyhow::Result<()> {
         speakers: Speakers::default(),
         decoding: Decoding::new(move || helper.wake())?,
         refreshes: Refreshes::new(helper)?,
+        rates: Refresh::default(),
         announced: false,
         clipboard: clipboard.ok(),
         focus: None,
@@ -310,13 +315,15 @@ pub fn show(app: String) -> anyhow::Result<()> {
     };
     let (width, height) = native::screen();
     let short = |length: i32| u16::try_from(length).unwrap_or(u16::MAX);
+    let refresh = native::fastest();
     let hello = Hello {
         desktop: (short(width), short(height)),
+        refresh,
         keymap: None,
         keyboard_layout: native::keyboard_layout(),
         frames: true,
         screens: app.screens.clone(),
-        decoders: decoders().told(),
+        decoders: decoders().told(refresh),
     };
     let has_clipboard = app.clipboard.is_some();
     app.hello(hello, has_clipboard);
@@ -619,6 +626,13 @@ impl App {
         let held = self.held.map(|(id, ..)| id);
         let mut next: Option<Duration> = None;
         for (id, window) in &mut self.windows {
+            if let Some(local) = &window.local {
+                let rate = local.refresh(&mut self.rates);
+                if std::mem::replace(&mut window.rate, rate) != rate {
+                    window.pacing.set_refresh(rate);
+                    self.host.out.tell(&ToHost::Refresh(*id, rate));
+                }
+            }
             let Some(known) = window.known.as_mut().filter(|known| !known.popup) else {
                 continue;
             };
@@ -867,10 +881,17 @@ impl Desktop for App {
         }
         // The next picture changes the canvas.
         let pixels = lock(&window.canvas).pixels.clone();
-        let skip = |(_, areas): Waiting, next: &mut Waiting| next.1.extend(areas);
+        let mut is_left_out = false;
+        let skip = |(_, areas): Waiting, next: &mut Waiting| {
+            next.1.extend(areas);
+            is_left_out = true;
+        };
         if let Some(waited) = window.pacing.add((pixels, areas.to_vec()), now, skip) {
             window.draw_waiting(&waited);
             window.refresh = self.refreshes.ask();
+        }
+        if is_left_out && window.pacing.is_seen(now) {
+            self.host.out.tell(&ToHost::LeftOut(id));
         }
     }
 

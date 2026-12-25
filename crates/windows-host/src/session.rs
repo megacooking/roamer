@@ -419,6 +419,7 @@ impl Session {
         match message {
             ToHost::Hello(_) => {}
             ToHost::Shown(_) => self.camera.shown(),
+            ToHost::Refresh(..) | ToHost::LeftOut(_) => {}
             ToHost::Renew { window, cannot } => {
                 warn!(window, ?cannot, "the viewer could not decode a window");
                 self.camera.renew(window, cannot);

@@ -13,6 +13,7 @@ use std::{
 };
 
 use roamer_protocol::{
+    rate,
     stream::{Decodes, SMALLEST_FOR_GPU},
     video::Codec,
 };
@@ -46,7 +47,7 @@ const CHOICE: &str = "ROAMER_DECODER";
 /// Nobody has seen a graphics card decode on a real Windows yet. H.264 does well without
 /// it there, so it stays with the CPU, and no other codec counts as smooth.
 const IS_PROVEN: bool = cfg!(not(windows));
-/// Longer than this for a picture in 1080p could make a game stutter.
+/// Longer than this for a picture in 1080p could make a game with 60 Hz stutter.
 const SMOOTH: Duration = Duration::from_millis(8);
 /// A driver that needs longer is stuck. A graphics card that sleeps takes a second.
 const PATIENCE: Duration = Duration::from_secs(4);
@@ -259,13 +260,16 @@ fn ask() -> std::io::Result<String> {
 
 impl Decoders {
     /// For the host, which sends only what is in here, or H.264.
-    pub fn told(&self) -> Vec<Decodes> {
+    ///
+    /// The faster the screen is, the less time there is for a picture.
+    pub fn told(&self, refresh: u32) -> Vec<Decodes> {
+        let smooth = SMOOTH * rate::USUAL / refresh.max(rate::USUAL);
         let told = |it: &Tested| {
             let on_gpu = it.place == Place::Gpu;
             Decodes {
                 codec: it.codec,
                 on_gpu,
-                is_smooth: IS_PROVEN && on_gpu && it.took < SMOOTH,
+                is_smooth: IS_PROVEN && on_gpu && it.took < smooth,
             }
         };
         self.tested.iter().map(told).collect()
@@ -362,7 +366,9 @@ mod tests {
         assert_eq!(automatic.places(Codec::H264, (1920, 1088)), [Place::Cpu]);
         let always = decoders(Some(Place::Gpu));
         assert_eq!(always.places(Codec::Hevc, (256, 192)), both);
-        let told = automatic.told();
+        let told = automatic.told(120_000);
         assert_eq!((told.len(), told[0].is_smooth), (1, IS_PROVEN));
+        let told = automatic.told(240_000);
+        assert_eq!((told.len(), told[0].is_smooth), (1, false), "too slow");
     }
 }

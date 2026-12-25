@@ -321,8 +321,9 @@ owner has chosen it.
 
 **One picture for each refresh.** On a wireless network some pictures come late, and then
 several at once. The viewer draws the next one only when the screen has shown the last one.
-Up to two can wait. When all have come in time for two seconds, it leaves one out, so the
-delay goes away again. Wayland says when to draw, and on Windows its desktop, the DWM.
+Up to two can wait at 60 Hz, and as many as take that long on a faster screen. When all have
+come in time for two seconds, it leaves one out, so the delay goes away again. Wayland says
+when to draw, and on Windows its desktop, the DWM.
 
 **Libraries.** The viewer loads the FFmpeg and the PulseAudio library of the system
 when it needs them. So one program works with FFmpeg 5 to 9 (libavcodec 59 to 63).
@@ -343,7 +344,7 @@ window, with its keys for example. Resizing is left to Windows.
 **Unsafe code** of the viewer is in `linux/ffmpeg.rs`, `linux/sound.rs`,
 `linux/window.rs`, `windows/native.rs` and `windows/sound.rs`, for the libraries of the
 system and the memory that it shares with the desktop.
-`roamer-windows-desktop` has more in `video.rs` and `clipboard.rs`.
+`roamer-windows-desktop` has more in `video.rs`, `screen.rs` and `clipboard.rs`.
 
 ### Known limits
 
