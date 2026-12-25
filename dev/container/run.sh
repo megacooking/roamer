@@ -11,6 +11,8 @@
 #                    Only --user root can open them, because it maps to your own user id.
 #
 # The container never sees this machine's runtime directory, D-Bus, X11 or Wayland sockets.
+# All containers of an image share its files. Every Xvfb :0 writes its keymap to the same file
+# in /var/lib/xkb, and ends if another one deletes it. So each container has its own there.
 set -euo pipefail
 
 user=dev net=none
@@ -49,6 +51,7 @@ esac
 
 exec unshare --map-auto --map-root-user \
 	bwrap --bind "$root" / --dev /dev --proc /proc --tmpfs /run --tmpfs /tmp \
+	--tmpfs /var/lib/xkb \
 	--perms 1777 --dir /tmp/.X11-unix \
 	--perms 0755 --dir /run/user --perms 0700 --dir "/run/user/$uid" --chmod 1777 /tmp \
 	--unshare-pid --unshare-ipc --unshare-uts --hostname "roamer-$image" --die-with-parent --new-session \
