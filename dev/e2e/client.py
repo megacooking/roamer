@@ -682,10 +682,14 @@ def background():
     def behind(what):
         return subprocess.run(["pgrep", "-af", what], capture_output=True, text=True).stdout
 
+    def processes():
+        columns = "pid,ppid,etimes,stat,wchan:24,args"
+        return subprocess.run(["ps", "-ww", "-eo", columns], capture_output=True, text=True).stdout
+
     front = Shown("connect", "box", ids[0])
     end = time.time() + 10
     while behind(f"show-detached.*{ids[0]}"):
-        assert time.time() < end, "the first app is still in the background"
+        assert time.time() < end, f"the first app is still in the background\n{processes()}"
         time.sleep(0.1)
     screen.wait_for(lambda w: len(w) == 3, "the first app, now shown by a terminal")
     front.end(signal.SIGINT)
@@ -710,7 +714,7 @@ def background():
         run("close", "box", id, "--yes")
     screen.wait_for(lambda w: len(w) == 0, "nothing is shown")
     time.sleep(1)
-    assert not behind("show-detached|args-from"), behind("show-detached|args-from")
+    assert not behind("show-detached|args-from"), processes()
     passed("nothing stays in the background when the apps end")
 
 
