@@ -16,6 +16,7 @@ use std::{
 
 use anyhow::Context;
 use roamer_protocol::{
+    icon::{self, Icon},
     pipe::{Gone, Out, Pipe},
     rate,
     stream::{self, Area, Content, Edge, Hello},
@@ -45,6 +46,10 @@ use wayland_protocols::xdg::{
         xdg_positioner::XdgPositioner,
         xdg_wm_base::{self, XdgWmBase},
     },
+    toplevel_icon::v1::client::{
+        xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1,
+        xdg_toplevel_icon_v1::XdgToplevelIconV1,
+    },
     xdg_output::zv1::client::{
         zxdg_output_manager_v1::ZxdgOutputManagerV1,
         zxdg_output_v1::{self, ZxdgOutputV1},
@@ -67,6 +72,9 @@ pub struct App {
     pub shell: XdgWmBase,
     /// Without it the host draws the title bars.
     pub decorations: Option<ZxdgDecorationManagerV1>,
+    /// Without it the desktop only finds the icon if the app is installed here, too.
+    pub icon_manager: Option<XdgToplevelIconManagerV1>,
+    icons: icon::Reader,
     pub replies: Out,
     /// The desktop finds the icon with it.
     pub app: String,
@@ -124,6 +132,8 @@ fn connect(
         shm: globals.bind(&handle, 1..=1, ()).context(missing)?,
         shell: globals.bind(&handle, 1..=6, ()).context(missing)?,
         decorations: globals.bind(&handle, 1..=1, ()).ok(),
+        icon_manager: globals.bind(&handle, 1..=1, ()).ok(),
+        icons: icon::Reader::default(),
         clipboard: Clipboard::new(&globals, &handle, input.seat()),
         input,
         replies,
@@ -272,6 +282,10 @@ impl Desktop for App {
         &mut self.windows
     }
 
+    fn icons(&mut self) -> &mut icon::Reader {
+        &mut self.icons
+    }
+
     fn know(&mut self, window: stream::Window) {
         self.know_window(window);
     }
@@ -300,6 +314,10 @@ impl Desktop for App {
         self.input.unlock();
         self.input.locked = window;
         self.lock_pointer();
+    }
+
+    fn give_icon(&mut self, id: u32, icon: Icon) {
+        self.change_icon(id, icon);
     }
 
     fn take_cursor(&mut self, message: &[u8]) {
@@ -443,4 +461,7 @@ delegate_noop!(App: ignore WlShm);
 delegate_noop!(App: WlShmPool);
 delegate_noop!(App: XdgPositioner);
 delegate_noop!(App: ZxdgDecorationManagerV1);
+// It says which sizes it likes. The host does not know the desktop, and sends some of all.
+delegate_noop!(App: ignore XdgToplevelIconManagerV1);
+delegate_noop!(App: XdgToplevelIconV1);
 delegate_noop!(App: ZxdgOutputManagerV1);

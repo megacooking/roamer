@@ -15,7 +15,10 @@ use std::{
 };
 
 use anyhow::Context;
-use roamer_protocol::stream::{self, Area, Edge, Mode, ToHost};
+use roamer_protocol::{
+    icon::Icon,
+    stream::{self, Area, Edge, Mode, ToHost},
+};
 use tracing::{debug, warn};
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop,
@@ -51,6 +54,7 @@ pub struct Window {
     since: Instant,
     /// What the host has said about it. A picture may come first.
     pub known: Option<stream::Window>,
+    icon: Option<Icon>,
     /// The size of what is in it.
     contents: (usize, usize),
     canvas: Arc<Mutex<Canvas>>,
@@ -103,6 +107,7 @@ impl Showing for Window {
         Self {
             since,
             known: None,
+            icon: None,
             contents: (0, 0),
             canvas: Arc::default(),
             local: None,
@@ -296,6 +301,9 @@ impl App {
             let owner = known.owner.and_then(|owner| self.windows.get(&owner));
             toplevel.set_parent(owner.and_then(Window::toplevel));
             set_mode(&toplevel, Mode::Normal, known.mode);
+            if let Some(icon) = &window.icon {
+                self.set_icon(&toplevel, icon);
+            }
             let decoration = self.decorations.as_ref().map(|manager| {
                 let decoration = manager.get_toplevel_decoration(&toplevel, &self.handle, ());
                 decoration.set_mode(frame(known.framed));
@@ -320,6 +328,48 @@ impl App {
         for id in waiting {
             self.show_window(id);
         }
+    }
+
+    pub fn change_icon(&mut self, id: u32, icon: Icon) {
+        let Some(window) = self.windows.get_mut(&id) else {
+            return;
+        };
+        window.icon = Some(icon.clone());
+        let window = &self.windows[&id];
+        if let (Some(toplevel), Some(local)) = (window.toplevel(), &window.local) {
+            self.set_icon(toplevel, &icon);
+            // Otherwise it comes with the first picture.
+            if window.configured {
+                local.surface.commit();
+            }
+        }
+    }
+
+    /// Counts from the next commit of the window on.
+    fn set_icon(&self, toplevel: &XdgToplevel, icon: &Icon) {
+        let Some(manager) = &self.icon_manager else {
+            return;
+        };
+        let local = manager.create_icon(&self.handle, ());
+        if icon.is_empty() {
+            // The desktop knows it if Roamer is set up here.
+            local.set_name("roamer".to_owned());
+        }
+        let mut buffers = Vec::new();
+        for picture in icon.iter() {
+            let side = i32::from(picture.side());
+            match Buffer::new(&self.shm, &self.handle, (side, side)) {
+                Ok(mut buffer) => {
+                    buffer.memory.copy_from_slice(picture.pixels());
+                    local.add_buffer(&buffer.buffer, 1);
+                    buffers.push(buffer);
+                }
+                Err(error) => warn!(%error, "could not draw an icon"),
+            }
+        }
+        manager.set_icon(toplevel, Some(&local));
+        // The icon has to go before its buffers. The window keeps it.
+        local.destroy();
     }
 
     /// Nothing if its owner is not there yet.

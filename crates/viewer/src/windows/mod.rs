@@ -19,6 +19,7 @@ use std::{
 
 use anyhow::Context;
 use roamer_protocol::{
+    icon::{self, Icon},
     pipe::{Gone, Out, Pipe},
     stream::{self, Area, Content, Edge, FRAME_COLOR, FRAME_WIDTH, Hello, Mode, Screen, ToHost},
     video::Codec,
@@ -131,6 +132,8 @@ pub struct Window {
     known: Option<stream::Window>,
     /// The size of what is in it.
     contents: (usize, usize),
+    /// Without a picture, it has that of Roamer.
+    icon: Icon,
     canvas: Arc<Mutex<Canvas>>,
     pacing: Pacing<Waiting>,
     /// What the screen shows next. See [`Refreshes::ask`].
@@ -158,6 +161,7 @@ impl Showing for Window {
             since,
             known: None,
             contents: (0, 0),
+            icon: Icon::default(),
             canvas: Arc::default(),
             pacing: Pacing::default(),
             refresh: 0,
@@ -237,6 +241,7 @@ struct App {
     host: Pipe,
     helper: Helper,
     windows: BTreeMap<u32, Window>,
+    icons: icon::Reader,
     speakers: Speakers,
     decoding: Decoding,
     refreshes: Refreshes,
@@ -292,6 +297,7 @@ pub fn show(app: String) -> anyhow::Result<()> {
         host,
         helper,
         windows: BTreeMap::new(),
+        icons: icon::Reader::default(),
         speakers: Speakers::default(),
         decoding: Decoding::new(move || helper.wake())?,
         refreshes: Refreshes::new(helper)?,
@@ -717,6 +723,20 @@ impl Desktop for App {
         &mut self.windows
     }
 
+    fn icons(&mut self) -> &mut icon::Reader {
+        &mut self.icons
+    }
+
+    fn give_icon(&mut self, id: u32, icon: Icon) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.icon = icon;
+            let is_popup = window.known.as_ref().is_some_and(|known| known.popup);
+            if let Some(local) = window.local.as_mut().filter(|_| !is_popup) {
+                local.set_icon(&window.icon);
+            }
+        }
+    }
+
     fn know(&mut self, new: stream::Window) {
         let id = new.id;
         let window = self.windows.entry(id);
@@ -826,6 +846,9 @@ impl Desktop for App {
         let window = self.windows.get_mut(&id).expect("it is there");
         window.is_resized = false;
         window.wanted = Wanted::default();
+        if !window.icon.is_empty() {
+            local.set_icon(&window.icon);
+        }
         window.local.insert(local).show();
         self.draw_all(id);
         announce(&mut self.announced);
@@ -964,11 +987,11 @@ impl Desktop for App {
             let number = |at: usize| u16::from_le_bytes([header[at], header[at + 1]]);
             let size = (number(0).into(), number(2).into());
             match size {
-                (0, _) | (_, 0) => Some(Pointer::HIDDEN),
+                (0, _) | (_, 0) => Some(Pointer::Hidden),
                 size => Pointer::drawn(size, (number(4).into(), number(6).into()), pixels),
             }
         });
-        pointer.flatten().unwrap_or(Pointer::DEFAULT).set();
+        pointer.flatten().unwrap_or(Pointer::Default).set();
     }
 
     fn copied_there(&mut self, contents: Vec<Content>) {

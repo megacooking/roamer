@@ -20,6 +20,7 @@ use std::{
 };
 
 use roamer_protocol::{
+    icon::{self, Icon, Picture},
     keys, rate,
     stream::{Area, Edge, Mode, Screen},
 };
@@ -38,7 +39,10 @@ use windows::{
         },
         System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
         UI::{
-            HiDpi::LogicalToPhysicalPointForPerMonitorDPI,
+            HiDpi::{
+                DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, GetDpiForSystem,
+                LogicalToPhysicalPointForPerMonitorDPI, SetThreadDpiAwarenessContext,
+            },
             Input::{
                 GetRawInputData, HRAWINPUT,
                 KeyboardAndMouse::{
@@ -64,6 +68,8 @@ const MIDDLE: u32 = 0x112;
 const SIDE: u32 = 0x113;
 const EXTRA: u32 = 0x114;
 
+/// The icon of Roamer, for apps that have none.
+const OWN: &[u8] = include_bytes!("../../../../dist/roamer.ico");
 const CLASS: PCWSTR = w!("RoamerWindow");
 /// There is something from the host.
 const WAKE: u32 = WM_APP;
@@ -82,21 +88,17 @@ struct About {
     max: (i32, i32),
 }
 
-/// The pointer in the windows. Nothing while the desktop's own is wanted.
-pub struct Pointer(Option<HCURSOR>);
-
-impl Drop for Pointer {
-    fn drop(&mut self) {
-        if let Some(cursor) = self.0.filter(|cursor| !cursor.is_invalid()) {
-            // SAFETY: it was made here.
-            let _ = unsafe { DestroyCursor(cursor) };
-        }
-    }
+/// The pointer in the windows.
+pub enum Pointer {
+    /// The arrow of the desktop.
+    Default,
+    Hidden,
+    Drawn(Image),
 }
 
 thread_local! {
     static ABOUT: RefCell<HashMap<isize, About>> = RefCell::default();
-    static POINTER: RefCell<Pointer> = const { RefCell::new(Pointer(None)) };
+    static POINTER: RefCell<Pointer> = const { RefCell::new(Pointer::Default) };
     /// The host moves the windows, also by their title bars.
     pub static PLACED_BY_HOST: Cell<bool> = const { Cell::new(false) };
     /// The last place of a mouse that says only where it is, as in virtual machines.
@@ -133,7 +135,8 @@ impl Helper {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(procedure),
                 hInstance: GetModuleHandleW(None)?.into(),
-                hIcon: LoadIconW(None, IDI_APPLICATION)?,
+                hIcon: own_icon(large_side()),
+                hIconSm: own_icon(large_side() / 2),
                 lpszClassName: CLASS,
                 ..WNDCLASSEXW::default()
             };
@@ -234,9 +237,11 @@ pub fn stop() {
     unsafe { PostQuitMessage(0) };
 }
 
-/// Windows puts the windows of one name together in the taskbar.
+/// Windows puts the windows of one name together in the taskbar. It allows no spaces, and
+/// not more than 128 characters.
 pub fn name_program(app: &str) {
-    let name = HSTRING::from(format!("Roamer.{app}").replace(' ', "-"));
+    let name = format!("Roamer.{app}").replace(' ', "-");
+    let name = HSTRING::from(name.chars().take(128).collect::<String>());
     // SAFETY: the text lives long enough. Without a name, all are put together.
     let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&name) };
 }
@@ -329,6 +334,8 @@ pub struct Window {
     popup: bool,
     /// The style and the place from before it had the whole screen.
     before: Option<(WINDOW_STYLE, WINDOWPLACEMENT)>,
+    /// The large and the small one. They have to be there as long as it shows them.
+    icons: [Option<Image>; 2],
 }
 
 impl Drop for Window {
@@ -405,11 +412,29 @@ impl Window {
             handle,
             popup: spec.popup,
             before: None,
+            icons: [None, None],
         })
     }
 
     fn change(&self, change: impl FnOnce(&mut About)) {
         ABOUT.with_borrow_mut(|all| all.get_mut(&(self.handle.0 as isize)).map(change));
+    }
+
+    /// Without a picture, the window has the icon of its class.
+    pub fn set_icon(&mut self, icon: &Icon) {
+        let large = large_side();
+        let sides = [(ICON_BIG, large), (ICON_SMALL, large / 2)];
+        let new = sides.map(|(kind, side)| {
+            let picture = icon.iter().find(|picture| picture.side() >= side);
+            let image = picture.or(icon.last()).and_then(Image::of);
+            let handle = image.as_ref().map_or(null_mut(), |image| image.0.0);
+            let (kind, handle) = (WPARAM(kind as usize), LPARAM(handle as isize));
+            // SAFETY: both the window and the icon are there.
+            unsafe { SendMessageW(self.handle, WM_SETICON, Some(kind), Some(handle)) };
+            image
+        });
+        // The old ones go only now.
+        self.icons = new;
     }
 
     pub fn set_title(&self, title: &str) {
@@ -844,26 +869,25 @@ pub fn room_near((x, y): (i32, i32), (width, height): (i32, i32)) -> [i32; 4] {
     [work.left, work.top, work.right, work.bottom]
 }
 
-// ---- The pointer ----
+// ---- Pictures of Windows ----
 
-impl Pointer {
-    pub const HIDDEN: Self = Self(Some(HCURSOR(null_mut())));
-    /// The arrow of the desktop.
-    pub const DEFAULT: Self = Self(None);
+/// An icon or a pointer.
+pub struct Image(HICON);
 
-    /// The rows go from the bottom to the top, as in all bitmaps of Windows.
-    pub fn drawn((width, height): (i32, i32), tip: (u32, u32), pixels: &[u8]) -> Option<Self> {
+impl Drop for Image {
+    fn drop(&mut self) {
+        // SAFETY: nobody uses it any more, and it was not loaded from a program.
+        let _ = unsafe { DestroyIcon(self.0) };
+    }
+}
+
+impl Image {
+    /// The rows go from the top to the bottom, and Windows multiplies the colors with the
+    /// opacity itself. Only a pointer has a tip.
+    fn new((width, height): (i32, i32), tip: Option<(u32, u32)>, pixels: &[u8]) -> Option<Self> {
         let count = usize::try_from(width).ok()? * usize::try_from(height).ok()?;
-        let rows = pixels.get(..count * BYTES)?;
-        let rows = rows.chunks_exact(width as usize * BYTES).rev();
-        let mut pixels = rows.flatten().copied().collect::<Vec<u8>>();
-        for pixel in pixels.as_chunks_mut::<BYTES>().0 {
-            // Windows multiplies with the alpha itself.
-            let alpha = u16::from(pixel[3]);
-            for color in &mut pixel[..3] {
-                *color = (u16::from(*color) * 255 / alpha.max(1)).min(255) as u8;
-            }
-        }
+        let pixels = pixels.get(..count * BYTES)?;
+        let (x, y) = tip.unwrap_or_default();
         // SAFETY: both bitmaps have as many bytes as their size asks for, and Windows
         // copies them.
         unsafe {
@@ -871,16 +895,65 @@ impl Pointer {
             let nothing = vec![0_u8; (width as usize).div_ceil(16) * 2 * height as usize];
             let mask = CreateBitmap(width, height, 1, 1, Some(nothing.as_ptr().cast()));
             let icon = CreateIconIndirect(&ICONINFO {
-                fIcon: false.into(),
-                xHotspot: tip.0,
-                yHotspot: tip.1,
+                fIcon: tip.is_none().into(),
+                xHotspot: x,
+                yHotspot: y,
                 hbmMask: mask,
                 hbmColor: color,
             });
             let _ = DeleteObject(color.into());
             let _ = DeleteObject(mask.into());
-            Some(Self(Some(HCURSOR(icon.ok()?.0))))
+            Some(Self(icon.ok()?))
         }
+    }
+
+    fn of(picture: &Picture) -> Option<Self> {
+        let side = i32::from(picture.side());
+        Self::new((side, side), None, &picture.straight())
+    }
+}
+
+/// How large an icon is in the list of Alt+Tab, in pixels of the main screen. In a title
+/// bar it is half as large.
+fn large_side() -> u16 {
+    // SAFETY: takes no pointers. This thread sees the real scale of the screen until it is
+    // told to do as before.
+    let scale = unsafe {
+        let before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
+        let scale = GetDpiForSystem();
+        SetThreadDpiAwarenessContext(before);
+        scale
+    };
+    u16::try_from(32 * scale / 96).unwrap_or(32)
+}
+
+/// It lasts as long as the program. Without one, Windows takes its own.
+fn own_icon(side: u16) -> HICON {
+    let find = || {
+        let (_, entries) = OWN.split_at_checked(6)?;
+        let number = |at: &[u8]| Some(u32::from_le_bytes(at.try_into().ok()?) as usize);
+        let mut entries = entries.as_chunks::<16>().0.iter().take(usize::from(OWN[4]));
+        let larger = |entry: &&[u8; 16]| u16::from(entry[0]) >= side;
+        let entry = entries.clone().find(larger).or(entries.next_back())?;
+        let (length, start) = (number(&entry[8..12])?, number(&entry[12..])?);
+        let picture = OWN.get(start..start + length)?;
+        // SAFETY: Windows only reads the bytes. The number is the version of the format.
+        unsafe { CreateIconFromResourceEx(picture, true, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR) }.ok()
+    };
+    find().unwrap_or_default()
+}
+
+// ---- The pointer ----
+
+impl Pointer {
+    /// The rows go from the bottom to the top, as in all bitmaps of Windows.
+    pub fn drawn((width, height): (i32, i32), tip: (u32, u32), pixels: &[u8]) -> Option<Self> {
+        let count = usize::try_from(width).ok()? * usize::try_from(height).ok()?;
+        let rows = pixels.get(..count * BYTES)?;
+        let rows = rows.chunks_exact(width as usize * BYTES).rev();
+        let mut pixels = rows.flatten().copied().collect::<Vec<u8>>();
+        icon::divide(&mut pixels);
+        Image::new((width, height), Some(tip), &pixels).map(Self::Drawn)
     }
 
     /// All windows show it from here on.
@@ -903,11 +976,11 @@ fn show_pointer() {
     POINTER.with_borrow(|pointer| {
         // SAFETY: the pointer is there as long as it is in use.
         unsafe {
-            let cursor = pointer
-                .0
-                .or_else(|| LoadCursorW(None, IDC_ARROW).ok())
-                .filter(|cursor| !cursor.is_invalid());
-            SetCursor(cursor);
+            SetCursor(match pointer {
+                Pointer::Default => LoadCursorW(None, IDC_ARROW).ok(),
+                Pointer::Hidden => None,
+                Pointer::Drawn(image) => Some(HCURSOR(image.0.0)),
+            });
         }
     });
 }

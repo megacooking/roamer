@@ -6,6 +6,7 @@ use std::{
 };
 
 use roamer_protocol::{
+    icon::{self, Icon},
     lanes::Message,
     pipe::Out,
     stream::{self, Area, Content, Edge, Hello, Shown, ToClient, ToHost},
@@ -28,6 +29,7 @@ pub trait Desktop {
     fn speakers(&mut self) -> &mut Speakers;
     fn decoding(&self) -> &Decoding;
     fn windows(&mut self) -> &mut BTreeMap<u32, Self::Window>;
+    fn icons(&mut self) -> &mut icon::Reader;
     /// A window is new or has changed.
     fn know(&mut self, window: stream::Window);
     /// Takes the window from the screen. It may still be in [`Desktop::windows`].
@@ -46,6 +48,8 @@ pub trait Desktop {
     fn preview(&mut self, _area: Option<[i32; 4]>) {}
     /// Gives the pointer to the game in this window, or takes it back.
     fn lock(&mut self, window: Option<u32>);
+    /// The window is in [`Desktop::windows`], but may not be on the screen yet.
+    fn give_icon(&mut self, id: u32, icon: Icon);
     /// See [`stream::CURSOR`].
     fn take_cursor(&mut self, message: &[u8]);
     /// An app of the host has copied something, or has forgotten what it had.
@@ -78,6 +82,15 @@ pub trait Desktop {
             }
             stream::CURSOR => self.take_cursor(&message),
             stream::CLIPBOARD => self.pasted_here(message),
+            stream::ICON => match self.icons().read(&message, arrived) {
+                Some((id, icon)) => {
+                    let window = self.windows().entry(id);
+                    window.or_insert_with(|| Self::Window::new(arrived));
+                    self.give_icon(id, icon);
+                    self.forget_orphans();
+                }
+                None => debug!("ignored an icon"),
+            },
             window => self.decoding().take(window, message, arrived),
         }
     }
@@ -136,8 +149,12 @@ pub trait Desktop {
         };
         trace!(id, ?shown);
         self.replies().tell(&ToHost::Shown(shown));
+        self.forget_orphans();
+    }
+
+    fn forget_orphans(&mut self) {
         // Either the host has never said what it is, or the window is gone and its last
-        // picture came later.
+        // picture or icon came later.
         let is_orphan =
             |it: &Self::Window| it.known().is_none() && it.since().elapsed() >= ORPHANED;
         let orphans = self.windows().iter().filter(|(_, it)| is_orphan(it));
