@@ -10,16 +10,18 @@
 
 use std::{
     os::fd::AsFd,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use anyhow::Context;
-use roamer_protocol::stream::{self, Area, Edge, Mode, Picture, ToHost};
+use roamer_protocol::stream::{self, Area, Edge, Mode, ToHost};
 use tracing::{debug, warn};
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop,
     protocol::{
         wl_buffer::{self, WlBuffer},
+        wl_callback::{self, WlCallback},
         wl_shm::{self, WlShm},
         wl_surface::WlSurface,
     },
@@ -36,7 +38,9 @@ use wayland_protocols::xdg::{
 
 use super::App;
 use crate::{
-    contents::{BYTES, Contents},
+    contents::{BYTES, Canvas, lock},
+    decoding::Made,
+    pacing::Pacing,
     session::{Asked, Showing, Wanted, announce},
 };
 
@@ -47,9 +51,13 @@ pub struct Window {
     since: Instant,
     /// What the host has said about it. A picture may come first.
     pub known: Option<stream::Window>,
-    contents: Contents,
+    /// The size of what is in it.
+    contents: (usize, usize),
+    canvas: Arc<Mutex<Canvas>>,
     pub local: Option<Local>,
     buffers: Vec<Buffer>,
+    /// Those that are drawn, with the areas that are new.
+    pacing: Pacing<(Buffer, Vec<Area>)>,
     /// What the desktop wants, until it has said everything.
     pending: Wanted,
     wanted: Wanted,
@@ -91,9 +99,11 @@ impl Showing for Window {
         Self {
             since,
             known: None,
-            contents: Contents::default(),
+            contents: (0, 0),
+            canvas: Arc::default(),
             local: None,
             buffers: Vec::new(),
+            pacing: Pacing::default(),
             pending: Wanted::default(),
             wanted: Wanted::default(),
             asked: Asked::default(),
@@ -110,17 +120,19 @@ impl Showing for Window {
         self.known.as_ref()
     }
 
-    fn take(&mut self, picture: &Picture, videos: &[&[u8]]) -> Vec<Area> {
-        let before = self.contents.size;
-        let new = self.contents.take(picture, videos);
-        if self.contents.size != before {
+    fn take(&mut self, made: Made) -> Vec<Area> {
+        let new = made.new;
+        self.canvas = made.canvas;
+        if std::mem::replace(&mut self.contents, made.size) != made.size {
+            self.pacing.clear();
             // The window may get its old size back, but these miss what comes until then.
             self.buffers.retain_mut(|buffer| {
                 buffer.is_old = true;
                 buffer.busy
             });
         }
-        for buffer in &mut self.buffers {
+        let waiting = self.pacing.waiting().map(|(buffer, _)| buffer);
+        for buffer in self.buffers.iter_mut().chain(waiting) {
             // What is covered anyway needs no copy. Otherwise a client that is late has
             // more to copy, and gets even later.
             let is_covered = |old: &Area| new.iter().any(|new| covers(new, old));
@@ -132,8 +144,27 @@ impl Showing for Window {
 }
 
 impl Window {
+    /// Gives a picture to the desktop, which says when the next one can come.
+    fn commit(
+        &mut self,
+        (mut buffer, areas): (Buffer, Vec<Area>),
+        handle: &QueueHandle<App>,
+        id: u32,
+    ) {
+        let Some(local) = &self.local else { return };
+        local.surface.frame(handle, id);
+        local.surface.attach(Some(&buffer.buffer), 0, 0);
+        for area in areas {
+            let [x, y, width, height] = area.map(i32::from);
+            local.surface.damage_buffer(x, y, width, height);
+        }
+        local.surface.commit();
+        buffer.busy = true;
+        self.buffers.push(buffer);
+    }
+
     fn size(&self) -> (i32, i32) {
-        let (width, height) = self.contents.size;
+        let (width, height) = self.contents;
         let length = |length| i32::try_from(length).expect("it came as 16 bits");
         (length(width), length(height))
     }
@@ -238,7 +269,7 @@ impl App {
             return;
         };
         let Some(known) = &window.known else { return };
-        if window.local.is_some() || window.contents.pixels.is_empty() || window.dismissed {
+        if window.local.is_some() || window.contents == (0, 0) || window.dismissed {
             return;
         }
         let surface = self.compositor.create_surface(&self.handle, id);
@@ -340,6 +371,7 @@ impl App {
         }
         if let Some(window) = self.windows.get_mut(&id) {
             window.local = None;
+            window.pacing = Pacing::default();
             window.buffers.clear();
             window.configured = false;
         }
@@ -384,31 +416,38 @@ impl App {
             return;
         };
         let size = window.size();
-        let (Some(local), true) = (&window.local, window.configured) else {
+        if window.local.is_none() || !window.configured {
             return;
-        };
+        }
         window
             .buffers
             .retain(|buffer| buffer.busy || !buffer.is_old);
         let free = |buffer: &Buffer| !buffer.busy && !buffer.is_old;
-        let at = match window.buffers.iter().position(free) {
-            Some(at) => at,
+        let mut buffer = match window.buffers.iter().position(free) {
+            Some(at) => window.buffers.swap_remove(at),
             None => match Buffer::new(&self.shm, &self.handle, size) {
-                Ok(buffer) => {
-                    window.buffers.push(buffer);
-                    window.buffers.len() - 1
-                }
+                Ok(buffer) => buffer,
                 Err(error) => return warn!(%error, "could not draw a window"),
             },
         };
-        let buffer = &mut window.buffers[at];
-        buffer.update(&window.contents);
-        local.surface.attach(Some(&buffer.buffer), 0, 0);
-        for area in areas {
-            let [x, y, width, height] = area.map(i32::from);
-            local.surface.damage_buffer(x, y, width, height);
+        let canvas = lock(&window.canvas);
+        if canvas.size != window.contents {
+            // It already has another size, and will be drawn with it soon.
+            return;
         }
-        local.surface.commit();
+        buffer.update(&canvas);
+        drop(canvas);
+        let mut left_out = None;
+        let skip = |(buffer, areas): (Buffer, Vec<Area>), next: &mut (Buffer, Vec<Area>)| {
+            next.1.extend(areas);
+            left_out = Some(buffer);
+        };
+        let picture = (buffer, areas.to_vec());
+        let now = window.pacing.add(picture, Instant::now(), skip);
+        window.buffers.extend(left_out);
+        if let Some(picture) = now {
+            window.commit(picture, &self.handle, id);
+        }
         announce(&mut self.announced);
     }
 
@@ -424,7 +463,7 @@ impl App {
         if std::mem::replace(&mut window.configured, true) {
             local.surface.commit();
         } else {
-            let (width, height) = window.contents.size;
+            let (width, height) = window.contents;
             let whole = [width, height].map(|length| u16::try_from(length).unwrap_or(u16::MAX));
             self.draw_window(id, &[[0, 0, whole[0], whole[1]]]);
         }
@@ -495,17 +534,16 @@ impl Buffer {
         })
     }
 
-    fn update(&mut self, contents: &Contents) {
+    fn update(&mut self, canvas: &Canvas) {
         let stride = self.stride;
         for area in std::mem::take(&mut self.stale) {
             let [x, y, width, height] = area.map(usize::from);
             for row in y..y + height {
                 let start = row * stride + x * BYTES;
                 let part = start..start + width * BYTES;
-                self.memory[part.clone()].copy_from_slice(&contents.pixels[part]);
+                self.memory[part.clone()].copy_from_slice(&canvas.pixels[part]);
             }
         }
-        self.busy = true;
     }
 
     /// Fills all of it with rows from the bottom to the top.
@@ -537,6 +575,23 @@ impl Dispatch<WlBuffer, ()> for App {
             if let Some(it) = buffers.find(|it| it.buffer == *buffer) {
                 it.busy = false;
             }
+        }
+    }
+}
+
+impl Dispatch<WlCallback, u32> for App {
+    fn event(
+        app: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        id: &u32,
+        _: &Connection,
+        handle: &QueueHandle<Self>,
+    ) {
+        if let Some(window) = app.windows.get_mut(id)
+            && let Some(picture) = window.pacing.refreshed(Instant::now())
+        {
+            window.commit(picture, handle, *id);
         }
     }
 }

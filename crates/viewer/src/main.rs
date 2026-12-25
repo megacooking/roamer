@@ -9,12 +9,16 @@
 
 #[cfg(any(target_os = "linux", windows))]
 mod contents;
+#[cfg(any(target_os = "linux", windows))]
+mod decoding;
 #[cfg(target_os = "linux")]
 #[path = "linux/mod.rs"]
 mod desktop;
 #[cfg(windows)]
 #[path = "windows/mod.rs"]
 mod desktop;
+#[cfg(target_os = "linux")]
+mod pacing;
 #[cfg(any(target_os = "linux", windows))]
 mod session;
 #[cfg(any(target_os = "linux", windows))]

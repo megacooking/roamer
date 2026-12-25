@@ -8,11 +8,14 @@ use std::{
 use roamer_protocol::{
     lanes::Message,
     pipe::Out,
-    stream::{self, Area, Content, Edge, Hello, Picture, Shown, ToClient, ToHost},
+    stream::{self, Area, Content, Edge, Hello, Shown, ToClient, ToHost},
 };
 use tracing::{debug, trace, warn};
 
-use crate::speakers::Speakers;
+use crate::{
+    decoding::{Decoding, Made},
+    speakers::Speakers,
+};
 
 /// Pictures may come before their window, but not this much.
 const ORPHANED: Duration = Duration::from_secs(30);
@@ -23,6 +26,7 @@ pub trait Desktop {
 
     fn replies(&self) -> &Out;
     fn speakers(&mut self) -> &mut Speakers;
+    fn decoding(&self) -> &Decoding;
     fn windows(&mut self) -> &mut BTreeMap<u32, Self::Window>;
     /// A window is new or has changed.
     fn know(&mut self, window: stream::Window);
@@ -74,7 +78,7 @@ pub trait Desktop {
             }
             stream::CURSOR => self.take_cursor(&message),
             stream::CLIPBOARD => self.pasted_here(message),
-            window => self.picture(window, &message, arrived),
+            window => self.decoding().take(window, message, arrived),
         }
     }
 
@@ -85,6 +89,7 @@ pub trait Desktop {
                 debug!(id, "a window is gone");
                 self.hide(id);
                 self.windows().remove(&id);
+                self.decoding().forget(id);
             }
             ToClient::Move(id) => self.start_move(id),
             ToClient::Resize(id, edge) => self.start_resize(id, edge),
@@ -97,34 +102,47 @@ pub trait Desktop {
         }
     }
 
-    fn picture(&mut self, id: u32, message: &[u8], arrived: Instant) {
-        let Some((picture, videos)) = Picture::read(message) else {
-            return warn!(id, "a picture is broken");
-        };
+    /// Shows the pictures that are ready.
+    fn show_pictures(&mut self) {
+        while let Some(made) = self.decoding().made() {
+            self.picture(made);
+            self.decoding().drawn();
+        }
+    }
+
+    fn picture(&mut self, made: Made) {
+        let (id, frame, waited, took) = (made.window, made.frame, made.waited, made.took);
         let began = Instant::now();
         let window = self
             .windows()
             .entry(id)
-            .or_insert_with(|| Self::Window::new(arrived));
-        let new = window.take(&picture, &videos);
-        if new.is_empty() {
-            debug!(id, "a picture did not show anything new");
-        } else {
+            .or_insert_with(|| Self::Window::new(made.arrived));
+        let is_new = !made.new.is_empty();
+        let areas = window.take(made);
+        if is_new {
             self.show(id);
-            self.draw(id, &new);
+            self.draw(id, &areas);
+        } else {
+            debug!(id, "a picture did not show anything new");
         }
         let micros = |time: Duration| u32::try_from(time.as_micros()).unwrap_or(u32::MAX);
         let shown = Shown {
-            frame: picture.frame,
-            waited: micros(began - arrived),
-            took: micros(began.elapsed()),
+            frame,
+            waited: micros(waited),
+            took: micros(took + began.elapsed()),
         };
-        trace!(id, bytes = message.len(), ?shown);
+        trace!(id, ?shown);
         self.replies().tell(&ToHost::Shown(shown));
         // Either the host has never said what it is, or the window is gone and its last
         // picture came later.
-        self.windows()
-            .retain(|_, it| it.known().is_some() || it.since().elapsed() < ORPHANED);
+        let is_orphan =
+            |it: &Self::Window| it.known().is_none() && it.since().elapsed() >= ORPHANED;
+        let orphans = self.windows().iter().filter(|(_, it)| is_orphan(it));
+        let orphans: Vec<_> = orphans.map(|(id, _)| *id).collect();
+        for id in orphans {
+            self.windows().remove(&id);
+            self.decoding().forget(id);
+        }
     }
 }
 
@@ -135,7 +153,7 @@ pub trait Showing {
     /// What the host has said about it. A picture may come first.
     fn known(&self) -> Option<&stream::Window>;
     /// Returns what is new to draw.
-    fn take(&mut self, picture: &Picture, videos: &[&[u8]]) -> Vec<Area>;
+    fn take(&mut self, made: Made) -> Vec<Area>;
 }
 
 /// Tells who has started this that there is something to see.

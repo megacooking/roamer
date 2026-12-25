@@ -1,6 +1,9 @@
 //! What is in a window, made from the pictures of the host.
 
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 use rayon::prelude::*;
 use roamer_protocol::stream::{self, Area, Picture};
@@ -25,9 +28,17 @@ const NEARLY: u8 = 8;
 
 /// BGRA with multiplied alpha.
 #[derive(Default)]
-pub struct Contents {
+pub struct Canvas {
     pub size: (usize, usize),
     pub pixels: Vec<u8>,
+}
+
+#[derive(Default)]
+pub struct Contents {
+    /// Also that of the canvas.
+    pub size: (usize, usize),
+    /// The thread that draws has it, too. It is never locked for long.
+    pub canvas: Arc<Mutex<Canvas>>,
     /// Those of the colors, and then those of the opacity.
     videos: Vec<Video>,
 }
@@ -40,6 +51,11 @@ struct Video {
     waiting: VecDeque<Vec<Area>>,
     /// How many pictures the decoder needs before it gives the first.
     late: usize,
+}
+
+/// Nobody leaves it half done.
+pub fn lock(canvas: &Mutex<Canvas>) -> MutexGuard<'_, Canvas> {
+    canvas.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
 impl Contents {
@@ -81,15 +97,17 @@ impl Contents {
         if self.size == size {
             return;
         }
-        let old = std::mem::replace(&mut self.pixels, vec![0; size.0 * size.1 * BYTES]);
+        let mut canvas = lock(&self.canvas);
+        let canvas = &mut *canvas;
+        let old = std::mem::replace(&mut canvas.pixels, vec![0; size.0 * size.1 * BYTES]);
         let width = size.0.min(self.size.0) * BYTES;
         if width > 0 {
-            let rows = self.pixels.chunks_exact_mut(size.0 * BYTES);
+            let rows = canvas.pixels.chunks_exact_mut(size.0 * BYTES);
             for (new, old) in rows.zip(old.chunks_exact(self.size.0 * BYTES)) {
                 new[..width].copy_from_slice(&old[..width]);
             }
         }
-        self.size = size;
+        (self.size, canvas.size) = (size, size);
         for video in &mut self.videos {
             for areas in &mut video.waiting {
                 areas.retain_mut(|[x, y, width, height]| {
@@ -152,7 +170,8 @@ impl Contents {
         }
         waiting.drain(..waiting.len().saturating_sub(*late));
         let stride = self.size.0 * BYTES;
-        let rows = &mut self.pixels[top * stride..(top + height) * stride];
+        let mut canvas = lock(&self.canvas);
+        let rows = &mut canvas.pixels[top * stride..(top + height) * stride];
         let bands = rows.par_chunks_mut(stride * BAND).enumerate();
         bands.for_each(|(band, pixels)| {
             // From here on all places are those in the video.
@@ -311,10 +330,11 @@ mod tests {
     fn a_new_size_keeps_what_was_there() {
         let mut contents = Contents::default();
         contents.resize((4, 4));
-        contents.pixels.fill(1);
+        lock(&contents.canvas).pixels.fill(1);
         contents.resize((6, 2));
-        assert_eq!(contents.pixels.len(), 6 * 2 * BYTES);
-        let found = [3, 4, 9, 10].map(|pixel| contents.pixels[pixel * BYTES]);
+        let canvas = lock(&contents.canvas);
+        assert_eq!(canvas.pixels.len(), 6 * 2 * BYTES);
+        let found = [3, 4, 9, 10].map(|pixel| canvas.pixels[pixel * BYTES]);
         assert_eq!(found, [1, 0, 1, 0]);
     }
 

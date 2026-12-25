@@ -13,15 +13,14 @@ use std::{
     fs::File,
     io,
     os::windows::io::AsHandle,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use anyhow::Context;
 use roamer_protocol::{
     pipe::{Gone, Out, Pipe},
-    stream::{
-        self, Area, Content, Edge, FRAME_COLOR, FRAME_WIDTH, Hello, Mode, Picture, Screen, ToHost,
-    },
+    stream::{self, Area, Content, Edge, FRAME_COLOR, FRAME_WIDTH, Hello, Mode, Screen, ToHost},
 };
 use roamer_windows_desktop::{clipboard::Clipboard, h264};
 use tracing::{debug, warn};
@@ -29,7 +28,8 @@ use tracing::{debug, warn};
 use self::native::{Helper, Pointer, Spec};
 pub use self::sound::Playing;
 use crate::{
-    contents::Contents,
+    contents::{Canvas, lock},
+    decoding::{Decoding, Made},
     session::{Asked, Desktop, Showing, Wanted, announce, toplevel_of},
     speakers::Speakers,
     video::{Colors, Picture as Decoded},
@@ -105,7 +105,9 @@ pub enum State {
 pub struct Window {
     since: Instant,
     known: Option<stream::Window>,
-    contents: Contents,
+    /// The size of what is in it.
+    contents: (usize, usize),
+    canvas: Arc<Mutex<Canvas>>,
     /// Its contents have another size than before.
     is_resized: bool,
     local: Option<native::Window>,
@@ -126,7 +128,8 @@ impl Showing for Window {
         Self {
             since,
             known: None,
-            contents: Contents::default(),
+            contents: (0, 0),
+            canvas: Arc::default(),
             is_resized: false,
             local: None,
             wanted: Wanted::default(),
@@ -147,18 +150,27 @@ impl Showing for Window {
         self.known.as_ref()
     }
 
-    fn take(&mut self, picture: &Picture, videos: &[&[u8]]) -> Vec<Area> {
-        let before = self.contents.size;
-        let new = self.contents.take(picture, videos);
-        self.is_resized |= self.contents.size != before;
-        new
+    fn take(&mut self, made: Made) -> Vec<Area> {
+        self.canvas = made.canvas;
+        self.is_resized |= std::mem::replace(&mut self.contents, made.size) != made.size;
+        made.new
     }
 }
 
 impl Window {
     fn size(&self) -> (i32, i32) {
-        let (width, height) = self.contents.size;
+        let (width, height) = self.contents;
         (width as i32, height as i32)
+    }
+
+    fn draw(&self, areas: &[Area]) {
+        let canvas = lock(&self.canvas);
+        // Otherwise it already has another size, and will be drawn with it soon.
+        if let Some(local) = &self.local
+            && canvas.size == self.contents
+        {
+            local.draw(&canvas.pixels, self.size(), areas);
+        }
     }
 
     fn owner(&self) -> Option<u32> {
@@ -185,6 +197,7 @@ struct App {
     helper: Helper,
     windows: BTreeMap<u32, Window>,
     speakers: Speakers,
+    decoding: Decoding,
     announced: bool,
     clipboard: Option<Clipboard>,
     /// The window that has the keyboard, which is never a popup.
@@ -235,6 +248,7 @@ pub fn show(app: String) -> anyhow::Result<()> {
         helper,
         windows: BTreeMap::new(),
         speakers: Speakers::default(),
+        decoding: Decoding::new(move || helper.wake())?,
         announced: false,
         clipboard: clipboard.ok(),
         focus: None,
@@ -377,10 +391,11 @@ impl App {
         loop {
             match self.host.message() {
                 Ok(Some((message, arrived))) => self.message(message, arrived),
-                Ok(None) => return,
+                Ok(None) => break,
                 Err(Gone) => return native::stop(),
             }
         }
+        self.show_pictures();
     }
 
     // ---- The keyboard and the pointer ----
@@ -533,7 +548,7 @@ impl App {
         {
             let (width, height) = window.size();
             let whole = [0, 0, width as u16, height as u16];
-            local.draw(&window.contents.pixels, window.size(), &[whole]);
+            window.draw(&[whole]);
             local.fill_around(window.size());
         }
     }
@@ -547,7 +562,7 @@ impl App {
             let Some(known) = window.known.as_mut().filter(|known| !known.popup) else {
                 continue;
             };
-            let (width, height) = window.contents.size;
+            let (width, height) = window.contents;
             let now = ((width as i32, height as i32), known.mode);
             let Some(local) = window.local.as_ref().filter(|_| !window.minimized) else {
                 continue;
@@ -620,6 +635,10 @@ impl Desktop for App {
         &mut self.speakers
     }
 
+    fn decoding(&self) -> &Decoding {
+        &self.decoding
+    }
+
     fn windows(&mut self) -> &mut BTreeMap<u32, Window> {
         &mut self.windows
     }
@@ -683,7 +702,7 @@ impl Desktop for App {
             return;
         };
         let Some(known) = &window.known else { return };
-        if window.local.is_some() || window.contents.pixels.is_empty() {
+        if window.local.is_some() || window.contents == (0, 0) {
             return;
         }
         let size = window.size();
@@ -779,9 +798,7 @@ impl Desktop for App {
         if std::mem::take(&mut window.is_resized) && !window.asked.is(window.size()) {
             window.fit();
         }
-        if let Some(local) = &window.local {
-            local.draw(&window.contents.pixels, window.size(), areas);
-        }
+        window.draw(areas);
     }
 
     fn start_move(&mut self, id: u32) {

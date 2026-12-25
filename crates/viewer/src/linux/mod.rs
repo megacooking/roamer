@@ -50,7 +50,7 @@ use wayland_protocols::xdg::{
 
 use self::{clipboard::Clipboard, input::Input, window::Window};
 pub use self::{h264::Decoder, sound::Playing};
-use crate::{session::Desktop, speakers::Speakers};
+use crate::{decoding::Decoding, session::Desktop, speakers::Speakers};
 
 pub struct App {
     pub handle: QueueHandle<Self>,
@@ -67,6 +67,7 @@ pub struct App {
     pub clipboard: Option<Clipboard>,
     screens: BTreeMap<u32, Screen>,
     speakers: Speakers,
+    decoding: Decoding,
     /// Somebody waits to hear of the first window.
     pub announced: bool,
 }
@@ -87,7 +88,11 @@ impl Screen {
     }
 }
 
-fn connect(replies: Out, app: String) -> anyhow::Result<(Connection, EventQueue<App>, App)> {
+fn connect(
+    replies: Out,
+    decoding: Decoding,
+    app: String,
+) -> anyhow::Result<(Connection, EventQueue<App>, App)> {
     let connection = Connection::connect_to_env().context("there is no Wayland desktop")?;
     let (globals, queue) = registry_queue_init::<App>(&connection)?;
     let handle = queue.handle();
@@ -105,6 +110,7 @@ fn connect(replies: Out, app: String) -> anyhow::Result<(Connection, EventQueue<
         windows: BTreeMap::new(),
         screens: screens(&globals, &handle),
         speakers: Speakers::default(),
+        decoding,
         announced: false,
         handle,
     };
@@ -131,7 +137,7 @@ fn screens(globals: &GlobalList, handle: &QueueHandle<App>) -> BTreeMap<u32, Scr
 /// Whether this desktop can show the windows.
 pub fn check() -> anyhow::Result<()> {
     let (nobody, _) = mpsc::channel();
-    connect(Out::new(nobody), String::new())?;
+    connect(Out::new(nobody), Decoding::new(|| {})?, String::new())?;
     let decoder = Decoder::new().map(drop);
     decoder.context("it shows apps as video, which needs FFmpeg 5 to 9 (libavcodec)")
 }
@@ -143,9 +149,10 @@ pub fn show(app: String) -> anyhow::Result<()> {
     // Can be read when there is a message, or when there will be none.
     let flags = EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK;
     let woken = eventfd(0, flags).context("make an event")?;
-    let wake = woken.try_clone()?;
+    let (wake, wake_too) = (woken.try_clone()?, woken.try_clone()?);
     let mut host = Pipe::on(from.into(), to.into(), move || notify(&wake))?;
-    let (connection, mut queue, mut app) = connect(host.out.clone(), app)?;
+    let decoding = Decoding::new(move || notify(&wake_too))?;
+    let (connection, mut queue, mut app) = connect(host.out.clone(), decoding, app)?;
     // The seat, then its keyboard, then the keymap.
     for _ in 0..3 {
         queue.roundtrip(&mut app)?;
@@ -162,6 +169,7 @@ pub fn show(app: String) -> anyhow::Result<()> {
                 Err(Gone) => return Ok(()),
             }
         }
+        app.show_pictures();
         app.tell_focus();
         let next = app.ask_for_sizes();
         connection.flush()?;
@@ -226,6 +234,10 @@ impl Desktop for App {
 
     fn speakers(&mut self) -> &mut Speakers {
         &mut self.speakers
+    }
+
+    fn decoding(&self) -> &Decoding {
+        &self.decoding
     }
 
     fn windows(&mut self) -> &mut BTreeMap<u32, Window> {
