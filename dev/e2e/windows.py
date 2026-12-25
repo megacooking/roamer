@@ -232,8 +232,16 @@ passed("closing asks first, and then signs out only the account of the apps")
 
 signed_in("me")
 launch = Roamer("launch", "pc", "notepad")
-until("the viewer's window", lambda: launch.read(0.1) or viewing())
-time.sleep(1)
+
+
+def connected():
+    launch.read(0.1)
+    named = re.search(r"runs in session (\w+)", launch.text)
+    return named and re.search(rf" connected client=\S+ session={named[1]}", open(LOG).read())
+
+
+# The viewer in the background still has its window, so that a window shows says nothing.
+until("the connection", connected)
 launch.end(interrupt=True)
 session = re.search(r"roamer connect pc (\S+)", launch.text).group(1)
 assert "signed in before Roamer" in Roamer("close", "pc", session, "--yes").end(ok=False)
