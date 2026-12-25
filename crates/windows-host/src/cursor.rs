@@ -80,12 +80,29 @@ impl Cursor {
     }
 }
 
-/// The size, the tip, and the pixels from the bottom to the top.
+/// What an icon or a pointer looks like.
+pub struct Drawn {
+    pub size: (u32, u32),
+    tip: (u32, u32),
+    /// From the bottom to the top. The colors are multiplied with the opacity.
+    pub pixels: Vec<u8>,
+}
+
+/// The size, the tip, and the pixels.
 fn draw(cursor: HCURSOR) -> Option<Vec<u8>> {
-    let icon = HICON(cursor.0);
+    let Drawn { size, tip, pixels } = drawn(HICON(cursor.0))?;
+    let mut message = Vec::with_capacity(8 + pixels.len());
+    for number in [size.0, size.1, tip.0, tip.1] {
+        message.extend((number as u16).to_le_bytes());
+    }
+    message.extend(pixels);
+    Some(message)
+}
+
+pub fn drawn(icon: HICON) -> Option<Drawn> {
     let mut info = ICONINFO::default();
-    // SAFETY: the structures are as large as they say. The app may delete its pointer at
-    // any time, and then these fail. All that is made here is deleted.
+    // SAFETY: the structures are as large as they say. The app may delete it at any
+    // time, and then these fail. All that is made here is deleted.
     unsafe {
         GetIconInfo(icon, &mut info).ok()?;
         let mut mask = BITMAP::default();
@@ -103,12 +120,11 @@ fn draw(cursor: HCURSOR) -> Option<Vec<u8>> {
         // Windows does not say how much shines through, so it is drawn on two grounds.
         let on_black = draw_on(icon, (width, height), 0)?;
         let on_white = draw_on(icon, (width, height), 255)?;
-        let mut message = Vec::with_capacity(8 + on_black.len());
-        for number in [width as u32, height as u32, info.xHotspot, info.yHotspot] {
-            message.extend((number as u16).to_le_bytes());
-        }
-        message.extend(blend(&on_black, &on_white));
-        Some(message)
+        Some(Drawn {
+            size: (width as u32, height as u32),
+            tip: (info.xHotspot, info.yHotspot),
+            pixels: blend(&on_black, &on_white),
+        })
     }
 }
 

@@ -11,6 +11,7 @@
 mod apps;
 mod camera;
 mod cursor;
+mod icons;
 mod input;
 mod pictures;
 mod session;

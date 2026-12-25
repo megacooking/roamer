@@ -44,6 +44,7 @@ use crate::{
     apps::Apps,
     camera::Camera,
     cursor::{self, Cursor},
+    icons::Icons,
     input::Input,
     pictures::codec_for,
     sound::Sound,
@@ -92,6 +93,7 @@ struct Session {
     camera: Camera,
     sound: Sound,
     cursor: Cursor,
+    icons: Icons,
     clipboard: Option<Clipboard>,
     input: Input,
     /// What the client has the keyboard in, and the number of its layout.
@@ -149,6 +151,7 @@ pub fn run(
         camera: Camera::start(out.clone(), settings.clone(), codec, hello.refresh)?,
         sound: Sound::start(out.clone()),
         cursor: Cursor::default(),
+        icons: Icons::start(out.clone())?,
         clipboard: clipboard.ok(),
         input: Input::default(),
         focus: None,
@@ -333,6 +336,9 @@ impl Session {
         self.camera.aim(targets);
         let processes = self.windows.values().map(|it| it.found.process);
         self.sound.follow(processes.collect::<BTreeSet<_>>());
+        let windows = self.windows.iter().filter(|(_, it)| !it.found.popup);
+        let windows = windows.map(|(id, it)| (*id, it.found.window.0 as isize, it.found.process));
+        self.icons.follow(windows.collect());
         if self.pointed.is_some()
             && let Some(cursor) = self.cursor.next()
         {

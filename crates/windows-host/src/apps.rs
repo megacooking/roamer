@@ -71,31 +71,44 @@ impl Apps {
     }
 
     fn have_process(&self, process: u32) -> bool {
-        // SAFETY: the handle is closed again, and the text has the length that it says.
-        unsafe {
-            let access = PROCESS_QUERY_LIMITED_INFORMATION;
-            let Ok(process) = OpenProcess(access, false, process) else {
-                return false;
-            };
-            let process = OwnedHandle::from_raw_handle(process.0);
-            let handle = HANDLE(process.as_raw_handle());
-            let is_in = |job: &OwnedHandle| {
-                let mut is_in = BOOL::default();
-                let job = HANDLE(job.as_raw_handle());
-                IsProcessInJob(handle, Some(job), &mut is_in).is_ok() && is_in.as_bool()
-            };
-            if self.jobs.iter().any(is_in) {
-                return true;
-            }
-            let mut path = vec![0; 32_768];
-            let mut length = path.len() as u32;
-            let text = PWSTR(path.as_mut_ptr());
-            let asked = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, text, &mut length);
-            let path = String::from_utf16_lossy(&path[..length as usize]);
-            let name = name(Path::new(&path));
-            asked.is_ok() && name.is_some_and(|name| self.names.contains(&name))
+        let Some(process) = open(process) else {
+            return false;
+        };
+        let handle = HANDLE(process.as_raw_handle());
+        let is_in = |job: &OwnedHandle| {
+            let mut is_in = BOOL::default();
+            let job = HANDLE(job.as_raw_handle());
+            // SAFETY: both are open.
+            let asked = unsafe { IsProcessInJob(handle, Some(job), &mut is_in) };
+            asked.is_ok() && is_in.as_bool()
+        };
+        if self.jobs.iter().any(is_in) {
+            return true;
         }
+        let name = program(&process).and_then(|path| name(Path::new(&path)));
+        name.is_some_and(|name| self.names.contains(&name))
     }
+}
+
+/// It may only be asked about.
+pub fn open(process: u32) -> Option<OwnedHandle> {
+    // SAFETY: nobody else has the handle.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
+        Some(OwnedHandle::from_raw_handle(process.0))
+    }
+}
+
+/// The path of the program that runs there.
+pub fn program(process: &OwnedHandle) -> Option<String> {
+    let mut path = vec![0; 32_768];
+    let mut length = path.len() as u32;
+    let (handle, text) = (HANDLE(process.as_raw_handle()), PWSTR(path.as_mut_ptr()));
+    // SAFETY: the text has the length that it says.
+    let asked =
+        unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, text, &mut length) };
+    asked.ok()?;
+    Some(String::from_utf16_lossy(&path[..length as usize]))
 }
 
 fn name(program: &Path) -> Option<String> {
