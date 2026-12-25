@@ -8,7 +8,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         h_flex,
         input::InputState,
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         notification::Notification,
         v_flex,
     },
@@ -16,11 +16,12 @@ use gpui_kit::{
     *,
 };
 use roamer_core::client::{
-    Client, ClientError, hosts::Host, logins::SavedLogin, viewer::ViewError,
+    Client, ClientError,
+    hosts::Host,
+    logins::SavedLogin,
+    viewer::{Backend, ViewError},
 };
 use roamer_protocol::message::{App as RemoteApp, AppId, Refusal, Session, SessionId};
-#[cfg(target_os = "linux")]
-use {gpui_kit::component::menu::PopupMenu, roamer_core::client::viewer::Backend};
 
 use crate::{
     client::{Me, Offered, offered},
@@ -423,8 +424,7 @@ impl Computer {
         );
     }
 
-    /// What draws the windows. On Windows there is only FreeRDP.
-    #[cfg(target_os = "linux")]
+    /// What draws the windows.
     fn add_backends(this: &Entity<Self>, menu: PopupMenu, cx: &App) -> PopupMenu {
         let chosen = this.read(cx).host.backend;
         let choices = [
@@ -443,7 +443,6 @@ impl Computer {
         menu.separator()
     }
 
-    #[cfg(target_os = "linux")]
     fn set_backend(
         &mut self,
         backend: Option<Backend>,
@@ -465,10 +464,9 @@ impl Computer {
             .icon(IconName::Ellipsis)
             .ghost()
             .tooltip("More")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _cx| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let (login, forget) = (this.clone(), this.clone());
-                #[cfg(target_os = "linux")]
-                let menu = Self::add_backends(&this, menu, _cx);
+                let menu = Self::add_backends(&this, menu, cx);
                 menu.item(
                     PopupMenuItem::new("Windows sign-in…").on_click(move |_, window, cx| {
                         login.update(cx, |this, cx| {

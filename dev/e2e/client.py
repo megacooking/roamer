@@ -761,6 +761,10 @@ def window():
     gui.wait('label:"Try again"', seconds=30)
     gui.shot("7-unreachable")
     gui.click("id:more")
+    gui.click("label:FreeRDP")
+    name = run("hosts").split()[0]
+    assert run("backend", name).startswith("rdp:")
+    gui.click("id:more")
     gui.shot("7-menu")
     gui.click('label:"Forget this computer…"')
     gui.click("label:Forget within=dialog")
