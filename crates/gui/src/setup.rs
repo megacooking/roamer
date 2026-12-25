@@ -145,8 +145,8 @@ impl Setup {
         let (question, text, action) = match role {
             Role::Client => (
                 "Remove Roamer from your account?",
-                "The programs and the entry in the menu go away. This window stays open until \
-                 you close it. The computers that you have paired with are still known if you \
+                "The programs go away, and so do Roamer and the apps of other computers in \
+                 your menu. This window stays open until you close it. The computers that you have paired with are still known if you \
                  install Roamer again.",
                 "Remove",
             ),

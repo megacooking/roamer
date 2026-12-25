@@ -18,6 +18,8 @@ use crate::{client::Me, work};
 pub struct Showing {
     sessions: HashMap<(Fingerprint, SessionId), Shown>,
     started: u64,
+    /// The menu of the desktop has started this program for one app, which has not ended yet.
+    pub is_launching: bool,
 }
 
 struct Shown {
@@ -49,10 +51,16 @@ impl Showing {
         cx.global::<Current>().0.clone()
     }
 
-    fn quit_if_unused(cx: &mut App) {
-        if cx.windows().is_empty() && Self::global(cx).read(cx).sessions.is_empty() {
+    pub fn quit_if_unused(cx: &mut App) {
+        let this = Self::global(cx).read(cx);
+        if cx.windows().is_empty() && this.sessions.is_empty() && !this.is_launching {
             cx.quit();
         }
+    }
+
+    /// Whether the user still waits for the app from the menu.
+    pub fn is_late(&self) -> bool {
+        self.is_launching && !self.sessions.values().any(|shown| shown.visible)
     }
 
     pub fn state(&self, host: Fingerprint, session: &SessionId) -> State {

@@ -7,7 +7,8 @@ needs no administrator, and the setup undoes itself.
 the Linux client in Wine: menus, dialogs, the clipboard, sound, games, connecting
 again and saved passwords. Wine is not Windows. It has no HEVC, no AV1 and no graphics card
 that decodes, so [none of that has ever run](#hevc-and-av1). The window of Roamer has only been
-opened on Windows Server, by the CI. Go through [Check it](#check-it) once before you
+opened on Windows Server, by the CI. Entries for apps in the Start menu have been added,
+read and clicked in Wine, but the windows of Roamer that a click can open have not. Go through [Check it](#check-it) once before you
 rely on it.
 
 ## Set up
@@ -170,6 +171,32 @@ worked. Please note the lines of step 1, the graphics card, and the version of W
    **It does not ask a second time.**
 6. If this computer is a host, open **This computer** and click **Open as
    administrator**. Compare it with `roamer agent apps` and `roamer agent clients`.
+
+### Check the Start menu
+
+[What should happen](using.md#put-an-app-into-your-menu). Do this with a Linux host.
+
+1. In the window of Roamer, click **...** next to a text editor and choose **Add to your Start
+   menu**. **It is in the Start menu under Roamer Apps**, with the name of the host and the
+   icon of Roamer. The search of the Start menu finds it, too.
+2. Close Roamer and click the entry. **Only the app shows.** No console window appears, not
+   even for a moment.
+3. Type some text and click the entry again. **The same window comes back with the text.**
+   There is no second one.
+4. Close the app, and double-click the entry in the Explorer, in
+   `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Roamer Apps`. **There is one window.**
+5. Stop the agent on the host and click the entry. **After 3 seconds a small window says that
+   the app opens**, and after about 20 the window of Roamer says that the host cannot be
+   reached. Click again, and then **Cancel**. **The Task Manager has no `roamer-gui.exe` any
+   more.** Start the agent again.
+6. On the host, run `roamer agent unpublish APP`, and click the entry. **Roamer says that the
+   app is not shared any more.** Click **Remove**, and the entry is gone.
+7. Add two apps. Delete one in the Explorer, and run `roamer shortcut --remove` for it. **That
+   is no error.** Run `roamer forget HOST`. **The other one is gone, too.**
+8. With a Windows host that has no saved password, add an app and click it. **The window of
+   Roamer asks for the password**, and then the app shows.
+9. Add an app again, set up Roamer from another download, and click the entry. **It works as
+   before.** Then undo the setup. **The folder Roamer Apps is gone.**
 
 ### If something fails
 

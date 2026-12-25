@@ -27,7 +27,7 @@ cryptography.
 | `roamer-windows-host` | Sends the windows of apps on a Windows desktop to `roamer-viewer` |
 | `roamer-viewer` | Shows the windows of a host on Windows or a Wayland desktop |
 | `roamer-windows-desktop` | What the two above share about Windows |
-| `roamer-setup` | Copies the programs to their place, and undoes that |
+| `roamer-setup` | Copies the programs to their place, puts apps of hosts into the menu, and undoes both |
 | `roamer-cli` | The command `roamer` for both sides |
 | `roamer-gui` | The window for both sides |
 
@@ -455,6 +455,27 @@ computer first and list steps. A step is done, open, or only for the owner, and 
 has the command. Files are replaced in one step, so an interrupted setup can be done
 again. The programs come from the folder of the window itself.
 
+**Apps in the menu.** An entry starts `roamer-gui launch -- HOST APP`, with the name of the
+host and the ID of the app. It is the window and not the command, because on Windows a command
+opens a console, and nobody would see its errors. The host still only gets the ID, and checks
+it as always. The entries are the only list there is, so one that somebody has deleted needs
+no repair:
+
+| | File | How Roamer knows its own |
+|---|---|---|
+| Linux | `roamer-app-` and a hash, in `~/.local/share/applications` | the key `X-Roamer-App` |
+| Windows | `Roamer Apps\APP (HOST).lnk` in the Start menu | it starts `roamer-gui.exe` with `launch --` |
+
+Names come from the host and from the user, so they may contain anything. On Linux, they are
+quoted as the Desktop Entry Specification says, and are not in the name of the file. On
+Windows, characters that a file cannot have are replaced there. A host whose name Windows
+would change in the arguments (`%`, `"` and `\`) is refused. All that follows `--` is a name
+and never an option. What the menu shows has no control characters, and none that turn the
+direction of text.
+
+A lock in the folder of the client makes the second of two fast clicks wait until the first
+one shows the app. Then it takes the app over, as any other connection does.
+
 **Fonts.** Allo has an axis for roundness, but GPUI only sets the weight of a
 font. `dev/gui/fonts.py` makes four fixed fonts from it: bold with all the
 roundness for the wordmark, and three weights without any for the rest. They are
@@ -484,5 +505,6 @@ FreeRDP does Windows logins itself, as on Linux, instead of leaving them to
 Windows. That way both clients behave the same, and Wine can test it.
 
 `local/windows.rs` and `background/windows.rs` hold the only unsafe code of the
-client. The first asks Windows which user a connection to the local port belongs
+client, apart from that of the setup in `crates/setup/src/windows.rs`, which writes and reads
+shortcuts. The first asks Windows which user a connection to the local port belongs
 to. The second separates an app in the background from its terminal.

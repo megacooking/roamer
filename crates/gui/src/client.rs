@@ -1,6 +1,10 @@
 //! What the window needs of the client: the paired computers and connections.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, bail};
 use roamer_core::{
@@ -15,10 +19,17 @@ use roamer_core::{
 use roamer_protocol::{
     computer_name,
     identity::{Fingerprint, Identity},
-    message::{App, Session},
+    message::{App, AppId, Session},
     pairing::Code,
 };
 use tokio::sync::oneshot;
+
+/// Where the desktop has its apps.
+pub const MENU: &str = if cfg!(windows) {
+    "your Start menu"
+} else {
+    "your menu"
+};
 
 /// This computer as a client.
 #[derive(Clone)]
@@ -32,6 +43,16 @@ pub struct Me {
 pub struct Offered {
     pub apps: Vec<App>,
     pub sessions: Vec<Session>,
+    /// Those of the apps that are in the menu here.
+    pub in_menu: BTreeSet<AppId>,
+}
+
+impl Offered {
+    /// A Windows host has one session for all apps, with all their names. Nobody knows
+    /// whether this one still runs in there, so it has to be launched again.
+    pub fn running(&self, app: &App) -> Option<&Session> {
+        self.sessions.iter().find(|session| session.app == *app)
+    }
 }
 
 impl Me {
@@ -44,6 +65,33 @@ impl Me {
 
     pub async fn connect(&self, host: &Host) -> Result<Client, ClientError> {
         Client::connect(&self.identity, &host.address, host.fingerprint).await
+    }
+
+    pub async fn offered(&self, host: &str, client: &Client) -> Result<Offered, ClientError> {
+        let (mut apps, sessions) = tokio::try_join!(client.apps(), client.sessions())?;
+        apps.sort_by_key(|app| app.name.to_lowercase());
+        let shortcuts = self.hosts.shortcuts().ok().flatten();
+        // One that cannot be read counts as missing.
+        let added = shortcuts.and_then(|shortcuts| shortcuts.all().ok());
+        let added = added.unwrap_or_default();
+        let is_in_menu = |app: &&App| added.iter().any(|it| it.starts(host, app.id.as_str()));
+        let in_menu = apps.iter().filter(is_in_menu).map(|app| app.id.clone());
+        Ok(Offered {
+            in_menu: in_menu.collect(),
+            apps,
+            sessions,
+        })
+    }
+
+    /// Adds an app to the menu of the desktop, or removes it.
+    pub fn change_menu(&self, host: &str, app: &AppId, name: Option<&str>) -> Result<()> {
+        let shortcuts = self.hosts.shortcuts()?;
+        let shortcuts = shortcuts.context("the menu knows only the usual directory")?;
+        match name {
+            Some(name) => shortcuts.add(host, app.as_str(), name)?,
+            None => shortcuts.remove(host, app.as_str())?,
+        }
+        Ok(())
     }
 
     /// Returns the name that the host has here from now on.
@@ -105,12 +153,6 @@ impl Me {
     }
 }
 
-pub async fn offered(client: &Client) -> Result<Offered, ClientError> {
-    let (mut apps, sessions) = tokio::try_join!(client.apps(), client.sessions())?;
-    apps.sort_by_key(|app| app.name.to_lowercase());
-    Ok(Offered { apps, sessions })
-}
-
 /// Keeps the name of a host that is paired again, and never takes another's.
 fn free_name(hosts: &BTreeMap<String, Host>, wanted: String, fingerprint: Fingerprint) -> String {
     let known = hosts.iter().find(|(_, h)| h.fingerprint == fingerprint);
@@ -126,6 +168,8 @@ fn free_name(hosts: &BTreeMap<String, Host>, wanted: String, fingerprint: Finger
 
 #[cfg(test)]
 mod tests {
+    use roamer_protocol::message::Connection;
+
     use super::*;
 
     #[test]
@@ -146,5 +190,39 @@ mod tests {
         hosts.remove("box");
         hosts.insert("study".to_owned(), host(&first));
         assert_eq!(name(&hosts, &first), "study");
+    }
+
+    #[test]
+    fn only_an_app_that_surely_runs_comes_back() {
+        let app = |id: &str, name: &str| App {
+            id: id.parse().unwrap(),
+            name: name.to_owned(),
+        };
+        let session = |id: &str, app: App| Session {
+            id: id.parse().unwrap(),
+            app,
+            connection: Connection {
+                backend: "stream".to_owned(),
+                details: Default::default(),
+            },
+            also: Vec::new(),
+        };
+        let found = |sessions: &[Session], app| {
+            let offered = Offered {
+                sessions: sessions.to_vec(),
+                ..Default::default()
+            };
+            offered.running(&app).map(|it| it.id.to_string())
+        };
+        let linux = [
+            session("1", app("editor", "Editor")),
+            session("2", app("paint", "Paint")),
+        ];
+        assert_eq!(found(&linux, app("paint", "Paint")).as_deref(), Some("2"));
+        assert_eq!(found(&linux, app("game", "Game")), None);
+        // Both were started, and Paint was the last.
+        let windows = [session("1", app("paint", "Editor, Paint"))];
+        assert_eq!(found(&windows, app("paint", "Paint")), None);
+        assert_eq!(found(&windows, app("editor", "Editor")), None);
     }
 }

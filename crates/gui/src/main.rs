@@ -5,12 +5,13 @@
 
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use gpui_kit::{
-    AppContext, Bounds, QuitMode, WindowBounds, WindowDecorations, WindowOptions, assets::Assets,
-    px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, QuitMode, Task, WindowBounds,
+    WindowDecorations, WindowOptions, assets::Assets, px, size,
 };
 use roamer::Roamer;
+use roamer_protocol::message::AppId;
 use showing::Showing;
 use tracing_subscriber::EnvFilter;
 
@@ -19,6 +20,7 @@ mod client;
 mod computer;
 mod dialogs;
 mod encoder_settings;
+mod launching;
 mod look;
 mod roamer;
 mod setup;
@@ -39,6 +41,44 @@ struct Arguments {
     /// Open the page of this computer first
     #[arg(long)]
     this_computer: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Show one app and nothing else. The menu of the desktop uses this
+    #[command(hide = true)]
+    Launch { host: String, app: AppId },
+}
+
+fn window_options() -> WindowOptions {
+    let mut options = WindowOptions {
+        app_id: Some("roamer".to_owned()),
+        window_decorations: Some(WindowDecorations::Server),
+        ..Default::default()
+    };
+    if let Some(titlebar) = &mut options.titlebar {
+        titlebar.title = Some("Roamer".into());
+    }
+    options
+}
+
+fn open_roamer(
+    state: Option<PathBuf>,
+    agent_state: Option<PathBuf>,
+    cx: &mut App,
+) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Roamer>)>> {
+    let bounds = Bounds::centered(None, size(px(960.), px(680.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(680.), px(420.))),
+        ..window_options()
+    };
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        look::follow_system(window, cx);
+        cx.new(|cx| Roamer::new(state, agent_state, window, cx))
+    })
 }
 
 fn main() {
@@ -56,37 +96,50 @@ fn main() {
         state,
         agent_state,
         this_computer,
+        command,
     } = arguments;
     application.run(move |cx| {
         look::init(cx);
         Showing::init(cx);
-        let bounds = Bounds::centered(None, size(px(960.), px(680.)), cx);
-        let mut options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(680.), px(420.))),
-            app_id: Some("roamer".to_owned()),
-            window_decorations: Some(WindowDecorations::Server),
-            ..Default::default()
-        };
-        if let Some(titlebar) = &mut options.titlebar {
-            titlebar.title = Some("Roamer".into());
+        if let Some(Command::Launch { host, app }) = command {
+            return launching::open(host, app, cx);
         }
-        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-            look::follow_system(window, cx);
-            cx.new(|cx| {
-                let mut roamer = Roamer::new(state, agent_state, window, cx);
-                if this_computer {
-                    roamer.open_this_computer(window, cx);
-                }
-                roamer
-            })
-        });
-        cx.spawn(async move |cx| {
-            if let Err(error) = opened.await {
+        let opened = open_roamer(state, agent_state, cx);
+        cx.spawn(async move |cx| match opened.await {
+            Ok((window, roamer)) if this_computer => {
+                let _ = window.update(cx, |_, window, cx| {
+                    roamer.update(cx, |roamer, cx| roamer.open_this_computer(window, cx));
+                });
+            }
+            Ok(_) => {}
+            Err(error) => {
                 eprintln!("roamer-gui: could not open a window: {error:#}");
                 cx.update(|cx| cx.quit());
             }
         })
         .detach();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_name_from_the_menu_is_an_option() {
+        for (host, app) in [
+            ("box", "editor"),
+            ("--state", "--help"),
+            ("--", "--"),
+            ("a b", "-x"),
+        ] {
+            let line = ["roamer-gui", "launch", "--", host, app];
+            let read = Arguments::try_parse_from(line).unwrap();
+            let Some(Command::Launch { host: h, app: a }) = read.command else {
+                panic!("it does not launch");
+            };
+            assert_eq!((h.as_str(), a.as_str()), (host, app));
+            assert_eq!(read.state, None);
+        }
+    }
 }

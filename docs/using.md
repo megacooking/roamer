@@ -69,6 +69,7 @@ roamer launch -b HOST APP      # the same, and give the terminal back
 roamer sessions HOST           # what is running
 roamer connect HOST SESSION    # show it again
 roamer close HOST SESSION      # end it. Asks first, because unsaved work is lost
+roamer shortcut HOST APP       # add it to the menu of your desktop
 ```
 
 `roamer apps` and `roamer sessions` show what to enter for `APP` and `SESSION`.
@@ -93,6 +94,34 @@ session, so `roamer close` ends all of them.
 
 To only disconnect an app that you started with `-b`, get it back with
 `roamer connect HOST SESSION` and press Ctrl+C.
+
+## Put an app into your menu
+
+An app of a host can be in the menu of your desktop, next to your own apps. On Windows, that
+is the folder **Roamer Apps** in the Start menu. This needs Roamer to be
+[set up](#set-up) on the client.
+
+| | In the window | In the terminal |
+|---|---|---|
+| Add | **...** next to the app, then **Add to your menu** | `roamer shortcut HOST APP` |
+| Remove | **...** next to the app, then **Remove from your menu** | `roamer shortcut --remove HOST APP` |
+
+The entry has the name of the app, and that of the host in brackets. Click it, and the app
+shows. A window of Roamer only opens if there is something to say or to ask, for example if
+the host is off or wants a password.
+
+**If the app runs already, a click brings it back** with all that is open in it, also from
+another client of yours that shows it now. For a second copy, use **Launch** in the window
+or `roamer launch`. On a Windows host with Remote Desktop, this only works while the app is
+the only one there. Otherwise a click starts it again.
+
+**The entries go away** when you forget the host, and all of them when you undo the setup.
+An update of Roamer keeps them. If the host stops sharing an app, its entry stays. A click on
+it then says so, and offers to remove it. You can also delete the entry by hand.
+
+They all have the icon of Roamer. The name of a host cannot have a line break in it for this.
+On Windows it also cannot have `%`, `"` or `\`. If yours does, forget the host and pair again
+with another `--name`.
 
 ## Two ways to show apps
 
@@ -173,7 +202,8 @@ To remove the programs, open **Set up Roamer** in the window and click **Undo**,
 `roamer agent setup --undo` and `roamer setup --undo`. Save your
 work before the first: what clients run on the host may end. It also forgets the paired
 computers. The second keeps the key of the client and the hosts that it has
-paired. On Linux, this deletes them:
+paired, but the apps of other computers leave your menu. On Linux, this deletes the key and
+the hosts:
 
 ```sh
 rm -r "${XDG_STATE_HOME:-$HOME/.local/state}/roamer/client"

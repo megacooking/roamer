@@ -45,6 +45,10 @@ Choose the host at the left.
 - **End** closes it, and on a Windows host all other apps from there, too. **Unsaved work
   is lost.**
 
+To start an app without Roamer's window, open the menu **...** next to it and choose **Add
+to your menu**. Then it is in the menu of your desktop, or in the Start menu.
+**Remove from your menu** takes it away again.
+
 **This computer** has the settings of a host: the apps, the video encoder and the
 computers that may connect.
 
@@ -83,6 +87,7 @@ roamer launch -b HOST APP      # the same, and give the terminal back
 roamer sessions HOST           # what is running
 roamer connect HOST SESSION    # show it again
 roamer close HOST SESSION      # end it. Asks first, because unsaved work is lost
+roamer shortcut HOST APP       # add it to the menu of your desktop. --remove undoes that
 ```
 
 A Windows host with Remote Desktop also asks for a user name and a password once. All apps

@@ -222,7 +222,7 @@ pub fn waiting(text: impl Into<SharedString>, cx: &App) -> Div {
         .py_4()
         .gap_2()
         .child(Spinner::new().small().color(cx.theme().muted_foreground))
-        .child(quiet(cx).child(text.into()))
+        .child(quiet(cx).flex_1().min_w_0().child(text.into()))
 }
 
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {

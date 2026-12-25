@@ -4,20 +4,23 @@ use std::{collections::BTreeMap, path::PathBuf, rc::Rc};
 
 use gpui_kit::{
     component::{
-        ActiveTheme, IconName, Selectable, Sizable,
+        ActiveTheme, IconName, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
-        h_flex, v_flex,
+        h_flex,
+        notification::Notification,
+        v_flex,
     },
     prelude::*,
     *,
 };
+use roamer_protocol::message::AppId;
 
 use crate::{
     agent,
     client::Me,
     computer::Computer,
     dialogs::PairForm,
-    look::{self, CONTROL, main_button, note, problem, quiet, wordmark},
+    look::{self, CONTROL, main_button, note, problem, quiet, sentence, wordmark},
     setup::{Role, Setup},
     this_computer::ThisComputer,
 };
@@ -83,6 +86,32 @@ impl Roamer {
 
     pub fn open_this_computer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open(Page::ThisComputer, window, cx);
+    }
+
+    /// Returns nothing if no paired host has this name.
+    pub fn open_computer(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Computer>> {
+        self.find_computers(window, cx);
+        let computer = self.computers.get(&name)?.clone();
+        self.open(Page::Computer(name), window, cx);
+        Some(computer)
+    }
+
+    pub fn remove_shortcut(
+        &self,
+        host: &str,
+        app: &AppId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(me) = &self.me else { return };
+        if let Err(error) = me.change_menu(host, app, None) {
+            window.push_notification(Notification::error(sentence(error)), cx);
+        }
     }
 
     /// Makes the pages fit the paired hosts.
