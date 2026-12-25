@@ -97,6 +97,8 @@ pub struct Window {
     pub waiting: usize,
     /// The presenter still works on a frame.
     pub busy: bool,
+    /// It has not even begun with it.
+    pub queued: bool,
     /// When it got the frame.
     pub sent: Instant,
     pub pace: Pace,
@@ -142,6 +144,7 @@ impl Window {
             changed: false,
             waiting: 0,
             busy: false,
+            queued: false,
             sent: Instant::now(),
             pace: Pace::default(),
             rate,

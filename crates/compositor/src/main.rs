@@ -205,7 +205,8 @@ fn main() -> anyhow::Result<()> {
     let insert_failed = |error: &dyn std::fmt::Display| anyhow::anyhow!("event loop: {error}");
     handle
         .insert_source(done, |event, (), state| match event {
-            Event::Msg(FromPresenter::Done(done)) => state.presented(&done),
+            Event::Msg(FromPresenter::Begun(window, held)) => state.begun(window, held),
+            Event::Msg(FromPresenter::Done(window)) => state.presented(window),
             Event::Msg(FromPresenter::Seen(window)) => state.seen_by_client(window),
             Event::Closed => {}
         })

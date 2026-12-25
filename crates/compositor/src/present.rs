@@ -65,12 +65,16 @@ pub enum ToPresenter {
 }
 
 pub enum FromPresenter {
-    Done(Done),
+    /// It draws and encodes the frame of this window now. The time is how long the frame
+    /// has waited until the client was ready for it.
+    Begun(u32, Duration),
+    /// That frame is on its way and its buffers are free, so it takes another one.
+    Done(u32),
     /// The client has shown the first frame of this window.
     Seen(u32),
 }
 
-/// The new contents of a window. Its answer is [`Done`].
+/// The new contents of a window. Its answer is [`FromPresenter::Done`].
 pub struct Frame {
     pub window: u32,
     pub size: Size<i32, Logical>,
@@ -84,13 +88,6 @@ pub struct Frame {
     pub on_screen: Option<Point<i32, Logical>>,
     /// How many of them there are in a second. A bitrate counts for so many.
     pub rate: u32,
-}
-
-/// The frame of this window is on its way and its buffers are free.
-pub struct Done {
-    pub window: u32,
-    /// How long the frame waited for the client.
-    pub held: Duration,
 }
 
 pub struct Started {
@@ -238,7 +235,7 @@ impl Presenter {
                     let waiting: Vec<_> = self.windows.drain().collect();
                     for (id, window) in waiting {
                         if window.waiting.is_some() {
-                            self.done(id, Duration::ZERO);
+                            self.done(id);
                         }
                     }
                 }
@@ -369,9 +366,8 @@ impl Presenter {
         }
     }
 
-    fn done(&self, window: u32, held: Duration) {
-        let done = Done { window, held };
-        let _ = self.to_main.send(FromPresenter::Done(done));
+    fn done(&self, window: u32) {
+        let _ = self.to_main.send(FromPresenter::Done(window));
     }
 
     fn present(&mut self, id: u32) {
@@ -382,10 +378,10 @@ impl Presenter {
             return;
         };
         let now = Instant::now();
-        let held = now - since;
         let Some(link) = &self.link else {
-            return self.done(id, Duration::ZERO);
+            return self.done(id);
         };
+        let _ = self.to_main.send(FromPresenter::Begun(id, now - since));
         let whole = Rectangle::from_size(frame.size);
         if window.surface.is_none()
             || window.canvas.size() != frame.size
@@ -411,7 +407,7 @@ impl Presenter {
         }
         if window.surface.is_none() {
             debug!(id, "the client takes no graphics now");
-            return self.done(id, held);
+            return self.done(id);
         }
         let mut damage: Vec<_> = frame
             .damage
@@ -437,7 +433,7 @@ impl Presenter {
                     warn!(%error, "could not show a window");
                     // It may still read some of the layers.
                     gpu.finish();
-                    return self.done(id, held);
+                    return self.done(id);
                 }
             }
         } else {
@@ -478,7 +474,7 @@ impl Presenter {
                 gpu.tidy();
             }
         }
-        self.done(id, held);
+        self.done(id);
     }
 
     /// What moves goes as video, and the rest without loss.

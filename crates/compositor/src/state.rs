@@ -83,7 +83,7 @@ use crate::{
     keys,
     link::Link,
     play::Play,
-    present::{Done, ToPresenter},
+    present::ToPresenter,
     rdp::{self, FromClient},
     shown::{self, Mode},
     snap::{self, Place, Screen},
@@ -990,14 +990,17 @@ impl State {
                     let frame = seen.then(|| window.frame()).flatten();
                     if let Some(mut frame) = frame {
                         frame.on_screen = on_screen;
-                        window.busy = true;
+                        (window.busy, window.queued) = (true, true);
                         window.sent = now;
                         let _ = self.presenter.send(ToPresenter::Frame(frame));
                     }
                 }
             }
-            // What it draws now would replace what nobody has seen yet.
-            if window.busy || (seen && window.is_shown() && window.changed) {
+            // What it draws now would replace what nobody has seen yet. With 60 frames in a
+            // second there is time to encode one before the app draws the next, and games
+            // then have fewer of them in their queue. A faster rate needs both at once.
+            let waits = window.queued || (window.busy && window.rate.pictures() <= 60);
+            if waits || (seen && window.is_shown() && window.changed) {
                 continue;
             }
             match window.pace.ask_at {
@@ -1045,17 +1048,22 @@ impl State {
         }
     }
 
-    pub fn presented(&mut self, done: &Done) {
+    pub fn begun(&mut self, id: u32, held: Duration) {
+        if let Some(window) = self.window_mut(id) {
+            window.queued = false;
+            window.pace.held(held);
+        }
+    }
+
+    pub fn presented(&mut self, id: u32) {
         let has_viewer = self.link.as_ref().and_then(Link::stream).is_some();
-        if let Some(window) = self.window_mut(done.window) {
-            window.busy = false;
-            window.pace.held(done.held);
+        if let Some(window) = self.window_mut(id) {
+            (window.busy, window.queued) = (false, false);
             if has_viewer {
                 let now = Instant::now();
                 window.rate.spent(Stage::Host, now - window.sent);
                 if window.rate.sent(now) {
-                    let (id, pictures) = (done.window, window.rate.pictures());
-                    info!(id, pictures, "another rate");
+                    info!(id, pictures = window.rate.pictures(), "another rate");
                 }
             }
         }

@@ -244,7 +244,7 @@ impl State {
                 orders.push(shown::deleted(window.id));
             }
             window.forget();
-            window.busy = false;
+            (window.busy, window.queued) = (false, false);
         }
         link.windows(orders);
         if window.is_some() {

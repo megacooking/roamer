@@ -186,9 +186,10 @@ the compositor as JSON, or on Windows to the program that shows the apps. Only t
 what an encoder calls them. If an encoder refuses them, it gets the defaults, because apps
 without a picture would be worse.
 
-**Pace.** An app gets the signal to draw its next picture when the client can
-take one. A slow network lowers the frame rate and does not build up a delay: while an
-answer of the client is overdue, no more pictures are sent.
+**Pace.** An app gets the signal to draw its next picture when the client can take one. With
+more than 60 pictures in a second it can draw while the last one is encoded, because there
+is no time to do both one after the other. A slow network lowers the frame rate and does not
+build up a delay: while an answer of the client is overdue, no more pictures are sent.
 
 A commit without anything new does not count as a picture. Xwayland makes one each time
 that a game puts the pointer back into the middle of its window, so for every picture
