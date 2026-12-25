@@ -76,6 +76,14 @@ enum Command {
         #[arg(short, long)]
         background: bool,
     },
+    /// Add an app to the menu of your desktop, or remove it from there
+    Shortcut {
+        host: String,
+        app: AppId,
+        /// Remove it. The app and its host stay as they are
+        #[arg(long)]
+        remove: bool,
+    },
     /// List the running sessions on a host
     Sessions { host: String },
     /// Show a running session again
@@ -219,6 +227,7 @@ async fn run(arguments: Arguments) -> Result<()> {
             };
             launch(&hosts, &host, app, take_over, way).await
         }
+        Command::Shortcut { host, app, remove } => shortcut(&hosts, &host, &app, remove).await,
         Command::Sessions { host } => sessions(&hosts, &host).await,
         Command::Connect {
             host,
@@ -284,7 +293,8 @@ async fn pair(hosts: &Hosts, address: &str, name: Option<String>) -> Result<()> 
 fn set_up(undo: bool, yes: bool) -> Result<()> {
     if undo {
         println!(
-            "This removes Roamer from your account. Open windows of it stay until you close them."
+            "This removes Roamer from your account, and the apps of other computers from the menu \
+             of your desktop. Open windows stay until you close them."
         );
     } else {
         println!("What Roamer needs to show the apps of other computers here:\n");
@@ -398,6 +408,28 @@ async fn launch(
         result => result?,
     };
     view(hosts, client, host, &session, way).await
+}
+
+async fn shortcut(hosts: &Hosts, host: &str, app: &AppId, remove: bool) -> Result<()> {
+    let shortcuts = hosts.shortcuts()?;
+    let shortcuts =
+        shortcuts.context("the menu knows only the usual directory. Leave out --state")?;
+    if remove {
+        // Also without the host, which may be gone.
+        shortcuts.remove(host, app.as_str())?;
+        println!("{app} of {host} is not in your menu any more.");
+        return Ok(());
+    }
+    let client = open(hosts, host).await?;
+    let apps = client.apps().await?;
+    client.disconnect().await;
+    let known = apps.into_iter().find(|known| known.id == *app);
+    let name = known
+        .ok_or_else(|| Refusal::UnknownApp { app: app.clone() })?
+        .name;
+    shortcuts.add(host, app.as_str(), &name)?;
+    println!("Added {name} to the menu of your desktop. The same with --remove takes it away.");
+    Ok(())
 }
 
 async fn sessions(hosts: &Hosts, host: &str) -> Result<()> {
