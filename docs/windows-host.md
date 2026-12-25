@@ -295,6 +295,10 @@ Turn on **Without a password** in the setup, click **Set up**, and run
     60 Hz, or as smoothly, but never worse, and does not feel later.** Then set the client's
     screen to 60 Hz. **It is as before.** Note what the Task Manager says for `roamer.exe` in
     both cases.
+18. Show Notepad, a browser and Windows Terminal. **In the taskbar of the client, each has the
+    same icon as on the PC**, sharp and without a dark edge. Open a web app or a second
+    profile of the browser, if its icon differs. **The client shows that one within a
+    second.** Apps from the Microsoft Store may have a generic icon: note which ones.
 
 ### With Remote Desktop
 

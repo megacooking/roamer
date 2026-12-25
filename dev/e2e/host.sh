@@ -32,7 +32,8 @@ for name in wayland x11; do
 	printf '[Desktop Entry]\nType=Application\nName=Game\nExec=python3 /e2e/game.py %s\n' $name > "$apps/game-$name.desktop"
 done
 printf '[Desktop Entry]\nType=Application\nName=Counter\nExec=python3 /e2e/counter.py\n' > "$apps/counter.desktop"
-as_dev $agent publish tone runner counter game-wayland game-x11 org.xfce.mousepad debian-xterm org.gnome.TextEditor org.gnome.Terminal
+as_dev python3 /e2e/icon.py files
+as_dev $agent publish icons no-icon tone runner counter game-wayland game-x11 org.xfce.mousepad debian-xterm org.gnome.TextEditor org.gnome.Terminal
 if [ "$PART" = sync ]; then
 	for mode in late never release; do
 		printf '[Desktop Entry]\nType=Application\nName=Sync\nExec=/bin-host/roamer-test-sync %s\n' $mode > "$apps/sync-$mode.desktop"

@@ -47,6 +47,16 @@ pub struct Window {
     /// While the user resizes it on the left or at the top, these edges stay: the right one
     /// and the lower one.
     pub anchor: (Option<i32>, Option<i32>),
+    /// What the app has set as its icon, and what counts since the last commit.
+    pub next_icon: Icon,
+    pub icon: Icon,
+}
+
+/// The name of an icon, and the side and the pixels of its pictures.
+#[derive(Clone, Default)]
+pub struct Icon {
+    pub name: Option<String>,
+    pub pictures: Vec<(i32, Vec<u8>)>,
 }
 
 /// The part of a surface that counts as the window.
@@ -71,6 +81,8 @@ impl Window {
             mapped: false,
             free: None,
             anchor: (None, None),
+            next_icon: Icon::default(),
+            icon: Icon::default(),
         }
     }
 

@@ -18,9 +18,13 @@ use smithay::{
     },
     output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
-        wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
+        wayland_protocols::xdg::{
+            shell::server::xdg_toplevel::ResizeEdge,
+            toplevel_icon::v1::server::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1,
+        },
         wayland_server::{
             DisplayHandle,
+            backend::GlobalId,
             protocol::{wl_shm::Format, wl_surface::WlSurface},
         },
     },
@@ -88,6 +92,7 @@ pub struct State {
         XdgDecorationState,
         PointerConstraintsState,
         RelativePointerManagerState,
+        GlobalId,
     ),
     output: Output,
     /// The last one is in front of the others.
@@ -146,6 +151,7 @@ impl State {
                 XdgDecorationState::new::<Self>(&display),
                 PointerConstraintsState::new::<Self>(&display),
                 RelativePointerManagerState::new::<Self>(&display),
+                display.create_global::<Self, XdgToplevelIconManagerV1, ()>(1, ()),
             ),
             display,
             output,
@@ -698,6 +704,7 @@ impl State {
             ("key", &[code, down]) => self.key(code as u32, down != 0.0),
             ("refresh", &[hertz]) => self.set_refresh(hertz),
             ("windows", []) => answer = self.windows_as_json(),
+            ("icons", []) => answer = self.icons_as_json(),
             ("watch", []) => {
                 let seen = self.seen.replace(Vec::new());
                 answer = serde_json::json!(seen).to_string().into_bytes();
@@ -711,6 +718,16 @@ impl State {
             _ => answer = format!("what is {line:?}?\n").into_bytes(),
         }
         answer
+    }
+
+    /// For every window: its title, the name of its icon, and the side and the pixels of
+    /// each picture.
+    fn icons_as_json(&self) -> Vec<u8> {
+        let all = self.windows.iter().map(|window| {
+            let icon = &window.icon;
+            serde_json::json!([window.names().0, icon.name, icon.pictures])
+        });
+        format!("{}\n", serde_json::Value::from_iter(all)).into_bytes()
     }
 
     /// For every window and popup: its title and app, whether it is minimized and active,

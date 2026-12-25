@@ -157,6 +157,17 @@ shot("1-notepad")
 assert len(screen.windows()) == 1, "something private shows"
 passed("an app shows, and nothing else of the PC")
 
+sizes = {16, 32} if WINDOWS else {16, 32, 48, 96}
+# Until it comes, there is that of Roamer.
+icon = until("the icon", lambda: next((icon for icon in screen.icons().values() if set(icon) == sizes), None))
+for side, pixels in icon.items():
+    seen = [pixel for pixel in pixels if pixel[3] > 200]
+    # Notepad's has clear corners and many colors.
+    assert side * side * 0.2 < len(seen) < side * side and len(set(seen)) > 8, (side, len(seen))
+    subprocess.run(["convert", "-size", f"{side}x{side}", "-depth", "8", "rgba:-", f"/share/icon-{side}.png"],
+                   input=bytes(sum(pixels, ())), check=True)
+passed("the window has the icon of the app")
+
 middle = x + w // 2, y + h // 2
 screen.click(*middle)
 screen.type("roamer types this")

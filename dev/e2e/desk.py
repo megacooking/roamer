@@ -44,6 +44,16 @@ class Desk(Waiting):
         with the title bar, the size of its picture, and the height of the title bar."""
         return json.loads(self.say("windows"))
 
+    def icons(self):
+        """For the title of each window: the red, green, blue and opacity of its icon in each
+        size, or the name of its icon."""
+        def straight(pixels):
+            for blue, green, red, opacity in zip(*[iter(pixels)] * 4):
+                yield tuple(min(255, color * 255 // max(1, opacity)) for color in (red, green, blue)) + (opacity,)
+
+        return {title: name or {side: list(straight(pixels)) for side, pixels in pictures}
+                for title, name, pictures in json.loads(self.say("icons"))}
+
     def windows(self):
         return [(title, *place) for title, _, minimized, _, place, _, _ in self.all() if not minimized]
 

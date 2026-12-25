@@ -119,9 +119,9 @@ the only one there. Otherwise a click starts it again.
 An update of Roamer keeps them. If the host stops sharing an app, its entry stays. A click on
 it then says so, and offers to remove it. You can also delete the entry by hand.
 
-They all have the icon of Roamer. The name of a host cannot have a line break in it for this.
-On Windows it also cannot have `%`, `"` or `\`. If yours does, forget the host and pair again
-with another `--name`.
+The entries all have the icon of Roamer, but the windows have that of the app. The name of a
+host cannot have a line break in it for this. On Windows it also cannot have `%`, `"` or `\`.
+If yours does, forget the host and pair again with another `--name`.
 
 ## Two ways to show apps
 

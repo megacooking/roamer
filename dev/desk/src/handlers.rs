@@ -1,6 +1,6 @@
 //! What apps ask for.
 
-use std::os::fd::OwnedFd;
+use std::{os::fd::OwnedFd, sync::Mutex};
 
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
@@ -13,9 +13,13 @@ use smithay::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
             shell::server::xdg_toplevel::ResizeEdge,
+            toplevel_icon::v1::server::{
+                xdg_toplevel_icon_manager_v1::{self, XdgToplevelIconManagerV1},
+                xdg_toplevel_icon_v1::{self, XdgToplevelIconV1},
+            },
         },
         wayland_server::{
-            Client, Resource,
+            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
             backend::ClientData,
             protocol::{
                 wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
@@ -40,14 +44,14 @@ use smithay::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
             decoration::XdgDecorationHandler,
         },
-        shm::{ShmHandler, ShmState},
+        shm::{BufferData, ShmHandler, ShmState, with_buffer_contents},
         tablet_manager::TabletSeatHandler,
     },
 };
 
 use crate::{
     state::State,
-    window::{Mode, Window},
+    window::{Icon, Mode, Window},
 };
 
 #[derive(Default)]
@@ -72,6 +76,13 @@ impl CompositorHandler for State {
         self.popups.commit(surface);
         if get_parent(surface).is_none() {
             self.committed(surface);
+        }
+        if let Some(at) = self
+            .windows
+            .iter()
+            .position(|window| window.surface() == surface)
+        {
+            self.windows[at].icon = self.windows[at].next_icon.clone();
         }
     }
 }
@@ -208,6 +219,90 @@ fn decorate(toplevel: &ToplevelSurface, mode: DecorationMode) {
     if toplevel.is_initial_configure_sent() {
         toplevel.send_pending_configure();
     }
+}
+
+impl GlobalDispatch<XdgToplevelIconManagerV1, ()> for State {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        manager: New<XdgToplevelIconManagerV1>,
+        (): &(),
+        data: &mut DataInit<'_, Self>,
+    ) {
+        data.init(manager, ()).done();
+    }
+}
+
+impl Dispatch<XdgToplevelIconManagerV1, ()> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &XdgToplevelIconManagerV1,
+        request: xdg_toplevel_icon_manager_v1::Request,
+        (): &(),
+        _: &DisplayHandle,
+        data: &mut DataInit<'_, Self>,
+    ) {
+        use xdg_toplevel_icon_manager_v1::Request;
+        match request {
+            Request::CreateIcon { id } => {
+                data.init(id, Mutex::default());
+            }
+            Request::SetIcon { toplevel, icon } => {
+                let icon = icon.map(|icon| {
+                    let icon = icon.data::<Mutex<Icon>>().expect("every icon gets one");
+                    icon.lock().expect("nobody panics").clone()
+                });
+                let mut windows = state.windows.iter_mut();
+                let window = windows.find(|window| *window.toplevel.xdg_toplevel() == toplevel);
+                if let Some(window) = window {
+                    window.next_icon = icon.unwrap_or_default();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Smithay 0.7.1 has all this, but takes it for an error if a buffer goes after its icon.
+impl Dispatch<XdgToplevelIconV1, Mutex<Icon>> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        id: &XdgToplevelIconV1,
+        request: xdg_toplevel_icon_v1::Request,
+        icon: &Mutex<Icon>,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        use xdg_toplevel_icon_v1::{Error, Request};
+        let mut icon = icon.lock().expect("nobody panics");
+        match request {
+            Request::SetName { icon_name } => icon.name = Some(icon_name),
+            Request::AddBuffer { buffer, .. } => match copy(&buffer) {
+                Some(picture) => icon.pictures.push(picture),
+                None => id.post_error(Error::InvalidBuffer, "nobody can read it"),
+            },
+            _ => {}
+        }
+    }
+}
+
+/// The side and the pixels, without gaps between the rows.
+fn copy(buffer: &WlBuffer) -> Option<(i32, Vec<u8>)> {
+    let copy = |memory: *const u8, length: usize, about: BufferData| {
+        let row = about.width as usize * 4;
+        let start = about.offset as usize;
+        let end = start + about.stride as usize * about.height as usize;
+        // SAFETY: it lies in the memory, which stays for as long as this runs.
+        #[expect(unsafe_code)]
+        let bytes = (end <= length).then(|| unsafe { std::slice::from_raw_parts(memory, end) })?;
+        let rows = bytes[start..].chunks(about.stride as usize);
+        let pixels = rows.flat_map(|line| &line[..row]).copied().collect();
+        Some((about.width, pixels))
+    };
+    with_buffer_contents(buffer, copy).ok()?
 }
 
 impl SeatHandler for State {

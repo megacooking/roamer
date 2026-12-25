@@ -255,6 +255,67 @@ def use():
     passed("no process, socket or file of a session is left")
 
 
+def icons():
+    """The icons of the windows, for the taskbar."""
+    import icon
+
+    def has(found, title, colors):
+        sizes = next((sizes for name, sizes in found.items() if title in name), {})
+        if not sizes or isinstance(sizes, str):
+            return False
+        for side, pixels in sizes.items():
+            for at, wanted in enumerate(colors):
+                x, y = side // 4 + at % 2 * side // 2, side // 4 + at // 2 * side // 2
+                shown = pixels[y * side + x]
+                # The colors of what nobody sees do not count.
+                count = 4 if wanted[3] else 0
+                if abs(shown[3] - wanted[3]) > 3 or any(abs(a - b) > 3 for a, b in zip(shown[:count], wanted)):
+                    return False
+        return True
+
+    def wait(what, check):
+        end = time.time() + 15
+        while not check(found := screen.icons()):
+            assert time.time() < end, (what, {title: sizes if isinstance(sizes, str) else {
+                side: pixels[side // 4 * side + side // 4] for side, pixels in sizes.items()} for title, sizes in found.items()})
+            time.sleep(0.2)
+        for title, sizes in found.items():
+            for side, pixels in {} if isinstance(sizes, str) else sizes.items():
+                name = re.sub(r"\W+", "-", title)
+                subprocess.run(["convert", "-size", f"{side}x{side}", "-depth", "8", "rgba:-", f"/share/{name}-{side}.png"],
+                               input=bytes(sum(pixels, ())), check=True)
+        return found
+
+    run("pair", "127.0.0.1", "--name", "box", stdin=code)
+    Shown("launch", "box", "icons")
+    windows = screen.wait_for(lambda w: len(w) == 4, "four windows", seconds=20)
+    screen.shot("1-windows")
+    found = wait("the icons of all windows", lambda icons: all(has(icons, *one) for one in (
+        ("Icon-wayland", icon.SQUARES), ("Icon-x11", icon.SQUARES), ("Icon-entry", icon.SQUARES),
+        ("Icon-app", [icon.PURPLE] * 4))))
+    print({title: sorted(sizes) for title, sizes in found.items()})
+    if STREAM:
+        entry = next(sizes for title, sizes in found.items() if "Icon-entry" in title)
+        assert set(entry) == ({16, 32} if WINDOWS else {16, 32, 48, 96}), entry.keys()
+    passed("windows have the icon that their app has set, that of its desktop entry, or that of the app that was started")
+    open("/share/green", "w").close()
+    wait("the new icons", lambda icons: all(has(icons, title, [icon.GREEN] * 4) for title in ("Icon-wayland", "Icon-x11")))
+    passed("an icon changes when the app changes it")
+    for one in started:
+        run("close", "box", one.id, "--yes")
+        one.end()
+    Shown("launch", "box", "no-icon")
+    own = lambda icons: next((sizes for title, sizes in icons.items() if "No-icon" in title), None)
+    if WAYLAND:
+        wait("the name of Roamer's icon", lambda icons: own(icons) == "roamer")
+    elif STREAM:
+        # Its corner is clear, and the rest is nearly black.
+        dark = lambda pixels, side: pixels[side // 4 * side + side // 5] == (23, 23, 23, 255)
+        wait("Roamer's icon", lambda icons: own(icons) and all(dark(pixels, side) for side, pixels in own(icons).items()))
+    if STREAM:
+        passed("an app without an icon has that of Roamer")
+
+
 def cut():
     """A connection that goes silent."""
     run("pair", "127.0.0.1", "--name", "box", stdin=code)
@@ -1388,7 +1449,7 @@ printf "vaapi\tIntel and AMD GPUs\t$wrong\nnvenc\tNVIDIA GPUs\tno driver\nx264\t
 
 
 try:
-    {"background": background, "window": window, "owner": owner, "setup": setup, "shortcut": shortcut_on_windows if WINDOWS else shortcut, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap, "corners": corners, "edges": edges, "desk": desk, "refresh": refresh, "sync": sync}[PART]()
+    {"background": background, "window": window, "owner": owner, "setup": setup, "shortcut": shortcut_on_windows if WINDOWS else shortcut, "use": use, "cut": cut, "share": share, "sound": sound, "play": play, "snap": snap, "corners": corners, "edges": edges, "icons": icons, "desk": desk, "refresh": refresh, "sync": sync}[PART]()
 except BaseException:
     screen.shot("failed")
     ask("logs")

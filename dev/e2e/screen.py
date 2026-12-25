@@ -141,6 +141,24 @@ class Screen(Waiting):
         return alike(data, color)
 
     @again
+    def icons(self):
+        """For the title of each window: the red, green, blue and opacity of its icon in each size."""
+        name, title, kind = map(self.d.get_atom, ("_NET_WM_ICON", "_NET_WM_NAME", "_NET_CLIENT_LIST"))
+        listed = self.d.screen().root.get_full_property(kind, X.AnyPropertyType)
+        found = {}
+        for window in map(lambda number: self.d.create_resource_object("window", number), listed.value if listed else []):
+            numbers = window.get_full_property(name, X.AnyPropertyType)
+            numbers = list(numbers.value) if numbers else []
+            sizes = {}
+            while numbers:
+                (width, height), numbers = numbers[:2], numbers[2:]
+                pixels, numbers = numbers[:width * height], numbers[width * height:]
+                sizes[width] = [(one >> 16 & 255, one >> 8 & 255, one & 255, one >> 24 & 255) for one in pixels]
+            called = window.get_full_property(title, X.AnyPropertyType)
+            found[(called.value if called else b"").decode()] = sizes
+        return found
+
+    @again
     def windows(self):
         """The visible app windows, as (title, x, y, width, height)."""
         found = []

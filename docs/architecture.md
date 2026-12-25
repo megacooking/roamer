@@ -230,7 +230,7 @@ Resizing is always left to the client's window manager with FreeRDP, because xfr
 takes only one size a second from the host.
 
 **Unsafe code** is needed for FFmpeg, OpenGL and the memory that apps share. It
-is in `video.rs`, `gpu.rs`, `pixels.rs` and two lines of `main.rs`.
+is in `video.rs`, `gpu.rs`, `pixels.rs`, one line of `icons.rs` and two of `main.rs`.
 
 **Clipboard.** Text, HTML and pictures go both ways. Data moves only when
 somebody pastes. A client learns that something was copied, and what kind of data
@@ -344,6 +344,29 @@ The highest bitrate stays the same at every rate, because a wireless network doe
 faster with the screen. So a game that needs all of it has fewer bits for each picture at
 144 Hz. FreeRDP says nothing about the screen, and gets 60 pictures as before.
 
+**Icons.** The taskbar of the client shows the app's own icon. Icons have a lane that only
+gets what the others leave, and no repair data, so they never hold up a picture. The host
+sends pixels, never the name of a file: at most four squares of 16 to 96 pixels, about
+50 KB. A window with the same icon as the one before costs a few bytes. The viewer checks the
+sizes before it takes any memory, and ignores what comes much too often.
+
+A Linux host takes the first of these that there is:
+
+1. What a Wayland app has set for the window, with `xdg-toplevel-icon-v1`.
+2. The icon in the desktop entry that belongs to the window, from the user's icon theme.
+3. What an X11 app has set for the window, in `_NET_WM_ICON`.
+4. The icon in the desktop entry of the app that was started.
+
+It reads PNG and SVG, but not XPM. On Windows it is the icon of the window, then that of its
+class, and then that of the program. The sizes come from the file with the icon if it can be
+found. Windows says nothing when an icon changes, so the host looks once a second.
+
+An app without an icon gets that of Roamer. On Windows, each app has an AppUserModelID of its
+own, so the taskbar does not put different apps together. Wayland desktops need
+`xdg-toplevel-icon-v1`, which KDE Plasma has. GNOME has not, and shows an icon only if an app
+with the same ID is installed on the client. FreeRDP gets the icons of a Linux host, too,
+as the orders of RDP for that.
+
 **Libraries.** The viewer loads the FFmpeg and the PulseAudio library of the system
 when it needs them. So one program works with FFmpeg 5 to 9 (libavcodec 59 to 63).
 Without FFmpeg it cannot show anything, and `roamer` uses FreeRDP instead. It does the
@@ -389,7 +412,6 @@ Only with FreeRDP:
   xfreerdp3 3.34 does not tell the host about the switch.
 - An app cannot bring one of its windows to the front by itself. xfreerdp3 3.34
   ignores the order of windows that the host sends.
-- All windows have the same icon in the taskbar.
 
 With both:
 
@@ -416,7 +438,8 @@ nothing of Roamer runs there. Then the agent only forgets the session.
 The certificate of Remote Desktop comes from Windows' certificate store when a
 session is launched or listed. The client gets it over the pinned connection.
 
-The unsafe code of the agent is in `system.rs`, `service.rs`, `process.rs` and
+`roamer-windows-host` calls Windows from nearly all of its files. The other
+unsafe code of the agent is in `system.rs`, `service.rs`, `process.rs` and
 `setup.rs` of `windows`. Wine cannot run the calls that list who is signed in, that
 sign somebody out and that act for a user. `dev/windows/test.sh` replaces some of them.
 

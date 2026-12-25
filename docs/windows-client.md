@@ -139,6 +139,23 @@ Linux host with a GPU, and a game that you know well.
    `another rate` comes a few times at most in five minutes**, and says how many pictures there
    are from then on.
 
+### Check the icons
+
+Only Wine has shown these so far. Use a Linux host and a taskbar of Windows itself, and do it
+once at 100 % and once at 200 % in the display settings. Sign out after you change that.
+
+1. Launch a text editor and a terminal. **Each has a button of its own in the taskbar, with
+   the icon of the app and not that of Roamer.** Also look at Alt+Tab, the title bar and the
+   Task Manager. **The icons are sharp, and have no dark or white edge** in the light and in
+   the dark mode.
+2. Open a second window and a file dialog of the editor. **They are at the same button.**
+3. Launch an app that has no `Icon=` in its `.desktop` file. **It has the icon of Roamer.**
+4. Launch a game and let it fill the screen. Look at Alt+Tab. **The icon of the game is
+   there.**
+5. Right-click a button in the taskbar. If you pin it, which icon does it have after you close
+   the app?
+6. Do steps 1 and 2 again after `roamer backend HOST rdp`.
+
 ### Check the decoders
 
 Nothing of this has run on a real Windows. Do it with a Linux host that has a GPU, and a
