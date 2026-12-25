@@ -1,0 +1,163 @@
+# Use Roamer
+
+The computer with the apps is the host, and the one that shows them is the client. There is
+more about a [Linux host](linux-host.md), a [Windows host](windows-host.md) and a
+[Windows client](windows-client.md).
+
+## Set up
+
+Do this on both sides.
+
+1. **Download Roamer.** Open the newest run of the [CI](../.github/workflows/ci.yml)
+   that has passed, on GitHub under Actions. At the bottom of its page is
+   `roamer-linux-x86_64` for Linux and `roamer-windows-x86_64` for Windows. You need
+   to be signed in to GitHub.
+2. **Unpack it** into a folder of its own, and start `roamer-gui`. Windows will warn you on open, and you go on with **More info** and **Run anyway**.
+3. **Choose what this computer is for:** using apps from another computer, or
+   letting others use its apps. You can do both.
+4. **Read the steps, and click Set up.** Each step says what it changes. If only you can
+   do one, such as installing a package, it shows the command to copy.
+5. On the computer with the apps, choose them and click **Get a pairing code**. On
+   the other one, click **Pair with a computer**, and enter the address and the code.
+   Others see and start only the apps that you choose. **A terminal or a file manager can
+   start everything else.**
+
+To undo it, open **Set up Roamer** again. You can delete the folder of the download
+once Roamer is in your menu.
+
+**Without the window**, for example over SSH, these commands do the same. They say
+what they change, and ask first. `--undo` undoes it:
+
+```sh
+./roamer agent setup           # on the computer with the apps. On Windows as administrator
+./roamer setup                 # on the one that shows them
+```
+
+### What you need
+
+| | |
+|---|---|
+| Linux client | Wayland or X11. FreeRDP 3 as `xfreerdp3` for Windows hosts, and for all hosts on X11 |
+| Windows client | Windows 10 or 11. See [windows-client.md](windows-client.md) |
+| Linux host | Almost any Linux distribution would work. A GPU is optional, but helps with video and games |
+| Windows host | Windows 10 or 11. Pro for Remote Desktop. See [windows-host.md](windows-host.md) |
+| Network | The client must reach UDP port 47600 of the host |
+| The download for Linux | glibc 2.39 or newer, as in Debian 13 or Ubuntu 24.04. The window needs OpenGL ES 3 or Vulkan |
+
+## Pair
+
+Ask for a code:
+
+```sh
+roamer agent pair
+```
+
+On the client, enter it. `ADDRESS` is the name or the IP address of the host, and
+`HOST` is what you want to call it:
+
+```sh
+roamer pair ADDRESS --name HOST
+```
+
+## Use
+
+```sh
+roamer hosts                   # the hosts you have paired
+roamer apps HOST               # what you can start
+roamer launch HOST APP         # start it and show it
+roamer launch -b HOST APP      # the same, and give the terminal back
+roamer sessions HOST           # what is running
+roamer connect HOST SESSION    # show it again
+roamer close HOST SESSION      # end it. Asks first, because unsaved work is lost
+```
+
+`roamer apps` and `roamer sessions` show what to enter for `APP` and `SESSION`.
+The list has only the apps that the host's owner has published.
+
+**`-b` shows the app in the background**, for `launch` and `connect`. `roamer`
+returns once the app is shown, so one terminal is enough for many apps. They stay
+open when you close it.
+
+**A Windows host** also needs a user name and a password. `roamer` asks for them
+once and keeps them in your system's keychain: KWallet, GNOME Keyring or the
+Windows Credential Manager.
+To change them, run `roamer login HOST`. All apps of a Windows host share one
+session, so `roamer close` ends all of them.
+
+### Disconnect or end an app
+
+| | In the terminal | In the window | What happens |
+|---|---|---|---|
+| Disconnect | Ctrl+C | **Disconnect** | The app keeps running on the host, and you can show it again |
+| End | `roamer close HOST SESSION` | **End** | The app ends, and **unsaved work in it is lost** |
+
+To only disconnect an app that you started with `-b`, get it back with
+`roamer connect HOST SESSION` and press Ctrl+C.
+
+## Two ways to show apps
+
+| | Roamer Stream | FreeRDP |
+|---|---|---|
+| Used for | Linux hosts by default, and Windows hosts if you choose it | everything else |
+| Windows | have the title bars of your desktop and also moves and snaps them in your desktop. | are drawn by the host. Your desktop moves and snaps them |
+| A bad network | keeps video fluent | video slows down |
+
+Roamer takes the better one that works. If you prefer another, say so for a host,
+or for one time:
+
+```sh
+roamer backend HOST            # shows what it uses
+roamer backend HOST rdp        # always FreeRDP. "stream" is Roamer's own, "auto" goes back
+roamer launch --backend rdp HOST APP
+```
+
+In the window, it is in the menu **More** of a host.
+
+**A Windows host** uses Remote Desktop unless you choose `stream`. That needs no Windows
+password, so its owner has to allow it. [The guide](windows-host.md#the-two-ways)
+says what it means.
+
+Roamer Stream sends everything as video. For that it uses the FFmpeg of your system on
+Linux, version 5 to 9, and a part of Windows on Windows. Without them Roamer uses FreeRDP.
+Both sides need the same version of Roamer Stream, so update them together.
+
+## The GUI
+
+`roamer-gui` uses the same files as the command `roamer`, so you can mix them.
+
+- **Other computers**, at the left: pair with one, launch its apps, show them
+  again, disconnect and end them.
+- **This computer** manages the agent here: start and stop it, choose the apps
+  that others may start, set up the video encoder, choose who snaps windows,
+  get a pairing code, and remove paired computers.
+- **Set up Roamer** installs both sides, repairs and updates them, and removes them.
+
+**Closing the window keeps the apps open.** They disconnect when `roamer-gui`
+ends, and that is when the last of them is closed. If you open the window again
+before that, it lists them as not shown here. **Show** then moves them over.
+
+## Remove
+
+To end the trust between two computers, do both:
+
+```sh
+roamer forget HOST                     # on the client. Also deletes a saved password
+roamer agent clients                   # on the host, shows a fingerprint for each client
+roamer agent unpair FINGERPRINT        # on the host
+```
+
+To remove the programs, open **Set up Roamer** in the window and click **Undo**, or run
+`roamer agent setup --undo` and `roamer setup --undo`. Save your
+work before the first: what clients run on the host may end. It also forgets the paired
+computers. The second keeps the key of the client and the hosts that it has
+paired. On Linux, this deletes them:
+
+```sh
+rm -r "${XDG_STATE_HOME:-$HOME/.local/state}/roamer/client"
+```
+
+Remove FreeRDP too if you installed it only for Roamer. On Debian, that is
+`sudo apt purge freerdp3-x11`. The guides for a
+[Linux host](linux-host.md#remove-everything), a
+[Windows host](windows-host.md#remove-everything) and a
+[Windows client](windows-client.md#remove-everything) say what else you may have changed.

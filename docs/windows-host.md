@@ -61,7 +61,7 @@ This is about Remote Desktop.
 
 ## Set up
 
-1. Get [the download](../README.md#set-up), unpack it into a folder of its own, and start
+1. Get [the download](using.md#set-up), unpack it into a folder of its own, and start
    `roamer-gui.exe`. Do this in the account that will run the apps.
 2. Choose **Let others use apps of this computer**, and how to show them.
 3. Read the steps and click **Set up**. Windows asks once whether to allow it. Then
@@ -126,7 +126,7 @@ connects from the PC itself, so nobody else has to reach it.
    roamer agent publish notepad
    ```
 
-   [The window](../README.md#the-window) can do this, too, and pair.
+   [The window](using.md#the-gui) can do this, too, and pair.
 
    Apps from the Microsoft Store are not in the list, and neither are the few
    whose shortcut belongs to Windows Installer.

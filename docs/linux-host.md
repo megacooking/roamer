@@ -3,7 +3,7 @@
 A host runs the apps. Set it up as the user whose apps you want to use. Never run the
 agent as root. It refuses.
 
-1. Get [the download](../README.md#set-up), unpack it, and start `roamer-gui`. Choose
+1. Get [the download](using.md#set-up), unpack it, and start `roamer-gui`. Choose
    **Let others use apps of this computer**. On a computer without a desktop, run
    `./roamer agent setup` instead.
 2. It lists what the computer needs. Click **Set up**. That copies the programs to
@@ -94,7 +94,7 @@ Clients see and start only what you publish. **A terminal or a file manager can
 start everything else.** Publish those only if you want that.
 
 You can also do this, and pair, on the page **This computer** of
-[the window](../README.md#the-window).
+[the window](using.md#the-gui).
 
 ## Choose the video encoder
 
@@ -118,7 +118,7 @@ With Roamer's own viewer, the CPU always encodes windows below 640x480 pixels, a
 shines through. GPUs encode only a few videos at the same time.
 
 The choice counts for apps that start from now on. You can also make it on the page
-**This computer** of [the window](../README.md#the-window). If the chosen encoder
+**This computer** of [the window](using.md#the-gui). If the chosen encoder
 stops working, for example after a driver update, apps use the next one that works.
 The session's log says so.
 
@@ -165,7 +165,7 @@ costs 5 pictures more than its number. A GPU without B-frames ignores the settin
 cannot show pictures that come later, so both count only for Roamer's own protocol.
 
 All of this counts for apps that start from now on. The same settings are on the page
-**This computer** of [the window](../README.md#the-window), behind **Settings**. If an
+**This computer** of [the window](using.md#the-gui), behind **Settings**. If an
 encoder does not take them, the command and the page say why, and it works with the
 defaults. What shines through always has the default quality.
 
@@ -189,7 +189,7 @@ roamer agent snapping client           # back to the default
 
 The choice counts for apps that start from now on, and apps that run keep the one that
 they began with. You can also make it on the page **This computer** of
-[the window](../README.md#the-window).
+[the window](using.md#the-gui).
 
 How far a window is behind the pointer in a drag, as we measured it:
 

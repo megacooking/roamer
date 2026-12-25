@@ -11,7 +11,7 @@ rely on it.
 
 ## Set up
 
-1. Get [the download](../README.md#set-up), unpack it into a folder of its own, and
+1. Get [the download](using.md#set-up), unpack it into a folder of its own, and
    start `roamer-gui.exe`.
 2. Choose **Use apps from another computer** and click **Set up**. That copies the
    programs to `%LOCALAPPDATA%\Programs\Roamer`, adds Roamer to the Start menu, and lets
@@ -26,7 +26,7 @@ Desktop**, Roamer offers to install FreeRDP when you open the first app, and
 [MSYS2](https://www.msys2.org). Roamer contains the checksum of every file that it
 downloads, and uses no others.
 
-[Pair](../README.md#pair) and [use](../README.md#use) it as on Linux. The
+[Pair](using.md#pair) and [use](using.md#use) it as on Linux. The
 commands are the same.
 
 ## By hand
