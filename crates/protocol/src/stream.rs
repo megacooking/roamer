@@ -1,7 +1,7 @@
 //! What a host and Roamer's own viewer say to each other, without RDP.
 //!
 //! [`lanes`](crate::lanes) carries it. Lane 0 has [`ToClient`] and [`ToHost`] as JSON.
-//! The lanes [`SOUND`], [`CURSOR`] and [`CLIPBOARD`] have plain bytes. Every other lane
+//! The lanes [`SOUND`], [`CURSOR`], [`CLIPBOARD`] and [`ICON`] have plain bytes. Every other lane
 //! has the pictures of the window with that number. See [`Picture`].
 
 use std::time::Duration;
@@ -15,7 +15,7 @@ use crate::{message::Connection, video::Codec};
 pub const BACKEND: &str = "stream";
 
 /// Changes when an older viewer would not understand something.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// A viewer writes this line to its standard error output with its first picture.
 pub const SHOWN: &str = "shown";
@@ -33,6 +33,9 @@ pub const SOUND_RATE: u32 = 44_100;
 pub const CURSOR: u32 = u32::MAX - 1;
 /// The answer to `Paste`: one byte that is 1 if there is something, and the data.
 pub const CLIPBOARD: u32 = u32::MAX - 2;
+/// Only from the host: the icon of a window, as in [`icon`](crate::icon). It can come before
+/// its window.
+pub const ICON: u32 = crate::lanes::LAST_LANE;
 
 /// A GPU encodes and decodes only a few videos at a time, so the CPU does those with fewer
 /// pixels. It decodes one in less than 2 ms.

@@ -35,6 +35,8 @@ pub type Message = (u32, Vec<u8>);
 
 /// Goes first when there is more to send than the network takes.
 pub const FIRST_LANE: u32 = 0;
+/// Goes only when there is nothing else to send, and without repair data.
+pub const LAST_LANE: u32 = u32::MAX - 3;
 /// The largest message that each side may send. Neither is ever that large, but a
 /// broken or hostile side must not fill the memory of the other.
 pub const LARGEST_FROM_HOST: usize = 256 << 20;
@@ -134,10 +136,17 @@ fn with_header(lane: u32, number: u64, payload: &[u8]) -> Vec<u8> {
 
 async fn send(connection: &Connection, lane: u32, message: &[u8]) -> io::Result<()> {
     let mut stream = connection.open_uni().await?;
-    let _ = stream.set_priority(i32::from(lane == FIRST_LANE));
+    let _ = stream.set_priority(match lane {
+        FIRST_LANE => 1,
+        LAST_LANE => -1,
+        _ => 0,
+    });
     let index = stream.id().index();
     stream.write_all(message).await?;
     let _ = stream.finish();
+    if lane == LAST_LANE {
+        return Ok(());
+    }
     tokio::time::sleep(REPAIR_DELAY).await;
     for (number, shard) in repair_shards(message).into_iter().enumerate() {
         let mut datagram = Vec::with_capacity(REPAIR_HEADER + shard.len());

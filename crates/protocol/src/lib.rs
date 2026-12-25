@@ -12,6 +12,7 @@
 
 pub mod files;
 pub mod frame;
+pub mod icon;
 pub mod identity;
 pub mod keys;
 pub mod lanes;
