@@ -146,7 +146,7 @@ pub fn run(
         windows: BTreeMap::new(),
         last_id: 0,
         client_draws_bars: hello.frames,
-        camera: Camera::start(out.clone(), settings.clone(), codec)?,
+        camera: Camera::start(out.clone(), settings.clone(), codec, hello.refresh)?,
         sound: Sound::start(out.clone()),
         cursor: Cursor::default(),
         clipboard: clipboard.ok(),
@@ -418,8 +418,12 @@ impl Session {
         );
         match message {
             ToHost::Hello(_) => {}
-            ToHost::Shown(_) => self.camera.shown(),
-            ToHost::Refresh(..) | ToHost::LeftOut(_) => {}
+            ToHost::Shown(shown) => self.camera.shown(shown),
+            ToHost::LeftOut(id) => self.camera.left_out(id),
+            ToHost::Refresh(id, refresh) if self.windows.contains_key(&id) => {
+                self.camera.set_refresh(id, refresh);
+            }
+            ToHost::Refresh(..) => {}
             ToHost::Renew { window, cannot } => {
                 warn!(window, ?cannot, "the viewer could not decode a window");
                 self.camera.renew(window, cannot);

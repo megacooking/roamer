@@ -17,8 +17,6 @@ use yuv::{
 pub const BYTES: usize = 4;
 /// The width and height of the parts that are compared.
 const TILE: usize = 64;
-/// Pictures per second.
-pub const RATE: u32 = 60;
 /// BGRA, row by row.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Frame {
@@ -133,7 +131,7 @@ pub fn can_encode() -> bool {
     *CAN_ENCODE.get_or_init(|| {
         let (width, height) = stream::video_size([0; 4]);
         let size = (width.into(), height.into());
-        let can = Encoder::new(Codec::H264, size, RATE, &Settings::default()).is_some();
+        let can = Encoder::new(Codec::H264, size, 60, &Settings::default()).is_some();
         if !can {
             warn!("this Windows cannot encode video, so apps are shown only over RDP");
         }
@@ -164,6 +162,8 @@ pub struct Sent {
     settings: Settings,
     /// Large parts get it, and small ones H.264. It becomes H.264 if it does not work.
     codec: Codec,
+    /// The most pictures in a second. A bitrate counts for so many.
+    rate: u32,
     last: Option<Frame>,
     repeat: Option<Repeat>,
     /// For each part of the window, with the size of its video.
@@ -182,15 +182,24 @@ struct Repeat {
 }
 
 impl Sent {
-    pub fn new(settings: Settings, codec: Codec) -> Self {
+    pub fn new(settings: Settings, codec: Codec, rate: u32) -> Self {
         Self {
             settings,
             codec,
+            rate,
             last: None,
             repeat: None,
             encoders: Vec::new(),
             have_begun: Vec::new(),
             changes: Changes::default(),
+        }
+    }
+
+    pub fn set_rate(&mut self, rate: u32) {
+        if std::mem::replace(&mut self.rate, rate) != rate && self.settings.bitrates().is_some() {
+            // Otherwise it would take too many bits, or too few.
+            self.encoders.clear();
+            self.last = None;
         }
     }
 
@@ -268,7 +277,7 @@ impl Sent {
                 let (width, height) = (size.0.into(), size.1.into());
                 let is_small = i32::from(size.0) * i32::from(size.1) < SMALLEST_FOR_GPU;
                 let codec = if is_small { Codec::H264 } else { self.codec };
-                let encoder = Encoder::new(codec, (width, height), RATE, &self.settings)?;
+                let encoder = Encoder::new(codec, (width, height), self.rate, &self.settings)?;
                 info!(%codec, width, height, "encodes a window");
                 Some((size, encoder))
             };
@@ -336,11 +345,11 @@ mod tests {
 
     #[test]
     fn every_change_becomes_video() {
-        if Encoder::new(Codec::H264, (192, 192), RATE, &Settings::default()).is_none() {
+        if Encoder::new(Codec::H264, (192, 192), 60, &Settings::default()).is_none() {
             return eprintln!("there is no H.264 here");
         }
         let mut now = Instant::now();
-        let mut sent = Sent::new(Settings::default(), Codec::H264);
+        let mut sent = Sent::new(Settings::default(), Codec::H264, 60);
         let mut window = frame(150, 300);
         let first = sent.next(window.clone(), now).expect("a picture");
         assert_eq!((first.size, first.areas.len()), ((150, 300), 1));
@@ -378,7 +387,7 @@ mod tests {
         };
         let codec = codec_for(&settings, &[decodes]);
         assert_eq!(codec, Codec::Av1);
-        let mut sent = Sent::new(settings, codec);
+        let mut sent = Sent::new(settings, codec, 60);
         let mut window = frame(1280, 720);
         let first = sent
             .next(window.clone(), Instant::now())

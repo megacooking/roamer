@@ -445,6 +445,10 @@ Windows asks for an administrator, nobody but Windows can use the desktop, and t
 stand still. An app that hands over to a program that ran before, as Notepad does, is
 found by the name of its program.
 
+A window gets no more pictures than the screen of the PC shows, but always up to 60, because
+`PrintWindow` would give the same one twice. If nothing has changed twice, the agent looks
+less often.
+
 Media Foundation encodes the video. If it cannot, as on Windows N without the Media
 Feature Pack, the agent does not offer this way. It takes most of the
 [settings](linux-host.md#set-up-the-video-encoder) of the owner.

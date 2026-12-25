@@ -290,6 +290,11 @@ Turn on **Without a password** in the setup, click **Set up**, and run
     the window, open a menu, and play for five minutes.
 16. Do steps 14 and 15 with `--codec av1`, if the graphics card has it. End with
     `roamer agent encoder --reset`.
+17. If the PC and the client both have a screen with more than 60 Hz, open
+    `https://testufo.com` in a published browser and show it. **It moves more smoothly than at
+    60 Hz, or as smoothly, but never worse, and does not feel later.** Then set the client's
+    screen to 60 Hz. **It is as before.** Note what the Task Manager says for `roamer.exe` in
+    both cases.
 
 ### With Remote Desktop
 

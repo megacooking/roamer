@@ -267,9 +267,12 @@ struct Transform {
     events: Option<Events>,
     /// In units of 100 ns. It only has to grow.
     time: i64,
+    /// From one picture to the next.
+    step: i64,
 }
 
-const FRAME: i64 = 10_000_000 / 60;
+/// In a second.
+const UNITS: i64 = 10_000_000;
 
 impl Transform {
     fn new(class: &GUID) -> Option<Self> {
@@ -287,6 +290,7 @@ impl Transform {
             it,
             events: None,
             time: 0,
+            step: UNITS / 60,
         }
     }
 
@@ -355,8 +359,8 @@ impl Transform {
             buffer.Unlock()?;
             buffer.SetCurrentLength(size)?;
             sample.SetSampleTime(self.time)?;
-            sample.SetSampleDuration(FRAME)?;
-            self.time += FRAME;
+            sample.SetSampleDuration(self.step)?;
+            self.time += self.step;
             self.it.ProcessInput(0, &sample, 0)
         }
     }
@@ -691,8 +695,9 @@ impl Encoder {
 
     fn begin(&self) -> Option<Transform> {
         let (width, height) = self.size;
-        let prepare = |transform: Transform| {
+        let prepare = |mut transform: Transform| {
             let codec = self.codec;
+            transform.step = UNITS / i64::from(self.rate.max(1));
             self.prepare(&transform)
                 .inspect_err(|error| info!(%error, %codec, width, height, "cannot encode video"))
                 .ok()?;
