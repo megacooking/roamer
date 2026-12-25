@@ -353,7 +353,13 @@ def sound():
     os.unlink("/share/cable")
     time.sleep(3)
     open("/share/cable", "w").close()
-    time.sleep(3)
+    # QUIC waits twice as long before every new try. So the first one that gets through can
+    # be as much later as the network was away.
+    back = time.time()
+    while Heard(0.2).peak() < 8000:
+        assert time.time() < back + 5, "no sound since the network is back"
+    print(f"sound {time.time() - back:.1f} s after the network", flush=True)
+    time.sleep(1)
     hear("after the network stalled", started)
     passed("a stalled network does not leave the sound late")
     run("close", "box", app.id, "--yes")
