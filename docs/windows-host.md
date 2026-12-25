@@ -27,6 +27,8 @@ the browser that you use at the PC. Windows of other programs, the taskbar and t
 stay private, but [an app may start others](#set-up). You and the client share one pointer
 and one keyboard. The PC is not locked for whoever sits there.
 
+Everything is sent as video. Windows N needs the Media Feature Pack for that.
+
 It is new. It asks each window for its picture again and again, so videos and games are
 less fluent than with a Linux host. Windows does not let it control programs that run as
 administrator. A client on Linux types with the keyboard layout of the PC. Only apps

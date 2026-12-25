@@ -98,8 +98,9 @@ You can also do this, and pair, on the page **This computer** of
 
 ## Choose the video encoder
 
-Videos and games are sent as H.264. By default the agent takes the first encoder
-that works on this computer. To see all of them, and to choose another one:
+Roamer's own viewer gets everything as H.264, and FreeRDP gets videos and games that way.
+By default the agent takes the first encoder that works on this computer. To see all of
+them, and to choose another one:
 
 ```sh
 roamer agent encoder
@@ -112,6 +113,9 @@ roamer agent encoder auto              # back to the default
 | `vaapi` | An Intel or AMD GPU |
 | `nvenc` | An NVIDIA GPU |
 | `x264` | The CPU |
+
+With Roamer's own viewer, the CPU always encodes windows below 640x480 pixels, and what
+shines through. GPUs encode only a few videos at the same time.
 
 The choice counts for apps that start from now on. You can also make it on the page
 **This computer** of [the window](../README.md#the-window). If the chosen encoder

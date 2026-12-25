@@ -163,9 +163,9 @@ work:
 
 **Pictures.** Apps draw with the GPU, and the picture stays there until it is
 encoded. The compositor compares each new picture with the last one and sends
-only what differs. Text and other still parts are sent without loss. A part that
-keeps changing, such as a video or a game, becomes H.264, encoded by the GPU if
-it can. Once such a part stands still, it is sent again without loss.
+only what differs. `roamer-viewer` gets [only video](#without-rdp). FreeRDP gets text and
+other still parts without loss. What keeps changing there, such as a video or a game,
+becomes H.264, and is sent again without loss once it stands still.
 
 **Explicit sync.** An app that draws with the GPU can say when a picture is finished and
 hear when nobody reads it any more, with the protocol `linux-drm-syncobj-v1`. Vulkan and
@@ -249,6 +249,22 @@ still sends the lost packet again in case they were too few.
 **Speed.** All connections use the BBR algorithm, also those with RDP. QUIC's
 default, Cubic, takes every lost packet for a full network and slows down.
 
+**Only video.** Every picture is H.264, also text and menus, and nothing is ever sent
+without loss. Pictures without loss are many times as large, so one of them holds up all
+that comes after it. Games stuttered whenever the host changed from one kind to the other.
+The price is that colors are a little off, and small colored text is a little softer.
+
+Each window has a video of its own, and one that is wider than 4096 or higher than 2304
+pixels has several, because decoders take no more. Its size is rounded up to a multiple of
+64, so a window that is being resized does not need a new video for each step. If
+something shines through, as at round corners, a second video has the opacity as its
+brightness. The GPU encodes colors from 640x480 pixels on, and the CPU the rest, because
+GPUs encode only a few videos at the same time.
+
+Some decoders give a picture only when the next one or two have come. So the host sends
+the last picture twice more once a window stands still. For a window with text, that is
+about 100 bytes each.
+
 **Windows.** Each window of an app is a Wayland window of the desktop, and each
 menu a popup. The desktop decides where they are, as with all its apps, and draws
 the title bars. If it draws none, as GNOME, the compositor does. When a drag starts
@@ -261,7 +277,8 @@ Their window stays a window.
 
 **Decoding.** The viewer loads the FFmpeg and the PulseAudio library of the system
 when it needs them. So one program works with FFmpeg 5 to 9 (libavcodec 59 to 63).
-Without FFmpeg it tells the host, which then sends everything without loss.
+Without FFmpeg it cannot show anything, and `roamer` uses FreeRDP instead. It does the
+same if the host has nothing that encodes video.
 
 **On Windows** the same viewer uses what Windows has: Media Foundation for video,
 WASAPI for sound, and raw input for games. Each window of an app is a window of
@@ -357,6 +374,9 @@ PC and the client share the pointer and the keyboard. While the screen is locked
 Windows asks for an administrator, nobody but Windows can use the desktop, and the apps
 stand still. An app that hands over to a program that ran before, as Notepad does, is
 found by the name of its program.
+
+Media Foundation encodes the video. If it cannot, as on Windows N without the Media
+Feature Pack, the agent does not offer this way.
 
 Not done yet: Windows.Graphics.Capture would be faster than `PrintWindow` for videos and
 games.

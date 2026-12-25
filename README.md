@@ -122,9 +122,9 @@ In the window, it is in the menu **More** of a host.
 password, so its owner has to allow it. [The guide](docs/windows-host.md#the-two-ways)
 says what it means.
 
-To show video, Roamer's own viewer uses the FFmpeg of your system on Linux, version 5
-to 9, and a part of Windows on Windows. Without them apps work too, but video needs a
-faster network.
+Roamer Stream sends everything as video. For that it uses the FFmpeg of your system on
+Linux, version 5 to 9, and a part of Windows on Windows. Without them Roamer uses FreeRDP.
+Both sides need the same version of Roamer Stream, so update them together.
 
 ## The GUI
 
