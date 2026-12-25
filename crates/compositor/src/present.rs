@@ -29,7 +29,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size},
     wayland::dmabuf::ImportNotifier,
 };
-use tracing::{debug, warn};
+use tracing::{debug, trace, warn};
 
 use crate::{
     flow::{Flow, Work},
@@ -636,14 +636,19 @@ impl Window {
             // Each part holds others.
             damage = &whole;
         }
+        let started = Instant::now();
         let videos = self.videos(encoding, gpu, damage, opaque);
+        let took = started.elapsed();
         let videos = videos.inspect_err(|error| {
             warn!(%error, "could not encode a window");
             // The next frame begins from nothing.
             self.surface = None;
         });
         let size = self.canvas.size();
-        let frame = out.picture(id, size, damage, &videos.ok()?);
+        let videos = videos.ok()?;
+        let frame = out.picture(id, size, damage, &videos);
+        let bytes: usize = videos.iter().map(Vec::len).sum();
+        trace!(id, frame, bytes, encoding = took.as_micros(), "sent");
         Some((frame, Work::Video(size.w * size.h)))
     }
 

@@ -1,6 +1,6 @@
 //! The desktop: its windows, and what the user does with them.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use smithay::{
     backend::{
@@ -49,6 +49,10 @@ const BUTTONS: [i32; 3] = [20, 48, 76];
 const BUTTON: i32 = 12;
 const BAR_COLOR: [u8; 4] = [0x60, 0x50, 0x40, 0xFF];
 const BUTTON_COLOR: [u8; 4] = [0xC0, 0xB0, 0xA0, 0xFF];
+/// The cells in which dev/smooth/game.py writes the number of each picture, in its upper
+/// left corner: their size, and how many bits there are. A white and a black one come first.
+const CELL: usize = 16;
+const BITS: usize = 24;
 
 enum Drag {
     Move {
@@ -90,6 +94,9 @@ pub struct State {
     pub windows: Vec<Window>,
     pub popups: PopupManager,
     drag: Option<Drag>,
+    /// When the screen has shown something new, and the number of the picture in the
+    /// window in front, while somebody wants to know.
+    seen: Option<Vec<(u64, Option<u32>)>>,
 }
 
 impl State {
@@ -145,6 +152,7 @@ impl State {
             windows: Vec::new(),
             popups: PopupManager::default(),
             drag: None,
+            seen: None,
         })
     }
 
@@ -603,8 +611,14 @@ impl State {
 
     // ---- What it looks like ----
 
-    /// Lets every app that shows something draw its next picture.
+    /// Shows what is there, and lets every app that shows something draw its next picture.
     pub fn draw_again(&mut self) {
+        let number = self.windows.last().map(|window| number(window.surface()));
+        if let Some(seen) = &mut self.seen {
+            let time = SystemTime::now().duration_since(UNIX_EPOCH);
+            let time = time.map_or(0, |time| time.as_nanos() as u64);
+            seen.push((time, number.flatten()));
+        }
         let time = self.started.elapsed();
         for (surface, _) in self.shown() {
             let output = self.output.clone();
@@ -667,6 +681,11 @@ impl State {
             ("button", &[code, down]) => self.button(code as u32, down != 0.0),
             ("key", &[code, down]) => self.key(code as u32, down != 0.0),
             ("windows", []) => answer = self.windows_as_json(),
+            ("watch", []) => {
+                let seen = self.seen.replace(Vec::new());
+                answer = serde_json::json!(seen).to_string().into_bytes();
+                answer.push(b'\n');
+            }
             ("picture", []) => {
                 let size = self.screen().size;
                 answer = format!("{} {}\n", size.w, size.h).into_bytes();
@@ -724,6 +743,28 @@ impl State {
         }
         format!("{}\n", serde_json::Value::from(all)).into_bytes()
     }
+}
+
+/// The number that is written in the picture of a window, if there is one.
+fn number(surface: &WlSurface) -> Option<u32> {
+    let buffer = with_renderer_surface_state(surface, |state| state.buffer().cloned())??;
+    let read = |memory: *const u8, length: usize, about: smithay::wayland::shm::BufferData| {
+        let middle = |cell: usize| {
+            let (x, y) = (cell * CELL + CELL / 2, CELL / 2);
+            let at = about.offset as usize + y * about.stride as usize + x * 4 + 1;
+            // SAFETY: it lies in the memory. The app may write there now, and then it is
+            // the old or the new one.
+            #[expect(unsafe_code)]
+            (at < length && x < about.width as usize).then(|| unsafe { *memory.add(at) } > 127)
+        };
+        if (middle(0)?, middle(1)?) != (true, false) {
+            return None;
+        }
+        (2..2 + BITS).try_fold(0, |number, cell| {
+            Some(number << 1 | u32::from(middle(cell)?))
+        })
+    };
+    with_buffer_contents(&buffer, read).ok()?
 }
 
 fn sides(edge: ResizeEdge) -> (bool, bool, bool, bool) {

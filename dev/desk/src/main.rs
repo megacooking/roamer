@@ -17,7 +17,7 @@ use std::{
     io::{BufRead, Write},
     sync::Arc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Context;
@@ -36,8 +36,8 @@ use smithay::{
 
 use crate::{handlers::ClientState, state::State};
 
-/// How often apps may draw.
-const FRAME: Duration = Duration::from_millis(16);
+/// How often the screen shows something new, and apps may draw.
+const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 fn main() -> anyhow::Result<()> {
     let mut arguments = std::env::args().skip(1);
@@ -75,9 +75,10 @@ fn main() -> anyhow::Result<()> {
         .map_err(|error| failed(&error))?;
     let timer = Timer::from_duration(FRAME);
     handle
-        .insert_source(timer, |_, (), state| {
+        .insert_source(timer, |due, (), state| {
             state.draw_again();
-            TimeoutAction::ToDuration(FRAME)
+            // A late one does not move those after it, but nothing is made up for.
+            TimeoutAction::ToInstant((due + FRAME).max(Instant::now()))
         })
         .map_err(|error| failed(&error))?;
 
