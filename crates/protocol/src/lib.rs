@@ -7,6 +7,7 @@
 //! - [`transport`]: QUIC settings that pin those certificates.
 //! - [`pairing`]: how a one-time code makes both sides trust each other.
 //! - [`video`]: how the host encodes video, as its owner has set it.
+//! - [`rate`]: how many pictures in a second a window gets.
 //! - [`rdp`]: the connection details of the one backend there is so far.
 
 pub mod files;
@@ -17,6 +18,7 @@ pub mod lanes;
 pub mod message;
 pub mod pairing;
 pub mod pipe;
+pub mod rate;
 pub mod rdp;
 pub mod stream;
 pub mod transport;
