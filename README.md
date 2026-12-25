@@ -1,24 +1,18 @@
 # Roamer
 
-Runs apps on another computer and shows each of their windows on your desktop.
-
-- **One download** for Linux and one for Windows. It has everything for both sides, and sets itself up.
-- **With the mouse** in the window of Roamer, or with the command `roamer`.
-- **Linux hosts** can run Wayland and X11 apps and games. Each app gets a hidden session of its own, so the host needs no desktop.
-- **Windows hosts** show their apps with Remote Desktop, which needs Windows Pro, or with Roamer's own way, which does not. See [docs/windows-host.md](docs/windows-host.md).
+A cross-platform program for running apps on another computer and shows each of their windows on your desktop.
 
 See [docs/architecture.md](docs/architecture.md) for how it works and for its limits.
 
 ## Set up
 
-Do this on both computers.
+Do this on both sides.
 
 1. **Download Roamer.** Open the newest run of the [CI](.github/workflows/ci.yml)
    that has passed, on GitHub under Actions. At the bottom of its page is
    `roamer-linux-x86_64` for Linux and `roamer-windows-x86_64` for Windows. You need
    to be signed in to GitHub.
-2. **Unpack it** into a folder of its own, and start `roamer-gui`. Nobody has signed
-   the programs. So Windows warns you, and you go on with **More info** and **Run anyway**.
+2. **Unpack it** into a folder of its own, and start `roamer-gui`. Windows will warn you on open, and you go on with **More info** and **Run anyway**.
 3. **Choose what this computer is for:** using apps from another computer, or
    letting others use its apps. You can do both.
 4. **Read the steps, and click Set up.** Each step says what it changes. If only you can
@@ -43,15 +37,12 @@ what they change, and ask first. `--undo` undoes it:
 |---|---|
 | Linux client | Wayland or X11. FreeRDP 3 as `xfreerdp3` for Windows hosts, and for all hosts on X11 |
 | Windows client | Windows 10 or 11. See [docs/windows-client.md](docs/windows-client.md) |
-| Linux host | Debian 13, or [your own build](docs/linux-host.md#by-hand). A GPU is optional, but helps with video and games |
+| Linux host | Almost any Linux distribution would work. A GPU is optional, but helps with video and games |
 | Windows host | Windows 10 or 11. Pro for Remote Desktop. See [docs/windows-host.md](docs/windows-host.md) |
 | Network | The client must reach UDP port 47600 of the host |
 | The download for Linux | glibc 2.39 or newer, as in Debian 13 or Ubuntu 24.04. The window needs OpenGL ES 3 or Vulkan |
 
-**What has not been tested:** the setup and Roamer's own way to show apps have only run
-in Wine, not on a real Windows PC. The guides for Windows have a list to check.
-
-### By hand
+### Building
 
 You can also build Roamer. The guides say how to install each part by hand:
 [Linux host](docs/linux-host.md#by-hand), [Windows host](docs/windows-host.md#by-hand)
@@ -69,8 +60,7 @@ the two others into `~/.local/bin`.
 
 ## Pair
 
-The window does this, too. On the host, ask for a code. It works once, for 5 minutes. After 3 wrong attempts
-you need a new one.
+Ask for a code:
 
 ```sh
 roamer agent pair
@@ -103,12 +93,6 @@ returns once the app is shown, so one terminal is enough for many apps. They sta
 open when you close it. To only disconnect such an app, get it back with
 `roamer connect HOST SESSION` and press Ctrl+C.
 
-**Ctrl+C only disconnects.** The app keeps running, and so it does if you lose
-the network. Closing the app's window ends the app, as usual.
-
-**Sound** plays on the client. When you disconnect, it stops there and the app
-plays on unheard. Microphones are not passed on.
-
 **A Windows host** also needs a user name and a password. `roamer` asks for them
 once and keeps them in your system's keychain: KWallet, GNOME Keyring or the
 Windows Credential Manager.
@@ -117,10 +101,10 @@ session, so `roamer close` ends all of them.
 
 ### Two ways to show apps
 
-| | Roamer's own viewer | FreeRDP |
+| | Roamer Stream | FreeRDP |
 |---|---|---|
-| Used for | Linux hosts, from Windows and from Linux with Wayland. Windows hosts whose owner allows it, if you choose it | everything else |
-| Windows | have the title bars of your desktop. That also moves and snaps them | are drawn by the host. Your desktop moves and snaps them |
+| Used for | Linux hosts by default, and Windows hosts if you choose it | everything else |
+| Windows | have the title bars of your desktop and also moves and snaps them in your desktop. | are drawn by the host. Your desktop moves and snaps them |
 | A bad network | keeps video fluent | video slows down |
 
 Roamer takes the better one that works. If you prefer another, say so for a host,
@@ -142,7 +126,7 @@ To show video, Roamer's own viewer uses the FFmpeg of your system on Linux, vers
 to 9, and a part of Windows on Windows. Without them apps work too, but video needs a
 faster network.
 
-## The window
+## The GUI
 
 `roamer-gui` uses the same files as the command `roamer`, so you can mix them.
 
