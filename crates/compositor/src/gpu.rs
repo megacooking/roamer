@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use smithay::{
     backend::{
         allocator::{
@@ -38,6 +38,8 @@ pub struct Gpu {
     luma: GlesTexProgram,
     color: GlesTexProgram,
     opacity: GlesTexProgram,
+    packed_luma: GlesTexProgram,
+    packed_color: GlesTexProgram,
 }
 
 /// The contents of a window.
@@ -46,6 +48,15 @@ pub struct Canvas {
     size: Size<i32, Logical>,
     /// Which tiles are opaque, one pixel for each.
     opacity: GlesTexture,
+    /// Only once somebody has read it as NV12.
+    packed: Option<Packed>,
+}
+
+/// The planes of NV12 on their way to the memory of the CPU. Not every GPU can read
+/// pictures of one byte, so here each pixel is four bytes of a row.
+struct Packed {
+    luma: GlesTexture,
+    color: GlesTexture,
 }
 
 /// Where the encoder reads a picture, as NV12.
@@ -53,6 +64,9 @@ pub struct Planes {
     luma: Dmabuf,
     color: Dmabuf,
 }
+
+/// The bytes of a pixel in [`Packed`].
+const PACK: i32 = 4;
 
 /// What goes around the main part of each shader. Smithay needs that comment.
 const SHADER: &str = "#version 100
@@ -79,6 +93,26 @@ const COLOR: &str = "void main() {
     float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
     vec2 parts = vec2((color.b - luma) / 1.8556, (color.r - luma) / 1.5748);
     gl_FragColor = vec4(parts + 128.0 / 255.0, 0.0, 1.0);
+}";
+// The bytes of a pixel are in the order blue, green, red and alpha.
+const PACKED_LUMA: &str = "uniform vec2 whole;
+float luma(float at) {
+    vec2 place = v_coords + vec2(at / whole.x, 0.0);
+    return dot(texture2D(tex, place).rgb, vec3(0.2126, 0.7152, 0.0722));
+}
+void main() {
+    gl_FragColor = vec4(luma(0.5), luma(-0.5), luma(-1.5), luma(1.5));
+}";
+const PACKED_COLOR: &str = "uniform vec2 whole;
+vec2 parts(float at) {
+    vec3 color = texture2D(tex, v_coords + vec2(at / whole.x, 0.0)).rgb;
+    float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    return vec2(color.b - luma, color.r - luma) / vec2(1.8556, 1.5748) + 128.0 / 255.0;
+}
+void main() {
+    vec2 left = parts(-1.0);
+    vec2 right = parts(1.0);
+    gl_FragColor = vec4(right.x, left.y, left.x, right.y);
 }";
 const OPACITY: &str = "uniform vec2 whole;
 uniform vec2 used;
@@ -120,6 +154,8 @@ impl Gpu {
             luma: compile(LUMA, &[])?,
             color: compile(COLOR, &[])?,
             opacity: compile(&OPACITY.replace("TILE", &tile), &sizes)?,
+            packed_luma: compile(PACKED_LUMA, &sizes[..1])?,
+            packed_color: compile(PACKED_COLOR, &sizes[..1])?,
             renderer,
         })
     }
@@ -153,6 +189,7 @@ impl Gpu {
         Ok(Canvas {
             texture: make((video.w, video.h))?,
             opacity: make(lossy::grid(size))?,
+            packed: None,
             size,
         })
     }
@@ -282,6 +319,94 @@ impl Gpu {
         done.wait().context("wait for the GPU")
     }
 
+    /// Copies the areas to the memory of the CPU, as NV12. `to` has the brightness and the
+    /// colors of the whole video, and how long their rows are. That is less than half of
+    /// what [`Self::read`] copies, and leaves nothing to convert.
+    pub fn read_planes(
+        &mut self,
+        canvas: &mut Canvas,
+        damage: &[Area],
+        (luma, color, strides): (&mut [u8], &mut [u8], [usize; 2]),
+    ) -> anyhow::Result<()> {
+        let whole = canvas.texture_size();
+        if !canvas.has_planes() {
+            bail!("the rows do not fit into pixels");
+        }
+        let packed = if let Some(packed) = &mut canvas.packed {
+            packed
+        } else {
+            let mut make = |height| {
+                let size = (whole.w / PACK, height).into();
+                self.renderer.create_buffer(Fourcc::Argb8888, size)
+            };
+            canvas.packed.insert(Packed {
+                luma: make(whole.h)?,
+                color: make(whole.h / 2)?,
+            })
+        };
+        let bounds = Rectangle::from_size((whole.w, whole.h).into());
+        let damage: Vec<_> = damage
+            .iter()
+            .filter_map(|area| area.intersection(bounds))
+            .collect();
+        #[expect(clippy::cast_precision_loss, reason = "windows are not that large")]
+        let uniform = Uniform::new("whole", (whole.w as f32, whole.h as f32));
+        let mut copies = Vec::with_capacity(2 * damage.len());
+        for (plane, shader, rows) in [
+            (&mut packed.luma, &self.packed_luma, 1),
+            (&mut packed.color, &self.packed_color, 2),
+        ] {
+            let areas = damage.iter().map(|area| {
+                let (start, end) = (area.loc, area.loc + area.size);
+                let start = (start.x / PACK, start.y / rows);
+                let end = ((end.x + PACK - 1) / PACK, (end.y + rows - 1) / rows);
+                Rectangle::from_extremities(start, end)
+            });
+            let areas: Vec<Rectangle<i32, Physical>> = areas.collect();
+            let place = Rectangle::from_size((whole.w / PACK, whole.h / rows).into());
+            let mut target = self.renderer.bind(plane)?;
+            let mut frame = self
+                .renderer
+                .render(&mut target, place.size, Transform::Normal)?;
+            frame.render_texture_from_to(
+                &canvas.texture,
+                Rectangle::from_size(whole).to_f64(),
+                place,
+                &areas,
+                &[place],
+                Transform::Normal,
+                1.0,
+                Some(shader),
+                std::slice::from_ref(&uniform),
+            )?;
+            let _ = frame.finish()?;
+            // All copies start before the first one is waited for.
+            for area in areas {
+                let region = Rectangle::new(
+                    (area.loc.x, area.loc.y).into(),
+                    (area.size.w, area.size.h).into(),
+                );
+                let copy = self
+                    .renderer
+                    .copy_framebuffer(&target, region, Fourcc::Argb8888)?;
+                copies.push((rows, area, copy));
+            }
+        }
+        for (rows, area, copy) in &copies {
+            let from = self.renderer.map_texture(copy)?;
+            let (to, stride) = match rows {
+                1 => (&mut *luma, strides[0]),
+                _ => (&mut *color, strides[1]),
+            };
+            let [x, y, width] = [area.loc.x * PACK, area.loc.y, area.size.w * PACK]
+                .map(|it| usize::try_from(it).unwrap_or(0));
+            for (row, from) in from.chunks_exact(width).enumerate() {
+                to[(y + row) * stride + x..][..width].copy_from_slice(from);
+            }
+        }
+        Ok(())
+    }
+
     /// Whether each tile of the canvas is opaque, row by row.
     pub fn opaque_tiles(&mut self, canvas: &mut Canvas) -> anyhow::Result<Vec<bool>> {
         let whole = canvas.texture_size();
@@ -356,6 +481,12 @@ impl Gpu {
 }
 
 impl Canvas {
+    /// Whether [`Gpu::read_planes`] works.
+    pub fn has_planes(&self) -> bool {
+        let size = self.texture_size();
+        size.w % PACK == 0 && size.h % 2 == 0
+    }
+
     fn texture_size(&self) -> Size<i32, smithay::utils::Buffer> {
         smithay::backend::renderer::Texture::size(&self.texture)
     }
@@ -395,4 +526,86 @@ fn physical(area: Area) -> Rectangle<i32, Physical> {
         (area.loc.x, area.loc.y).into(),
         (area.size.w, area.size.h).into(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use smithay::utils::Point;
+
+    use super::*;
+    use crate::{
+        pixels::{Image, Pixels},
+        video::{Encoder, Encoding, Shows, first_gpu},
+    };
+
+    #[test]
+    fn the_gpu_converts_as_the_cpu_does() {
+        let gpu = first_gpu().and_then(|path| Gpu::open(&path).ok());
+        let Some(mut gpu) = gpu else {
+            return println!("SKIPPED: there is no GPU");
+        };
+        let size = Size::<i32, Logical>::from((200, 150));
+        let video = Size::from((256, 192));
+        let (width, height) = (200_usize, 150_usize);
+        let pixel = |at: usize| {
+            let (x, y) = (at % width / 2, at / width / 2);
+            let part = |value: usize| value.to_le_bytes()[0];
+            [part(x * 2), part(y * 3), part(x + y), 255]
+        };
+        let image = Image {
+            width,
+            height,
+            bytes: (0..width * height).flat_map(pixel).collect(),
+        };
+        let whole = Rectangle::from_size(size);
+        let layer = Layer {
+            pixels: Pixels::Image(Arc::new(image)),
+            source: whole.to_f64(),
+            area: whole,
+            opaque: vec![whole],
+        };
+        let mut canvas = gpu.canvas(size, video).unwrap();
+        gpu.draw(&mut canvas, &[layer], &[whole])
+            .unwrap()
+            .wait()
+            .unwrap();
+        let everything = Rectangle::from_size(video);
+        let mut on_cpu = pixels::Canvas::default();
+        on_cpu.resize(size);
+        gpu.read(&mut canvas, &[whole], &mut on_cpu).unwrap();
+        let encoding = Encoding::on_cpu();
+        let make = || Encoder::suitable(&encoding, whole, video, Shows::Colors).unwrap();
+        let mut planes = Vec::new();
+        let mut encoders = [make(), make()];
+        encoders[0].encode(&on_cpu, &[whole]).unwrap();
+        for (number, area) in [
+            (0, None),
+            (1, Some(everything)),
+            // It is not at the edge of a pixel with four bytes.
+            (
+                1,
+                Some(Rectangle::new(Point::from((33, 21)), (50, 9).into())),
+            ),
+        ] {
+            let read = |luma: &mut [u8], colors: &mut [u8], strides: [usize; 2]| {
+                if let Some(area) = area {
+                    gpu.read_planes(&mut canvas, &[area], (luma, colors, strides))?;
+                }
+                let rows = luma.chunks(strides[0]).take(height);
+                let rows = rows.chain(colors.chunks(strides[1]).take(height / 2));
+                planes.push(rows.map(|row| row[..width].to_vec()).collect::<Vec<_>>());
+                Ok(())
+            };
+            encoders[number].encode_with(read).unwrap();
+        }
+        for rows in &planes[1..] {
+            for (row, (is, should)) in rows.iter().zip(&planes[0]).enumerate() {
+                for (at, (is, should)) in is.iter().zip(should).enumerate() {
+                    assert!(is.abs_diff(*should) <= 2, "{row}, {at}: {is} and {should}");
+                }
+            }
+        }
+    }
 }

@@ -865,6 +865,11 @@ impl Encoder {
         is_same(self.width, size.w) && is_same(self.height, size.h)
     }
 
+    /// It has not got any picture.
+    pub fn is_new(&self) -> bool {
+        self.count == 0
+    }
+
     /// Encodes the canvas. Only `damage` is new since the last time. Gives nothing if the
     /// encoder waits for more pictures.
     pub fn encode(
@@ -873,6 +878,17 @@ impl Encoder {
         damage: &[Rectangle<i32, Logical>],
     ) -> anyhow::Result<Video<Vec<u8>>> {
         self.convert(canvas, damage)?;
+        self.encode_picture()
+    }
+
+    /// Encodes the picture in the memory of the CPU after `write` has changed it. It gets
+    /// the brightness and the colors as NV12, and how long their rows are.
+    pub fn encode_with(
+        &mut self,
+        write: impl FnOnce(&mut [u8], &mut [u8], [usize; 2]) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Video<Vec<u8>>> {
+        let (luma, colors, strides) = self.planes()?;
+        write(luma, colors, strides)?;
         self.encode_picture()
     }
 

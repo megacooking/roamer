@@ -637,12 +637,19 @@ impl Window {
     ) -> anyhow::Result<(Vec<Video>, bool)> {
         if let Some((gpu, contents)) = gpu.zip(self.on_gpu.as_mut()) {
             if let [encoder] = &mut self.colors[..] {
+                // Otherwise anything could be beyond the window.
+                let all = vec![Rectangle::from_size(self.parts[0].1)];
                 let is_new = !encoder.is_shared();
                 if let Ok(planes) = encoder.shared() {
-                    // Otherwise anything could be beyond the window.
-                    let all = vec![Rectangle::from_size(self.parts[0].1)];
                     gpu.convert(contents, planes, if is_new { &all } else { damage })?;
                     return Ok((vec![encoder.encode_shared()?], false));
+                }
+                if contents.has_planes() {
+                    let damage = if encoder.is_new() { &all } else { damage };
+                    let video = encoder.encode_with(|luma, colors, strides| {
+                        gpu.read_planes(contents, damage, (luma, colors, strides))
+                    })?;
+                    return Ok((vec![video], false));
                 }
             }
             gpu.read(contents, damage, &mut self.canvas)?;
