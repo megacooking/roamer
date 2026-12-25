@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 use ironrdp_pdu::{
     geometry::ExclusiveRectangle,
     window::{
-        ShowState, WindowOrder, WindowOrderBody, WindowPoint, WindowSize, WindowState, WindowStyle,
-        WindowingOrder,
+        IconInfo, IconSource, ShowState, WindowIcon, WindowOrder, WindowOrderBody, WindowPoint,
+        WindowSize, WindowState, WindowStyle, WindowingOrder,
     },
 };
+use roamer_protocol::icon::Icon;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use crate::preview;
@@ -290,6 +291,50 @@ pub fn update(
     (order, retry)
 }
 
+/// The small icon and the large one. Nothing if the app has none, so that the client shows
+/// its own.
+pub fn icon(id: u32, icon: &Icon) -> Vec<WindowingOrder> {
+    let order = |(big, side)| {
+        let larger = icon.iter().find(|picture| picture.side() >= side);
+        let picture = larger.or(icon.last())?;
+        let side = usize::from(picture.side());
+        let pixels = picture.straight();
+        // Both go from the bottom to the top.
+        let rows = || pixels.chunks_exact(side * 4).rev();
+        // One bit for each pixel that nobody sees, and an even number of bytes in each row.
+        let mask = rows().flat_map(|row| {
+            let mut bits = vec![0_u8; side.div_ceil(16) * 2];
+            for (at, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+                bits[at / 8] |= u8::from(pixel[3] == 0) << (7 - at % 8);
+            }
+            bits
+        });
+        let info = IconInfo {
+            cache_entry: IconInfo::NO_CACHE_ENTRY,
+            cache_id: IconInfo::NO_CACHE_ID,
+            bpp: 32,
+            width: picture.side(),
+            height: picture.side(),
+            bits_mask: mask.collect(),
+            color_table: Vec::new(),
+            bits_color: rows().flatten().copied().collect(),
+        };
+        Some(WindowingOrder::Window(WindowOrder {
+            window_id: id,
+            is_new: false,
+            body: WindowOrderBody::Icon(WindowIcon {
+                big,
+                overlay: false,
+                icon: IconSource::Icon(info),
+            }),
+        }))
+    };
+    [(false, 16), (true, 48)]
+        .into_iter()
+        .filter_map(order)
+        .collect()
+}
+
 /// A new window that shows where a dragged one would go.
 pub fn preview(id: u32, area: Rectangle<i32, Logical>) -> WindowingOrder {
     // The visible parts count from the last two of these.
@@ -380,6 +425,8 @@ pub fn deleted(id: u32) -> WindowingOrder {
 
 #[cfg(test)]
 mod tests {
+    use roamer_protocol::icon::Picture;
+
     use super::*;
 
     fn shown(width: i32) -> Shown {
@@ -411,6 +458,38 @@ mod tests {
         time: Instant,
     ) -> (Option<WindowingOrder>, Option<Instant>) {
         super::update(id, told, now, time, true)
+    }
+
+    #[test]
+    fn an_icon_is_sent_upside_down_and_with_a_mask() {
+        let mut pixels = [0, 0, 128, 128].repeat(16 * 16);
+        pixels[..4].fill(0);
+        let small = Picture::new((16, 16), &pixels).unwrap();
+        let orders = icon(7, &[small].into());
+        let info = |order: &WindowingOrder| match order {
+            WindowingOrder::Window(WindowOrder {
+                window_id: 7,
+                body: WindowOrderBody::Icon(icon),
+                ..
+            }) => match &icon.icon {
+                IconSource::Icon(info) => (icon.big, info.clone()),
+                other @ IconSource::Cached(_) => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        let [(false, first), (true, second)] = [&orders[0], &orders[1]].map(info) else {
+            panic!("{orders:?}");
+        };
+        assert_eq!(first, second, "there is no larger one");
+        assert_eq!(
+            (first.width, first.height, first.bits_mask.len()),
+            (16, 16, 32)
+        );
+        // The first pixel is in the last row, and nobody sees it.
+        assert_eq!(first.bits_mask[28..], [0, 0, 0x80, 0]);
+        assert_eq!(first.bits_color[..4], [0, 0, 255, 128]);
+        assert_eq!(first.bits_color[15 * 16 * 4..][..4], [0; 4]);
+        assert!(icon(7, &Icon::default()).is_empty());
     }
 
     #[test]

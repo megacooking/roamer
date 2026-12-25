@@ -19,7 +19,7 @@ use smithay::{
 };
 use tracing::warn;
 
-use crate::{shown::Mode, state::State, window::Kind};
+use crate::{icons, shown::Mode, state::State, window::Kind};
 
 /// Starts Xwayland, and calls `ready` with the number of its display once apps
 /// can use it, or with nothing if there will be none.
@@ -62,6 +62,7 @@ pub fn start(
                 state.give_x11_a_pointer(&mut xwm);
                 state.xwm = Some(xwm);
                 state.clipboard_for_x11();
+                icons::connect(&state.icons, display_number);
                 tell(Some(display_number));
             }
             Err(error) => {
@@ -251,6 +252,7 @@ impl XwmHandler for State {
         };
         match property {
             WmWindowProperty::Title => window.title = title(&surface),
+            WmWindowProperty::Class => window.icon.is_old = true,
             WmWindowProperty::TransientFor => {
                 window.owner = owner.filter(|owner| *owner != id);
             }

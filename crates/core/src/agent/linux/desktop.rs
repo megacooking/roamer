@@ -21,6 +21,8 @@ pub struct Launcher {
     /// The program and its arguments. They never go through a shell.
     pub command: Vec<String>,
     pub directory: Option<PathBuf>,
+    /// A name or a path.
+    pub icon: Option<String>,
 }
 
 /// The directories to search, most important first.
@@ -96,6 +98,7 @@ fn read(id: &str, path: &Path, locales: &[String]) -> Option<Launcher> {
         },
         command,
         directory: entry.path().filter(|p| !p.is_empty()).map(PathBuf::from),
+        icon: entry.icon().map(str::to_owned),
     })
 }
 

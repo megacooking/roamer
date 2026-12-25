@@ -125,6 +125,13 @@ impl XdgShellHandler for State {
         }
     }
 
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        let id = self.window_of(surface.wl_surface());
+        if let Some(window) = id.and_then(|id| self.window_mut(id)) {
+            window.icon.is_old = true;
+        }
+    }
+
     fn parent_changed(&mut self, surface: ToplevelSurface) {
         let owner = surface.parent().and_then(|parent| self.window_of(&parent));
         let id = self.window_of(surface.wl_surface());

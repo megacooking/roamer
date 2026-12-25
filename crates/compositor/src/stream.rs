@@ -3,7 +3,7 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU32, Ordering},
     },
     time::{Duration, Instant},
@@ -12,6 +12,7 @@ use std::{
 use anyhow::{Context, bail};
 use ironrdp_server::{DesktopSize, DisplayUpdate};
 use roamer_protocol::{
+    icon::{self, Icon},
     lanes::{self, Message, read_message, write_message},
     stream::{self, Decodes, Edge, Hello, Picture, SOUND_RATE, ToClient, ToHost, Video},
 };
@@ -63,6 +64,7 @@ const WIDEST_FRAME: i32 = 200;
 pub struct Out {
     messages: mpsc::UnboundedSender<Message>,
     counts: Arc<Counts>,
+    icons: Arc<Mutex<icon::Writer>>,
     frames: bool,
     places: bool,
     /// See [`Hello::decoders`].
@@ -130,6 +132,11 @@ impl Out {
             message = vec![0];
         }
         self.send(stream::CLIPBOARD, message);
+    }
+
+    pub fn icon(&self, window: u32, icon: &Icon) {
+        let mut icons = self.icons.lock().unwrap_or_else(PoisonError::into_inner);
+        self.send(stream::ICON, icons.write(window, icon));
     }
 
     pub fn pointer(&self, update: &DisplayUpdate) {
@@ -209,6 +216,7 @@ pub async fn serve(
     let out = Out {
         messages,
         counts: Arc::default(),
+        icons: Arc::default(),
         frames: hello.frames,
         places: !screens.is_empty(),
         decoders: hello.decoders.clone().into(),

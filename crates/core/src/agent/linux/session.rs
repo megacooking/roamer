@@ -105,6 +105,8 @@ struct Processes {
     marks: Marks,
     /// The number of the X11 display, for example `:1`. Empty if there is none.
     display: String,
+    /// The compositor is a client of its Xwayland, too. Those do not keep a session.
+    own_clients: usize,
     /// Something here encodes video.
     can_stream: bool,
     // Fields are dropped in this order, so the directory goes last.
@@ -131,11 +133,13 @@ impl Running {
         let listener = UnixListener::bind(&rdp_socket).map_err(failed("open a socket"))?;
         let certificate = write_certificate(&path)?;
         let pipe = sound::make_pipe(&path).map_err(failed("make a pipe for the sound"))?;
-        let mut compositor = start_compositor(options, chosen, &path, &pipe, listener.into())?;
+        let mut compositor =
+            start_compositor(options, chosen, &launcher, &path, &pipe, listener.into())?;
         let ready = compositor.stdout.take().expect("it is piped");
         let mut processes = Processes {
             marks: Marks::new(&id, &path),
             display: String::new(),
+            own_clients: 0,
             can_stream: true,
             app: None,
             sound: None,
@@ -247,6 +251,7 @@ impl Processes {
         ready: ChildStdout,
     ) -> Result<(), BackendError> {
         self.wait_for_compositor(ready).await?;
+        self.own_clients = clients(self.path(), &self.display);
         let environment = self.environment(options);
         self.start_bus(&environment).await?;
         match Sound::start(self.path(), pipe, &environment).await {
@@ -365,12 +370,9 @@ impl Processes {
     }
 
     async fn run_until(&mut self, mut state: watch::Receiver<State>) {
-        let app = app_ended(
-            self.app.as_mut(),
-            &self.marks,
-            &self.directory.0,
-            &self.display,
-        );
+        let app = app_ended(self.app.as_mut(), &self.marks, || {
+            clients(&self.directory.0, &self.display) > self.own_clients
+        });
         tokio::select! {
             status = self.compositor.wait() => {
                 warn!(status = %show(status), "the compositor ended by itself");
@@ -438,7 +440,7 @@ impl Marks {
 ///
 /// It can also hand over to a D-Bus service, as gnome-terminal does. Then the
 /// session lasts as long as anything is connected to its displays.
-async fn app_ended(app: Option<&mut Child>, marks: &Marks, directory: &Path, display: &str) {
+async fn app_ended(app: Option<&mut Child>, marks: &Marks, has_clients: impl Fn() -> bool) {
     const CHECK: Duration = Duration::from_secs(1);
     let started = Instant::now();
     if let Some(app) = app {
@@ -448,25 +450,30 @@ async fn app_ended(app: Option<&mut Child>, marks: &Marks, directory: &Path, dis
         sleep(CHECK).await;
     }
     if started.elapsed() < HAND_OVER {
-        let wayland = directory.join(WAYLAND_SOCKET);
-        let x11 = format!("/tmp/.X11-unix/X{}", display.trim_start_matches(':'));
-        while fs::read_to_string("/proc/net/unix")
-            .is_ok_and(|sockets| has_clients(&sockets, &[&wayland.to_string_lossy(), &x11]))
-        {
+        while has_clients() {
             sleep(CHECK).await;
         }
     }
 }
 
+/// How many connections the displays of a session have.
+fn clients(directory: &Path, display: &str) -> usize {
+    let wayland = directory.join(WAYLAND_SOCKET);
+    let x11 = format!("/tmp/.X11-unix/X{}", display.trim_start_matches(':'));
+    let sockets = fs::read_to_string("/proc/net/unix").unwrap_or_default();
+    count_clients(&sockets, &[&wayland.to_string_lossy(), &x11])
+}
+
 /// Reads `/proc/net/unix`. A connection has the state 03, and only the
 /// server's end of it has a path.
-fn has_clients(sockets: &str, paths: &[&str]) -> bool {
-    sockets.lines().any(|line| {
+fn count_clients(sockets: &str, paths: &[&str]) -> usize {
+    let is_client = |line: &&str| {
         let mut fields = line.split_whitespace();
         let connected = fields.nth(5) == Some("03");
         let path = fields.nth(1).unwrap_or_default();
         connected && paths.contains(&path.trim_start_matches('@'))
-    })
+    };
+    sockets.lines().filter(is_client).count()
 }
 
 fn show(status: io::Result<ExitStatus>) -> String {
@@ -505,6 +512,7 @@ fn write_certificate(directory: &Path) -> Result<Fingerprint, BackendError> {
 fn start_compositor(
     options: &Options,
     chosen: &Chosen,
+    launcher: &Launcher,
     directory: &Path,
     sound: &Path,
     listener: OwnedFd,
@@ -524,6 +532,7 @@ fn start_compositor(
         .arg(directory.join("rdp.key"))
         .arg("--sound")
         .arg(sound)
+        .args(launcher.icon.as_ref().map(|icon| format!("--icon={icon}")))
         .args(["--snapping", chosen.snapping.name()])
         .args((chosen.encoder.as_ref()).map(|encoder| format!("--encoder={encoder}")))
         .args(["--encoder-settings", &chosen.encoder_settings.to_argument()])
@@ -597,11 +606,14 @@ mod tests {
         let row =
             |state, path| format!("{head}0: 00000003 00000000 00000000 0001 {state} 7 {path}\n");
         let paths = ["/run/s1/wayland-0", "/tmp/.X11-unix/X1"];
-        assert!(has_clients(&row("03", "/run/s1/wayland-0"), &paths));
-        assert!(has_clients(&row("03", "@/tmp/.X11-unix/X1"), &paths));
-        assert!(!has_clients(&row("01", "/run/s1/wayland-0"), &paths));
-        assert!(!has_clients(&row("03", "/tmp/.X11-unix/X12"), &paths));
-        assert!(!has_clients(&row("03", ""), &paths));
+        let count = |state, path| count_clients(&row(state, path), &paths);
+        assert_eq!(count("03", "/run/s1/wayland-0"), 1);
+        assert_eq!(count("03", "@/tmp/.X11-unix/X1"), 1);
+        assert_eq!(count("01", "/run/s1/wayland-0"), 0);
+        assert_eq!(count("03", "/tmp/.X11-unix/X12"), 0);
+        assert_eq!(count("03", ""), 0);
+        let both = row("03", paths[0]) + &row("03", paths[1]);
+        assert_eq!(count_clients(&both, &paths), 2);
     }
 
     #[test]

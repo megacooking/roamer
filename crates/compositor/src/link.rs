@@ -8,7 +8,7 @@ use ironrdp_egfx::pdu::{Avc420Region, PixelFormat};
 use ironrdp_rail::RailPdu;
 use ironrdp_server::DisplayUpdate;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
-use roamer_protocol::stream::ToClient;
+use roamer_protocol::{icon::Icon, stream::ToClient};
 use smithay::utils::{Logical, Point, Rectangle, Size};
 use tracing::warn;
 
@@ -70,6 +70,13 @@ impl Link {
         match self {
             Self::Rdp(link) => link.windows(vec![shown::deleted(window)]),
             Self::Stream(out) => out.tell(&ToClient::Gone(window)),
+        }
+    }
+
+    pub fn icon(&self, window: u32, icon: &Icon) {
+        match self {
+            Self::Rdp(link) => link.windows(shown::icon(window, icon)),
+            Self::Stream(out) => out.icon(window, icon),
         }
     }
 

@@ -34,6 +34,7 @@ use tracing::warn;
 
 use crate::{
     focus::Focus,
+    icons::WindowIcon,
     pace::Pace,
     pixels::{Layer, Pixels},
     present::Frame,
@@ -78,6 +79,7 @@ pub struct Window {
     /// The mode is what it comes back to.
     pub minimized: bool,
     pub title: String,
+    pub icon: WindowIcon,
     /// It has the keyboard, or one of its menus has.
     active: bool,
     /// What the pointer is on in our title bar.
@@ -133,6 +135,7 @@ impl Window {
             mode: Mode::Normal,
             minimized: false,
             title: String::new(),
+            icon: WindowIcon::default(),
             active: false,
             hover: None,
             snapped: None,
@@ -337,6 +340,7 @@ impl Window {
     pub fn forget(&mut self) {
         self.told = None;
         self.viewer_knows = None;
+        self.icon.is_told = false;
         self.presented.clear();
         self.presented_bar = None;
         self.changed = true;

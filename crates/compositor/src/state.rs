@@ -36,7 +36,7 @@ use smithay::{
         },
         wayland_server::{
             Client, DisplayHandle, Resource,
-            backend::{ClientData, ClientId, DisconnectReason},
+            backend::{ClientData, ClientId, DisconnectReason, GlobalId},
             protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
         },
     },
@@ -80,6 +80,7 @@ use crate::{
     cursor::Cursor,
     drag::{Drag, Preview, Resize, Snapping},
     focus::Focus,
+    icons::{self, ToIcons},
     keys,
     link::Link,
     play::Play,
@@ -128,6 +129,7 @@ pub struct State {
         PointerConstraintsState,
         RelativePointerManagerState,
         XWaylandKeyboardGrabState,
+        GlobalId,
     ),
     pub keyboard: KeyboardHandle<Self>,
     pub pointer: PointerHandle<Self>,
@@ -168,6 +170,7 @@ pub struct State {
     pub waits: Vec<Wait>,
     pub xwayland_shell: XWaylandShellState,
     pub presenter: mpsc::Sender<ToPresenter>,
+    pub icons: mpsc::Sender<ToIcons>,
     wake: Option<(Instant, RegistrationToken)>,
     pub play: Play,
     pub clipboard: Clipboard,
@@ -231,6 +234,7 @@ impl State {
         stop: LoopSignal,
         display: DisplayHandle,
         presenter: mpsc::Sender<ToPresenter>,
+        icons: mpsc::Sender<ToIcons>,
         max_fps: Option<u32>,
         snapping: Snapping,
     ) -> anyhow::Result<Self> {
@@ -273,6 +277,7 @@ impl State {
                 PointerConstraintsState::new::<Self>(&display),
                 RelativePointerManagerState::new::<Self>(&display),
                 XWaylandKeyboardGrabState::new::<Self>(&display),
+                icons::offer(&display),
             ),
             display,
             keyboard,
@@ -300,6 +305,7 @@ impl State {
             sync_device: None,
             waits: Vec::new(),
             presenter,
+            icons,
             wake: None,
             flushed: Instant::now(),
             play: Play::default(),
@@ -964,6 +970,9 @@ impl State {
             Some(Link::Rdp(link)) => link.windows(orders),
             Some(Link::Stream(out)) => self.tell_viewer(&out),
             None => {}
+        }
+        if let Some(at) = self.show_icons(now) {
+            later(at);
         }
         if let Some(at) = self.hand_over(now) {
             later(at);

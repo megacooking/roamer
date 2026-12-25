@@ -12,6 +12,7 @@ mod flow;
 mod focus;
 mod gpu;
 mod hand;
+mod icons;
 mod input;
 mod keys;
 mod link;
@@ -132,6 +133,9 @@ struct Arguments {
     /// On a Wayland desktop, Roamer's own viewer always leaves that to the desktop
     #[arg(long, default_value = "client")]
     snapping: Snapping,
+    /// The icon of the app that is started, as in its desktop entry. For windows that have none
+    #[arg(long)]
+    icon: Option<String>,
     /// A named pipe with the sound of the session: 44100 Hz, 16 bits, two channels
     #[arg(long)]
     sound: Option<PathBuf>,
@@ -212,11 +216,22 @@ fn main() -> anyhow::Result<()> {
         })
         .map_err(|error| insert_failed(&error))?;
 
+    let (to_main, found) = channel::channel();
+    let icons = icons::start(arguments.icon, to_main).context("start looking for icons")?;
+    handle
+        .insert_source(found, |event, (), state| {
+            if let Event::Msg(message) = event {
+                state.icon_message(message);
+            }
+        })
+        .map_err(|error| insert_failed(&error))?;
+
     let mut state = State::new(
         handle.clone(),
         events.get_signal(),
         display.handle(),
         presenter.clone(),
+        icons,
         arguments.max_fps,
         arguments.snapping,
     )?;
