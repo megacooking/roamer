@@ -203,6 +203,28 @@ time.sleep(1)
 shot("4-wider")
 passed("a window is resized at its edge")
 
+if not WINDOWS:
+    # The screen of the client is larger than that of the PC. The picture stays black here,
+    # because Wine gives none of a window that leaves the screen.
+    _, left, top, width, height = wide
+    for time_of in ("first", "second"):
+        screen.click(left + width - 48, top + 15)
+        screen.wait_for(lambda one: screen.shape() == (1400, 900), f"Notepad is maximized for the {time_of} time")
+        # This place would be below the end of the PC's screen.
+        screen.click(1200, 850)
+        screen.keys("Control_L+a")
+        screen.type(f"for the {time_of} time")
+        screen.keys("Control_L+a")
+        screen.keys("Control_L+c")
+        time.sleep(1)
+        assert pasted() == f"for the {time_of} time", pasted()
+        shot(f"4-maximized-{time_of}")
+        screen.click(1400 - 48, 15)
+        free = screen.wait_for(lambda one: one[0][3] < 1000, "Notepad has its size again")[0]
+        assert free == wide, (free, wide)
+        assert screen.shape() == (width, height), (screen.shape(), wide)
+    passed("a maximized window is as large as the client's screen, and then as before")
+
 app.end(signal.SIGINT if not WINDOWS else signal.SIGKILL)
 screen.wait_for(lambda one: not one, "nothing shows")
 running = session()

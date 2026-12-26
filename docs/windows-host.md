@@ -299,6 +299,18 @@ Turn on **Without a password** in the setup, click **Set up**, and run
     same icon as on the PC**, sharp and without a dark edge. Open a web app or a second
     profile of the browser, if its icon differs. **The client shows that one within a
     second.** Apps from the Microsoft Store may have a generic icon: note which ones.
+19. Maximize a browser with its own button, and Notepad with that of the client's desktop, each
+    twice. **They fill the screen of the client up to its own panel, with no gap where the
+    taskbar of the PC is**, and get their old size back. Click something at the lower end of
+    the maximized window. **It reacts.**
+20. Press F11 in the browser, wait for its note to go away, and press F11 again. Then rest the
+    pointer on a button until its tooltip shows. **The pictures of all windows go on.** If one
+    stands still, look for `Windows does not give a picture of a window` in the agent's log.
+21. Drag the left, right and lower edge of the browser, and make it as small as it gets. **The
+    pointer changes at the edges, and the window follows.**
+22. Show Character Map. **It has no strips around it.** Minimize the browser with its own
+    button and bring it back. **It never gets a second title bar.**
+23. Publish Windows PowerShell and show it. **Its window comes.** Unpublish it afterwards.
 
 ### With Remote Desktop
 

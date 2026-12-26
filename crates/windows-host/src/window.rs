@@ -13,11 +13,13 @@ use windows::{
             Gdi::{
                 BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
                 DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetMonitorInfoW, HBITMAP, HDC,
-                HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, SelectObject,
+                HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+                MonitorFromWindow, SelectObject,
             },
         },
         Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
         UI::{
+            HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
             Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput},
             WindowsAndMessaging::*,
         },
@@ -32,8 +34,10 @@ use crate::{
 
 /// Also takes what an app draws with the GPU. It is not in the metadata of Windows' API.
 const WITH_GPU: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT);
-/// The most that the viewer takes.
+/// The most that the viewer takes, and that it can ask for.
 const LARGEST: i32 = 8192;
+/// How wide the edge of a picture is that leads to the border of its window.
+const EDGE: i32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rectangle {
@@ -135,16 +139,19 @@ fn describe(window: HWND, client_draws_bars: bool) -> Option<Found> {
         let framed = bar.is_some_and(|bar| info.rcClient.top >= bar.bottom);
         let inside = match bar {
             // The menu bar and the scroll bars belong to the window.
-            Some(bar) if framed => RECT {
-                left: info.rcWindow.left + info.cxWindowBorders as i32,
-                top: if client_draws_bars {
-                    bar.bottom
-                } else {
-                    bar.top
-                },
-                right: info.rcWindow.right - info.cxWindowBorders as i32,
-                bottom: info.rcWindow.bottom - info.cyWindowBorders as i32,
-            },
+            Some(bar) if framed => {
+                let more = padding(window, &info);
+                RECT {
+                    left: info.rcWindow.left + info.cxWindowBorders as i32 + more,
+                    top: if client_draws_bars {
+                        bar.bottom + more
+                    } else {
+                        bar.top
+                    },
+                    right: info.rcWindow.right - info.cxWindowBorders as i32 - more,
+                    bottom: info.rcWindow.bottom - info.cyWindowBorders as i32 - more,
+                }
+            }
             _ if popup => info.rcWindow,
             _ => info.rcClient,
         };
@@ -177,6 +184,51 @@ fn describe(window: HWND, client_draws_bars: bool) -> Option<Found> {
     }
 }
 
+/// How much wider the borders are than Windows says. It leaves out this part for windows
+/// whose size the user cannot change, such as dialogs.
+fn padding(window: HWND, info: &WINDOWINFO) -> i32 {
+    // SAFETY: takes no pointers.
+    let padding = unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, GetDpiForWindow(window)) };
+    let left = info.rcClient.left - info.rcWindow.left - info.cxWindowBorders as i32;
+    if left >= padding { padding } else { 0 }
+}
+
+/// The smallest size that a window can get, with its borders. Nothing if it does not answer.
+pub fn smallest(window: HWND) -> Option<(i32, i32)> {
+    const AT_MOST: u32 = 100;
+    // SAFETY: takes no pointers.
+    let usual = |width, height| unsafe {
+        let dpi = GetDpiForWindow(window);
+        POINT {
+            x: GetSystemMetricsForDpi(width, dpi),
+            y: GetSystemMetricsForDpi(height, dpi),
+        }
+    };
+    // As when Windows itself asks. The app only changes what it wants to have otherwise.
+    let mut info = MINMAXINFO {
+        ptMaxSize: usual(SM_CXMAXIMIZED, SM_CYMAXIMIZED),
+        ptMinTrackSize: usual(SM_CXMINTRACK, SM_CYMINTRACK),
+        ptMaxTrackSize: usual(SM_CXMAXTRACK, SM_CYMAXTRACK),
+        ..MINMAXINFO::default()
+    };
+    // SAFETY: Windows copies the structure to the app and back.
+    let done = unsafe {
+        let into = LPARAM((&raw mut info) as isize);
+        let how = SMTO_ABORTIFHUNG;
+        SendMessageTimeoutW(
+            window,
+            WM_GETMINMAXINFO,
+            WPARAM(0),
+            into,
+            how,
+            AT_MOST,
+            None,
+        )
+    };
+    let POINT { x, y } = info.ptMinTrackSize;
+    (done.0 != 0 && x > 0 && y > 0).then_some((x, y))
+}
+
 /// Windows hides windows of other desktops and of sleeping apps like that.
 fn is_cloaked(window: HWND) -> bool {
     let mut cloaked = 0_u32;
@@ -190,16 +242,26 @@ fn is_cloaked(window: HWND) -> bool {
 
 /// The screen that has the most of a window.
 fn screen_around(window: HWND) -> Rectangle {
+    // SAFETY: takes no pointers.
+    let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
+    about(monitor).rcMonitor.into()
+}
+
+/// What the taskbar leaves free on the screen that is nearest to a point.
+pub fn room_around((x, y): (i32, i32)) -> Rectangle {
+    // SAFETY: takes no pointers.
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    about(monitor).rcWork.into()
+}
+
+fn about(monitor: HMONITOR) -> MONITORINFO {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..MONITORINFO::default()
     };
     // SAFETY: the structure is as large as it says.
-    unsafe {
-        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-        let _ = GetMonitorInfoW(monitor, &mut info);
-    }
-    info.rcMonitor.into()
+    let _ = unsafe { GetMonitorInfoW(monitor, &mut info) };
+    info
 }
 
 fn title_bar(window: HWND) -> Option<RECT> {
@@ -338,7 +400,16 @@ impl Found {
     /// Gives the inside another place or size.
     pub fn place(&self, inside: Rectangle) {
         let (outside, old) = (self.outside, self.inside);
-        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        let width = inside.width + outside.width - old.width;
+        let height = inside.height + outside.height - old.height;
+        let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        let screen = screen();
+        // Windows and many apps, such as all browsers with Chromium, make a maximized window
+        // as large as this screen without its taskbar, and no window larger than all screens.
+        // But it is the screen of the client that counts. Without this message, they cannot.
+        if self.mode == Mode::Maximized || width > screen.width || height > screen.height {
+            flags |= SWP_NOSENDCHANGING;
+        }
         // SAFETY: takes no pointers. If the window is gone, it fails.
         let _ = unsafe {
             SetWindowPos(
@@ -346,11 +417,54 @@ impl Found {
                 None,
                 inside.x - (old.x - outside.x),
                 inside.y - (old.y - outside.y),
-                inside.width + outside.width - old.width,
-                inside.height + outside.height - old.height,
+                width,
+                height,
                 flags,
             )
         };
+    }
+
+    /// Gives the inside another size. The client may say any number.
+    pub fn set_size(&self, (width, height): (i32, i32)) {
+        self.place(Rectangle {
+            width: width.clamp(1, LARGEST),
+            height: height.clamp(1, LARGEST),
+            ..self.inside
+        });
+    }
+
+    /// The smallest inside, if the whole window cannot get smaller than this.
+    pub fn smallest_inside(&self, (width, height): (i32, i32)) -> (i32, i32) {
+        let (outside, inside) = (self.outside, self.inside);
+        let width = width - (outside.width - inside.width);
+        let height = height - (outside.height - inside.height);
+        (width.max(1), height.max(1))
+    }
+
+    /// Where the pointer goes for a place in the window. The user changes the size of a
+    /// window at borders that Windows does not draw, so they are not in the picture. If the
+    /// client's desktop has no borders for it either, the edges of the picture lead there.
+    pub fn onto_borders(&self, (x, y): (i32, i32)) -> (i32, i32) {
+        if self.framed || self.popup || self.fixed || self.mode != Mode::Normal {
+            return (x, y);
+        }
+        let (outside, inside) = (self.outside, self.inside);
+        let along = |at: i32, (start, length): (i32, i32), (first, all): (i32, i32)| {
+            let (end, last) = (start + length - 1, first + all - 1);
+            // The middle of the border.
+            let (before, after) = ((start - first) / 2, (last - end) / 2);
+            if at < start + EDGE && before > 0 {
+                start - before
+            } else if at > end - EDGE && after > 0 {
+                end + after
+            } else {
+                at
+            }
+        };
+        (
+            along(x, (inside.x, inside.width), (outside.x, outside.width)),
+            along(y, (inside.y, inside.height), (outside.y, outside.height)),
+        )
     }
 
     pub fn set_mode(&self, mode: Mode) {
@@ -512,8 +626,9 @@ mod tests {
         Win32::{
             Foundation::{COLORREF, LRESULT},
             Graphics::Gdi::{CreateSolidBrush, UpdateWindow},
+            System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
         },
-        core::w,
+        core::{s, w},
     };
 
     use super::*;
@@ -603,6 +718,121 @@ mod tests {
         let other: Vec<_> = other.collect();
         let (count, first, last) = (other.len(), other.first(), other.last());
         assert_eq!(count, 0, "wrong edges, from {first:?} to {last:?}");
+    }
+
+    /// Keeps a maximized window as large as this screen without the taskbar, as Chromium does.
+    unsafe extern "system" fn stubborn(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: with this message, Windows gives this structure. The rest goes back to
+        // Windows as it came.
+        unsafe {
+            if message == WM_WINDOWPOSCHANGING && IsZoomed(window).as_bool() {
+                (*(lparam.0 as *mut WINDOWPOS)).flags |= SWP_NOSIZE | SWP_NOMOVE;
+            }
+            DefWindowProcW(window, message, wparam, lparam)
+        }
+    }
+
+    #[test]
+    fn a_maximized_window_can_be_as_large_as_the_screen_of_the_client() {
+        // SAFETY: the class and its procedure live as long as the program.
+        let created = unsafe {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(stubborn),
+                hbrBackground: CreateSolidBrush(COLORREF(0x20_40_C0)),
+                lpszClassName: w!("RoamerStubborn"),
+                ..WNDCLASSW::default()
+            };
+            assert_ne!(RegisterClassW(&class), 0);
+            let (more, name) = (WINDOW_EX_STYLE(0), w!("RoamerStubborn"));
+            let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+            CreateWindowExW(
+                more, name, None, style, 40, 50, 400, 300, None, None, None, None,
+            )
+        };
+        let Ok(window) = created else {
+            return println!("there is no screen here");
+        };
+        let look = || describe(window, true).unwrap();
+        let free = look();
+        let smallest = free.smallest_inside(smallest(window).expect("an answer"));
+        assert!(
+            smallest.0 > 1 && smallest.0 < free.inside.width,
+            "{smallest:?}"
+        );
+        // SAFETY: takes no pointers.
+        let _ = unsafe { ShowWindow(window, SW_MAXIMIZE) };
+        let screen = screen();
+        // Its pictures of windows that leave the screen are black.
+        // SAFETY: the library is always there, and both names end with a zero.
+        let is_wine = unsafe {
+            let library = GetModuleHandleW(w!("ntdll.dll")).unwrap();
+            GetProcAddress(library, s!("wine_get_version")).is_some()
+        };
+        for size in [(screen.width, screen.height), (screen.width + 500, 200)] {
+            look().set_size(size);
+            let now = look();
+            assert_eq!((now.inside.width, now.inside.height), size);
+            assert_eq!(now.mode, Mode::Maximized);
+            if is_wine {
+                continue;
+            }
+            // Also what is beyond the end of this screen has to be in the picture.
+            // SAFETY: takes no pointers.
+            let _ = unsafe { UpdateWindow(window) };
+            let frame = Lens::default().take(&now.target()).expect("a picture");
+            let pixels = frame.pixels.as_chunks::<BYTES>().0;
+            let right = [0x20, 0x40, 0xC0, 255];
+            let wrong = pixels.iter().position(|pixel| *pixel != right);
+            let wrong = wrong.map(|at| (at % frame.width, at / frame.width, pixels[at]));
+            assert_eq!(wrong, None, "of {size:?}");
+        }
+        // SAFETY: takes no pointers.
+        let _ = unsafe { ShowWindow(window, SW_RESTORE) };
+        assert_eq!(look().inside, free.inside);
+        // SAFETY: takes no pointers.
+        unsafe { DestroyWindow(window) }.unwrap();
+    }
+
+    #[test]
+    fn the_edges_of_a_picture_lead_to_the_borders() {
+        let area = |x, y, width, height| Rectangle {
+            x,
+            y,
+            width,
+            height,
+        };
+        let mut found = Found {
+            window: HWND::default(),
+            process: 0,
+            owner: None,
+            popup: false,
+            framed: false,
+            title: String::new(),
+            mode: Mode::Normal,
+            minimized: false,
+            fixed: false,
+            // As Edge has it. There is no border at the top.
+            outside: area(100, 100, 416, 308),
+            inside: area(108, 100, 400, 300),
+        };
+        for (from, to) in [
+            ((108, 200), (104, 200)),
+            ((112, 200), (112, 200)),
+            ((507, 399), (511, 403)),
+            ((503, 395), (503, 395)),
+            ((300, 100), (300, 100)),
+        ] {
+            assert_eq!(found.onto_borders(from), to, "{from:?}");
+        }
+        found.mode = Mode::Maximized;
+        assert_eq!(found.onto_borders((108, 200)), (108, 200));
+        (found.mode, found.framed) = (Mode::Normal, true);
+        assert_eq!(found.onto_borders((108, 200)), (108, 200));
     }
 
     unsafe extern "system" fn bar(

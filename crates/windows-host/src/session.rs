@@ -66,12 +66,16 @@ const PASTING: Duration = Duration::from_secs(5);
 /// How far the pointer moves before it is a drag, as Windows has it.
 const DRAG: f64 = 4.0;
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
-/// The largest window that a client can ask for.
-const LARGEST: i32 = 8192;
+/// How long a window may take to be maximized, or not to be any more.
+const CHANGING: Duration = Duration::from_secs(2);
 
 struct Shown {
     found: Found,
     told: Option<stream::Window>,
+    /// The smallest that the whole window can get, once that is known.
+    smallest: Option<(i32, i32)>,
+    /// What the client wants, until the window has the mode for it.
+    wanted: Option<(stream::Size, Instant)>,
 }
 
 /// The user has pressed the button in a title bar that the app has drawn.
@@ -321,11 +325,39 @@ impl Session {
             });
             let old = self.windows.remove(&id);
             if let Some(old) = old.as_ref().filter(|_| found.minimized) {
-                // Windows puts it somewhere else meanwhile.
+                // Windows puts it somewhere else meanwhile, and says less about it.
                 (found.inside, found.outside) = (old.found.inside, old.found.outside);
+                (found.framed, found.mode) = (old.found.framed, old.found.mode);
             }
-            let told = old.and_then(|old| old.told);
-            windows.insert(id, Shown { found, told });
+            let (told, mut smallest, mut wanted) = match old {
+                Some(old) => {
+                    // The borders change with the mode, so the size has to wait for them.
+                    let is_still = (old.found.mode, old.found.outside, old.found.inside)
+                        == (found.mode, found.outside, found.inside);
+                    let wanted = old.wanted.filter(|(wanted, since)| {
+                        let is_ready = is_still && found.mode == wanted.mode && !found.minimized;
+                        if is_ready {
+                            found.set_size(wanted.size);
+                        }
+                        !is_ready && since.elapsed() < CHANGING
+                    });
+                    (old.told, old.smallest, wanted)
+                }
+                None => (None, None, None),
+            };
+            if found.minimized {
+                wanted = None;
+            } else if smallest.is_none() && !found.popup && !found.fixed {
+                // An app that does not answer is not asked again.
+                smallest = Some(window::smallest(found.window).unwrap_or_default());
+            }
+            let shown = Shown {
+                found,
+                told,
+                smallest,
+                wanted,
+            };
+            windows.insert(id, shown);
         }
         for gone in std::mem::replace(&mut self.windows, windows).into_keys() {
             self.out.tell(&ToClient::Gone(gone));
@@ -366,9 +398,13 @@ impl Session {
                 let of_menu = || self.id_of(window::owner_of_menu(it.found.window)?);
                 it.found.popup.then(of_menu).flatten()
             });
-            let limit = match it.found.fixed {
-                true => (inside.width, inside.height),
-                false => (0, 0),
+            let (min, max) = if it.found.fixed {
+                let size = (inside.width, inside.height);
+                (size, size)
+            } else {
+                let smallest = it.smallest.filter(|size| *size != (0, 0));
+                let min = smallest.map(|size| it.found.smallest_inside(size));
+                (min.unwrap_or_default(), (0, 0))
             };
             let now = stream::Window {
                 id: *id,
@@ -379,8 +415,8 @@ impl Session {
                 title: it.found.title.clone(),
                 mode: it.found.mode,
                 minimized: it.found.minimized,
-                min: limit,
-                max: limit,
+                min,
+                max,
             };
             if it.told.as_ref() != Some(&now) {
                 news.push(now);
@@ -505,22 +541,22 @@ impl Session {
     }
 
     fn resize(&mut self, wanted: &stream::Size) {
-        let Some(Shown { found, .. }) = self.windows.get(&wanted.window) else {
+        let Some(it) = self.windows.get_mut(&wanted.window) else {
             return;
         };
+        let found = &it.found;
         // A game chooses its size itself.
-        if found.fixed || wanted.mode == Mode::Fullscreen || found.mode == Mode::Fullscreen {
+        if found.fixed || found.mode == Mode::Fullscreen {
             return;
         }
-        if found.mode != wanted.mode {
+        it.wanted = None;
+        // Only an app can make itself fullscreen. So this only gives it the size.
+        if found.mode == wanted.mode || wanted.mode == Mode::Fullscreen {
+            found.set_size(wanted.size);
+        } else {
             found.set_mode(wanted.mode);
+            it.wanted = Some((*wanted, Instant::now()));
         }
-        let (width, height) = wanted.size;
-        found.place(Rectangle {
-            width: width.clamp(1, LARGEST),
-            height: height.clamp(1, LARGEST),
-            ..found.inside
-        });
     }
 
     // ---- The keyboard ----
@@ -564,11 +600,19 @@ impl Session {
 
     /// Where a point of a window is on the screen.
     fn on_screen(&self, (id, x, y): (u32, f64, f64)) -> Option<(i32, i32)> {
-        let inside = self.windows.get(&id)?.found.inside;
-        Some((
+        let found = &self.windows.get(&id)?.found;
+        let inside = found.inside;
+        let place = (
             place_in(inside.x, x, inside.width),
             place_in(inside.y, y, inside.height),
-        ))
+        );
+        // While the app drags something, the edges are its own.
+        let is_free = !self.input.has_button();
+        Some(if is_free {
+            found.onto_borders(place)
+        } else {
+            place
+        })
     }
 
     fn point(&mut self, id: u32, x: f64, y: f64) {
@@ -589,18 +633,24 @@ impl Session {
         }
     }
 
-    /// The window can be larger than the screen here, but the pointer cannot leave that.
-    /// So the window moves instead.
+    /// The window can be larger than the screen here, but the pointer cannot leave that, and
+    /// a part of it can be below the taskbar, which gets the clicks there. So the window
+    /// moves instead.
     fn reach(&self, id: u32, (x, y): (i32, i32)) -> (i32, i32) {
-        let screen = window::screen();
+        let is_dragging = self.input.has_button();
+        let shown = self.windows.get(&id);
+        // A fullscreen app is above the taskbar, and so is a menu.
+        let is_above = |found: &Found| found.popup || found.mode == Mode::Fullscreen;
+        let room = if is_dragging || shown.is_none_or(|it| is_above(&it.found)) {
+            window::screen()
+        } else {
+            window::room_around((x, y))
+        };
         let into = |at: i32, start: i32, length: i32| at.clamp(start, start + length - 1);
-        let reached = (
-            into(x, screen.x, screen.width),
-            into(y, screen.y, screen.height),
-        );
+        let reached = (into(x, room.x, room.width), into(y, room.y, room.height));
         if reached != (x, y)
-            && !self.input.has_button()
-            && let Some(Shown { found, .. }) = self.windows.get(&id)
+            && !is_dragging
+            && let Some(Shown { found, .. }) = shown
         {
             found.place(Rectangle {
                 x: found.inside.x + reached.0 - x,
