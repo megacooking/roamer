@@ -255,6 +255,13 @@ impl App {
                 // Otherwise the host only follows the desktop.
                 if old.mode != new.mode && window.wanted.mode != new.mode {
                     set_mode(toplevel, window.wanted.mode, new.mode);
+                    // Until the desktop answers, its last wish is an old one. The host
+                    // would take it for a new one, and undo what the app has just done.
+                    let window = self.windows.get_mut(&id).expect("it is there");
+                    window.wanted = Wanted {
+                        mode: new.mode,
+                        ..Wanted::default()
+                    };
                 }
             }
             Role::Popup(popup) => {
