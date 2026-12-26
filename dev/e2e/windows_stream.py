@@ -225,6 +225,14 @@ if not WINDOWS:
         assert screen.shape() == (width, height), (screen.shape(), wide)
     passed("a maximized window is as large as the client's screen, and then as before")
 
+    odd = height + 51 + height % 2
+    screen.drag(left + 100, top + height + 2, left + 100, top + odd + 2)
+    until("the picture with an odd height", lambda: screen.shape() == (width, odd))
+    passed("a window can have an odd height")
+
+    screen.click(left + width - 76, top + 15)
+    screen.wait_for(lambda one: not one, "Notepad is minimized")
+
 app.end(signal.SIGINT if not WINDOWS else signal.SIGKILL)
 screen.wait_for(lambda one: not one, "nothing shows")
 running = session()

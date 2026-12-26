@@ -329,6 +329,11 @@ impl Session {
                 (found.inside, found.outside) = (old.found.inside, old.found.outside);
                 (found.framed, found.mode) = (old.found.framed, old.found.mode);
             }
+            if old.is_none() && found.minimized && !found.popup {
+                // Nobody could bring it back, because the client shows no window without a
+                // picture.
+                found.set_minimized(false);
+            }
             let (told, mut smallest, mut wanted) = match old {
                 Some(old) => {
                     // The borders change with the mode, so the size has to wait for them.

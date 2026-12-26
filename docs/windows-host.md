@@ -310,7 +310,8 @@ Turn on **Without a password** in the setup, click **Set up**, and run
 21. Drag the left, right and lower edge of the browser, and make it as small as it gets. **The
     pointer changes at the edges, and the window follows.**
 22. Show Character Map. **It has no strips around it.** Minimize the browser with its own
-    button and bring it back. **It never gets a second title bar.**
+    button and bring it back. **It never gets a second title bar.** Minimize it again, close
+    the client with Ctrl+C and connect again. **The browser shows.**
 23. Publish Windows PowerShell and show it. **Its window comes.** Unpublish it afterwards.
 
 ### With Remote Desktop
