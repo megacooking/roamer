@@ -470,8 +470,10 @@ stand still. An app that hands over to a program that ran before, as Notepad doe
 found by the name of its program.
 
 The desktop of the client decides about the size, also of a maximized window. Windows and
-many apps would leave room for the taskbar of the PC, so they are not asked. What is then
-below that taskbar cannot be clicked, so the window moves when the pointer goes there.
+many apps would leave room for the taskbar of the PC, so they are not asked. Windows 11
+still insists on it for a window that is where maximized windows usually are, so it goes one
+pixel further. What is below the taskbar cannot be clicked, so the window moves when the
+pointer goes there.
 
 A window gets no more pictures than the screen of the PC shows, but always up to 60, because
 `PrintWindow` would give the same one twice. If nothing has changed twice, the agent looks

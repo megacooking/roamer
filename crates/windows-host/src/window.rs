@@ -283,6 +283,34 @@ fn title_bar(window: HWND) -> Option<RECT> {
     (bar.rcTitleBar.bottom > bar.rcTitleBar.top).then_some(bar.rcTitleBar)
 }
 
+/// How far a maximized window has to go from this place to keep its size.
+///
+/// Windows 11 gives a maximized window its usual size again if it is about where it usually
+/// is. It does not if the left or the upper edge is on the screen. The right edge there is
+/// also enough, but only for a window that already has its size. No documentation says
+/// this, it was measured.
+fn way_to_keep_size(
+    new: Rectangle,
+    screen: Rectangle,
+    is_good: impl Fn((i32, i32)) -> bool,
+) -> (i32, i32) {
+    if new.x > screen.x || new.y > screen.y {
+        return (0, 0);
+    }
+    let down = (0, screen.y + 1 - new.y);
+    let right = (screen.x + 1 - new.x, 0);
+    let left = ((screen.x + screen.width - new.x - new.width).min(0), 0);
+    let short = if down.1 <= right.0 {
+        [down, right, left]
+    } else {
+        [right, down, left]
+    };
+    short
+        .into_iter()
+        .find(|way| is_good(*way))
+        .unwrap_or(short[0])
+}
+
 // ---- Pictures ----
 
 /// Where windows are drawn, as large as the last one.
@@ -406,40 +434,52 @@ impl Found {
 
     // ---- Changes ----
 
-    /// Gives the inside another place or size.
-    pub fn place(&self, inside: Rectangle) {
+    /// Gives the inside another place or size. A maximized window may have to go somewhere
+    /// else, if possible to where this holds for the way from there. Returns that way.
+    pub fn place(&self, inside: Rectangle, is_good: impl Fn((i32, i32)) -> bool) -> (i32, i32) {
         let (outside, old) = (self.outside, self.inside);
-        let width = inside.width + outside.width - old.width;
-        let height = inside.height + outside.height - old.height;
+        let new = Rectangle {
+            x: inside.x - (old.x - outside.x),
+            y: inside.y - (old.y - outside.y),
+            width: inside.width + outside.width - old.width,
+            height: inside.height + outside.height - old.height,
+        };
         let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
-        let screen = screen();
-        // Windows and many apps, such as all browsers with Chromium, make a maximized window
-        // as large as this screen without its taskbar, and no window larger than all screens.
-        // But it is the screen of the client that counts. Without this message, they cannot.
-        if self.mode == Mode::Maximized || width > screen.width || height > screen.height {
+        let all = screen();
+        // Windows makes a maximized window as large as this screen without its taskbar, and
+        // no window larger than all screens. But it is the screen of the client that counts.
+        // Without this message, neither Windows nor the app looks at the size.
+        let is_maximized = self.mode == Mode::Maximized;
+        if is_maximized || new.width > all.width || new.height > all.height {
             flags |= SWP_NOSENDCHANGING;
         }
-        // SAFETY: takes no pointers. If the window is gone, it fails.
-        let _ = unsafe {
-            SetWindowPos(
-                self.window,
-                None,
-                inside.x - (old.x - outside.x),
-                inside.y - (old.y - outside.y),
-                width,
-                height,
-                flags,
-            )
+        let go = |(x, y): (i32, i32)| {
+            let (x, y) = (new.x + x, new.y + y);
+            // SAFETY: takes no pointers. If the window is gone, it fails.
+            let _ = unsafe { SetWindowPos(self.window, None, x, y, new.width, new.height, flags) };
         };
+        if !is_maximized {
+            go((0, 0));
+            return (0, 0);
+        }
+        let screen = screen_around(self.window);
+        let way = way_to_keep_size(new, screen, is_good);
+        if new.x + way.0 <= screen.x && new.y + way.1 <= screen.y {
+            // Windows allows this only from a place where the window has its size already.
+            go((screen.x + 1 - new.x, way.1));
+        }
+        go(way);
+        way
     }
 
     /// Gives the inside another size. The client may say any number.
     pub fn set_size(&self, (width, height): (i32, i32)) {
-        self.place(Rectangle {
+        let inside = Rectangle {
             width: width.clamp(1, LARGEST),
             height: height.clamp(1, LARGEST),
             ..self.inside
-        });
+        };
+        self.place(inside, |_| true);
     }
 
     /// The smallest inside, if the whole window cannot get smaller than this.
@@ -817,6 +857,27 @@ mod tests {
         assert_eq!(look().inside, free.inside);
         // SAFETY: takes no pointers.
         unsafe { DestroyWindow(window) }.unwrap();
+    }
+
+    #[test]
+    fn a_maximized_window_leaves_the_place_where_it_would_lose_its_size() {
+        let area = |x, y, width, height| Rectangle {
+            x,
+            y,
+            width,
+            height,
+        };
+        let screen = area(0, 0, 1920, 1080);
+        let way = |x, y, is_good: &dyn Fn((i32, i32)) -> bool| {
+            way_to_keep_size(area(x, y, 1936, 1096), screen, is_good)
+        };
+        assert_eq!(way(-8, -8, &|_| true), (0, 9));
+        assert_eq!(way(-8, 1, &|_| true), (0, 0));
+        assert_eq!(way(1, -200, &|_| true), (0, 0));
+        // The pointer is at the lower end of the window, and then also at the right one.
+        assert_eq!(way(-8, -57, &|(_, y)| y <= 0), (9, 0));
+        assert_eq!(way(-8, -57, &|(x, y)| x <= 0 && y <= 0), (-8, 0));
+        assert_eq!(way(-8, -57, &|_| false), (9, 0));
     }
 
     #[test]

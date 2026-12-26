@@ -72,6 +72,8 @@ const CHANGING: Duration = Duration::from_secs(2);
 struct Shown {
     found: Found,
     told: Option<stream::Window>,
+    /// It has got another mode, and may not be at its place yet.
+    changing: bool,
     /// The smallest that the whole window can get, once that is known.
     smallest: Option<(i32, i32)>,
     /// What the client wants, until the window has the mode for it.
@@ -334,7 +336,7 @@ impl Session {
                 // picture.
                 found.set_minimized(false);
             }
-            let (told, mut smallest, mut wanted) = match old {
+            let (told, mut smallest, mut wanted, changing) = match old {
                 Some(old) => {
                     // The borders change with the mode, so the size has to wait for them.
                     let is_still = (old.found.mode, old.found.outside, old.found.inside)
@@ -346,9 +348,11 @@ impl Session {
                         }
                         !is_ready && since.elapsed() < CHANGING
                     });
-                    (old.told, old.smallest, wanted)
+                    let has_changed = old.found.mode != found.mode;
+                    let changing = has_changed || old.changing && !is_still;
+                    (old.told, old.smallest, wanted, changing)
                 }
-                None => (None, None, None),
+                None => (None, None, None, true),
             };
             if found.minimized {
                 wanted = None;
@@ -359,6 +363,7 @@ impl Session {
             let shown = Shown {
                 found,
                 told,
+                changing,
                 smallest,
                 wanted,
             };
@@ -556,12 +561,16 @@ impl Session {
         }
         it.wanted = None;
         // Only an app can make itself fullscreen. So this only gives it the size.
-        if found.mode == wanted.mode || wanted.mode == Mode::Fullscreen {
-            found.set_size(wanted.size);
-        } else {
-            found.set_mode(wanted.mode);
-            it.wanted = Some((*wanted, Instant::now()));
+        if wanted.mode == Mode::Fullscreen {
+            return found.set_size(wanted.size);
         }
+        if found.mode == wanted.mode && !it.changing {
+            return found.set_size(wanted.size);
+        }
+        if found.mode != wanted.mode {
+            found.set_mode(wanted.mode);
+        }
+        it.wanted = Some((*wanted, Instant::now()));
     }
 
     // ---- The keyboard ----
@@ -657,11 +666,17 @@ impl Session {
             && !is_dragging
             && let Some(Shown { found, .. }) = shown
         {
-            found.place(Rectangle {
+            let inside = Rectangle {
                 x: found.inside.x + reached.0 - x,
                 y: found.inside.y + reached.1 - y,
                 ..found.inside
-            });
+            };
+            let after = |way: (i32, i32)| (reached.0 + way.0, reached.1 + way.1);
+            let is_in_room = |way| {
+                let (x, y) = after(way);
+                (into(x, room.x, room.width), into(y, room.y, room.height)) == (x, y)
+            };
+            return after(found.place(inside, is_in_room));
         }
         reached
     }
