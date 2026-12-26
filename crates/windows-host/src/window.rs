@@ -415,6 +415,12 @@ fn part_of(window: HWND, (x, y): (i32, i32)) -> i32 {
     part as i32
 }
 
+/// Whether an app has not answered for some seconds.
+pub fn is_hung(window: isize) -> bool {
+    // SAFETY: takes no pointers.
+    unsafe { IsHungAppWindow(HWND(window as _)) }.as_bool()
+}
+
 /// Whether a window of this process is a part of the desktop itself. The program that shows
 /// folders also has the taskbar and the desktop, and from there everything can be started.
 /// So only its folders count as an app, with their dialogs and menus.

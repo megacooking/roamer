@@ -148,7 +148,7 @@ pub fn run(
         windows: BTreeMap::new(),
         last_id: 0,
         client_draws_bars: hello.frames,
-        camera: Camera::start(out.clone(), settings.clone(), codec, hello.refresh)?,
+        camera: Camera::new(out.clone(), settings.clone(), codec, hello.refresh),
         sound: Sound::start(out.clone()),
         cursor: Cursor::default(),
         icons: Icons::start(out.clone())?,
@@ -333,7 +333,7 @@ impl Session {
         self.describe();
         let seen = self.windows.iter().filter(|(_, it)| !it.found.minimized);
         let targets = seen.map(|(id, it)| (*id, it.found.target())).collect();
-        self.camera.aim(targets);
+        self.camera.aim(&targets);
         let processes = self.windows.values().map(|it| it.found.process);
         self.sound.follow(processes.collect::<BTreeSet<_>>());
         let windows = self.windows.iter().filter(|(_, it)| !it.found.popup);

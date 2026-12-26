@@ -1,8 +1,15 @@
-//! Watches the windows from a thread of its own, so that input never waits for a picture.
+//! Watches the windows, each from a thread of its own, so that input never waits for a
+//! picture.
+//!
+//! Windows can keep a thread waiting that asks for the picture of a window, for example of
+//! a tooltip that goes away meanwhile. So no window waits for another one.
 
 use std::{
-    collections::BTreeMap,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -14,42 +21,45 @@ use roamer_protocol::{
     video::{Codec, Settings},
 };
 use roamer_windows_desktop::screen::Refresh;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use windows::Win32::Foundation::HWND;
 
 use crate::{
     pictures::Sent,
-    window::{Lens, Target},
+    window::{Lens, Target, is_hung},
 };
 
-/// How many pictures the client may have to show yet, with 60 in a second. With more, they
-/// would only come late.
+/// How many pictures of a window the client may have to show yet, with 60 in a second. With
+/// more, they would only come late.
 const MOST_ON_THE_WAY: usize = 3;
 /// With 60 in a second. An app that has changed nothing for two of them may be done.
 const USUAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 /// Between two looks at a window that does not change.
 const LONGEST_PAUSE: Duration = Duration::from_millis(120);
+/// How long a picture may take before another thread tries it. It doubles each time.
+const PATIENCE: Duration = Duration::from_secs(2);
+/// How long to wait for the threads at the end.
+const ENDING: Duration = Duration::from_secs(1);
 
-#[derive(Default)]
+/// What a thread has to know about its window.
 struct Wanted {
-    targets: BTreeMap<u32, Target>,
-    /// The windows whose videos have to begin again.
-    renewed: Vec<u32>,
-    /// What the client cannot decode after all.
-    cannot: Option<Codec>,
-    /// What the screens of the client show, in thousandths of a Hz, and what counts for a
-    /// window that is not in there.
-    refresh: BTreeMap<u32, u32>,
-    usual: u32,
-    /// The pictures that the client has shown, and the windows of those that it could not.
-    shown: Vec<Shown>,
-    left_out: Vec<u32>,
+    target: Target,
+    /// The video has to begin again.
+    renewed: bool,
+    /// What the screen of the client shows, in thousandths of a Hz.
+    refresh: u32,
+    /// The pictures that the client has to show yet, how long it took for others, and how
+    /// many it could not show.
+    on_the_way: BTreeSet<u32>,
+    shown: Vec<Duration>,
+    left_out: usize,
     /// Something may change now.
     hurry: bool,
+    /// When the picture was begun that is being made.
+    working: Option<Instant>,
     stops: bool,
 }
 
-#[derive(Default)]
 struct Shared {
     wanted: Mutex<Wanted>,
     changed: Condvar,
@@ -66,76 +76,193 @@ impl Shared {
     }
 }
 
-pub struct Camera {
+/// What is the same for all windows.
+struct Common {
+    out: Out,
+    settings: Settings,
+    codec: Codec,
+    /// The client cannot decode it after all, so it is H.264.
+    cannot: AtomicBool,
+    /// The number of the next picture.
+    frame: AtomicU32,
+}
+
+impl Common {
+    fn codec(&self) -> Codec {
+        if self.cannot.load(Ordering::Relaxed) {
+            Codec::H264
+        } else {
+            self.codec
+        }
+    }
+}
+
+/// Watches one window.
+struct Eye {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    thread: JoinHandle<()>,
+    patience: Duration,
+}
+
+impl Eye {
+    fn open(
+        common: &Arc<Common>,
+        id: u32,
+        target: Target,
+        refresh: u32,
+        patience: Duration,
+    ) -> std::io::Result<Self> {
+        let shared = Arc::new(Shared {
+            wanted: Mutex::new(Wanted {
+                target,
+                renewed: false,
+                refresh,
+                on_the_way: BTreeSet::new(),
+                shown: Vec::new(),
+                left_out: 0,
+                hurry: false,
+                working: None,
+                stops: false,
+            }),
+            changed: Condvar::new(),
+        });
+        let (its, common) = (shared.clone(), common.clone());
+        let thread = thread::Builder::new().name("camera".to_owned());
+        let thread = thread.spawn(move || watch(&its, &common, id))?;
+        Ok(Self {
+            shared,
+            thread,
+            patience,
+        })
+    }
+
+    /// The thread ends when it can.
+    fn close(self) -> JoinHandle<()> {
+        self.shared.change(|wanted| wanted.stops = true);
+        self.thread
+    }
+}
+
+pub struct Camera {
+    common: Arc<Common>,
+    eyes: BTreeMap<u32, Eye>,
+    /// What the screens of the client show, in thousandths of a Hz, and what counts for a
+    /// window that is not in there.
+    refresh: BTreeMap<u32, u32>,
+    usual: u32,
+    /// Threads whose windows are gone.
+    ending: Vec<JoinHandle<()>>,
 }
 
 impl Drop for Camera {
     fn drop(&mut self) {
-        self.shared.change(|wanted| wanted.stops = true);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        let eyes = std::mem::take(&mut self.eyes).into_values();
+        self.ending.extend(eyes.map(Eye::close));
+        let end = Instant::now() + ENDING;
+        // One that Windows keeps waiting ends with the program.
+        while !self.ending.iter().all(JoinHandle::is_finished) && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
         }
     }
 }
 
 impl Camera {
     /// `refresh` is what the fastest screen of the client shows, in thousandths of a Hz.
-    pub fn start(
-        out: Out,
-        settings: Settings,
-        codec: Codec,
-        refresh: u32,
-    ) -> std::io::Result<Self> {
-        let shared = Arc::<Shared>::default();
-        shared.wanted().usual = refresh;
-        let its = shared.clone();
-        let thread = thread::Builder::new().name("camera".to_owned());
-        let thread = thread.spawn(move || watch(&its, &settings, codec, &out))?;
-        Ok(Self {
-            shared,
-            thread: Some(thread),
-        })
+    pub fn new(out: Out, settings: Settings, codec: Codec, refresh: u32) -> Self {
+        Self {
+            common: Arc::new(Common {
+                out,
+                settings,
+                codec,
+                cannot: AtomicBool::new(false),
+                frame: AtomicU32::new(0),
+            }),
+            eyes: BTreeMap::new(),
+            refresh: BTreeMap::new(),
+            usual: refresh,
+            ending: Vec::new(),
+        }
     }
 
-    pub fn aim(&self, targets: BTreeMap<u32, Target>) {
-        if self.shared.wanted().targets != targets {
-            self.shared.change(|wanted| {
-                wanted.targets = targets;
-                wanted.hurry = true;
-            });
+    /// Watches these windows and no others.
+    pub fn aim(&mut self, targets: &BTreeMap<u32, Target>) {
+        self.ending.retain(|thread| !thread.is_finished());
+        let gone = self.eyes.keys().filter(|id| !targets.contains_key(id));
+        for id in gone.copied().collect::<Vec<_>>() {
+            self.ending.extend(self.eyes.remove(&id).map(Eye::close));
+            self.refresh.remove(&id);
+        }
+        for (id, target) in targets {
+            let mut patience = PATIENCE;
+            if let Some(eye) = self.eyes.get(id) {
+                let mut wanted = eye.shared.wanted();
+                if wanted.target != *target {
+                    wanted.target = *target;
+                    wanted.hurry = true;
+                    eye.shared.changed.notify_one();
+                }
+                let is_stuck = |since: Instant| since.elapsed() > eye.patience;
+                // An app that does not answer has no picture for another thread either.
+                if !wanted.working.is_some_and(is_stuck) || is_hung(target.window) {
+                    continue;
+                }
+                patience = 2 * eye.patience;
+            }
+            if let Some(stuck) = self.eyes.remove(id) {
+                warn!(id, "Windows does not give a picture of a window");
+                self.ending.push(stuck.close());
+            }
+            let refresh = self.refresh.get(id).copied().unwrap_or(self.usual);
+            match Eye::open(&self.common, *id, *target, refresh, patience) {
+                Ok(eye) => drop(self.eyes.insert(*id, eye)),
+                Err(error) => warn!(%error, "could not watch a window"),
+            }
+        }
+    }
+
+    fn change(&self, window: u32, change: impl FnOnce(&mut Wanted)) {
+        if let Some(eye) = self.eyes.get(&window) {
+            eye.shared.change(change);
         }
     }
 
     /// The client cannot go on with the videos of this window.
     pub fn renew(&self, window: u32, cannot: Option<Codec>) {
-        self.shared.change(|wanted| {
-            wanted.cannot = cannot.or(wanted.cannot);
-            wanted.renewed.push(window);
+        if cannot == Some(self.common.codec) {
+            self.common.cannot.store(true, Ordering::Relaxed);
+        }
+        self.change(window, |wanted| {
+            wanted.renewed = true;
             wanted.hurry = true;
         });
     }
 
     /// The user has done something, so the app will answer.
     pub fn hurry(&self) {
-        self.shared.change(|wanted| wanted.hurry = true);
+        for eye in self.eyes.values() {
+            eye.shared.change(|wanted| wanted.hurry = true);
+        }
     }
 
     /// The client has shown a picture.
     pub fn shown(&self, shown: Shown) {
-        self.shared.change(|wanted| wanted.shown.push(shown));
+        for eye in self.eyes.values() {
+            let mut wanted = eye.shared.wanted();
+            if wanted.on_the_way.remove(&shown.frame) {
+                wanted.shown.push(Duration::from_micros(shown.took.into()));
+                return eye.shared.changed.notify_one();
+            }
+        }
     }
 
     pub fn left_out(&self, window: u32) {
-        self.shared.change(|wanted| wanted.left_out.push(window));
+        self.change(window, |wanted| wanted.left_out += 1);
     }
 
     /// A window is on another screen of the client.
-    pub fn set_refresh(&self, window: u32, refresh: u32) {
-        self.shared.change(|wanted| {
-            wanted.refresh.insert(window, refresh);
-        });
+    pub fn set_refresh(&mut self, window: u32, refresh: u32) {
+        self.refresh.insert(window, refresh);
+        self.change(window, |wanted| wanted.refresh = refresh);
     }
 }
 
@@ -151,20 +278,9 @@ struct Watched {
     next: Instant,
     /// When there was something new.
     changed: Instant,
-    /// How long all windows together had taken at the last look at this one.
-    worked: Duration,
 }
 
 impl Watched {
-    /// One thread takes and encodes the pictures of all windows. So what counts is how long
-    /// all of them have taken since the last look at this one. `worked` is that since the start.
-    fn spent(&mut self, worked: Duration, is_new: bool) {
-        let time = worked.saturating_sub(std::mem::replace(&mut self.worked, worked));
-        if is_new {
-            self.rate.spent(Stage::Host, time);
-        }
-    }
-
     /// When to look again.
     fn plan(&mut self, now: Instant, is_new: bool) {
         let interval = self.rate.interval();
@@ -182,22 +298,18 @@ impl Watched {
     }
 }
 
-fn watch(shared: &Shared, settings: &Settings, mut codec: Codec, out: &Out) {
+fn watch(shared: &Shared, common: &Common, id: u32) {
     let mut lens = Lens::default();
-    let mut watched = BTreeMap::<u32, Watched>::new();
+    let mut watched: Option<Watched> = None;
     let mut screens = Refresh::default();
-    // The window of each picture that the client has to show yet.
-    let mut on_the_way = BTreeMap::<u32, u32>::new();
-    let mut frame = 0;
-    let mut worked = Duration::ZERO;
     loop {
         let now = Instant::now();
-        let next = watched.values().map(|it| it.next).min();
-        let left = next.map_or(LONGEST_PAUSE, |next| next.saturating_duration_since(now));
-        let fastest = watched.values().map(|it| it.rate.pictures()).max();
-        let most = most_on_the_way(fastest.unwrap_or_default());
+        let left = watched.as_ref().map(|it| it.next);
+        let left = left.map_or(Duration::ZERO, |next| next.saturating_duration_since(now));
+        let most = most_on_the_way(watched.as_ref().map_or(0, |it| it.rate.pictures()));
         let mut wanted = shared.wanted();
-        let was_full = on_the_way.len() >= most + wanted.shown.len();
+        wanted.working = None;
+        let was_full = wanted.on_the_way.len() >= most;
         if !was_full && left <= USUAL {
             // The wait below can take 15 ms longer than it should. This one is exact.
             drop(wanted);
@@ -207,7 +319,7 @@ fn watch(shared: &Shared, settings: &Settings, mut codec: Codec, out: &Out) {
             let left = if was_full { LONGEST_PAUSE } else { left };
             let waited = shared.changed.wait_timeout_while(wanted, left, |wanted| {
                 // `shown` also wakes this up.
-                let is_full = on_the_way.len() >= most + wanted.shown.len();
+                let is_full = wanted.on_the_way.len() >= most;
                 !wanted.hurry && !wanted.stops && (is_full || !was_full)
             });
             wanted = waited.unwrap_or_else(PoisonError::into_inner).0;
@@ -215,77 +327,69 @@ fn watch(shared: &Shared, settings: &Settings, mut codec: Codec, out: &Out) {
         if wanted.stops {
             return;
         }
-        let targets = wanted.targets.clone();
-        let refresh = wanted.refresh.clone();
+        let target = wanted.target;
+        let refresh = wanted.refresh;
         let hurry = std::mem::take(&mut wanted.hurry);
         let shown = std::mem::take(&mut wanted.shown);
         let left_out = std::mem::take(&mut wanted.left_out);
-        for id in std::mem::take(&mut wanted.renewed) {
-            watched.remove(&id);
+        if std::mem::take(&mut wanted.renewed) {
+            watched = None;
         }
-        if wanted.cannot == Some(codec) {
-            codec = Codec::H264;
-        }
-        let usual = wanted.usual;
+        let is_full = wanted.on_the_way.len() >= most;
+        let now = Instant::now();
+        wanted.working = Some(now);
         drop(wanted);
-        watched.retain(|id, _| targets.contains_key(id));
-        for shown in shown {
-            let window = on_the_way.remove(&shown.frame);
-            if let Some(it) = window.and_then(|id| watched.get_mut(&id)) {
-                let took = Duration::from_micros(shown.took.into());
-                it.rate.spent(Stage::Client, took);
-            }
+        // More than the screen here shows would be the same pictures again.
+        let here = screens.of(HWND(target.window as _)).max(rate::USUAL);
+        let rate = Rate::new(refresh, here);
+        let it = watched.get_or_insert_with(|| Watched {
+            sent: Sent::new(common.settings.clone(), common.codec(), rate.pictures()),
+            pause: rate.interval(),
+            rate: rate.clone(),
+            next: now,
+            changed: now,
+        });
+        for took in shown {
+            it.rate.spent(Stage::Client, took);
         }
-        for id in left_out {
-            if let Some(it) = watched.get_mut(&id) {
-                it.rate.left_out();
-            }
+        for _ in 0..left_out {
+            it.rate.left_out();
         }
-        for (id, target) in targets {
-            let now = Instant::now();
-            // More than the screen here shows would be the same pictures again.
-            let here = screens.of(HWND(target.window as _)).max(rate::USUAL);
-            let rate = Rate::new(refresh.get(&id).copied().unwrap_or(usual), here);
-            let it = watched.entry(id).or_insert_with(|| Watched {
-                sent: Sent::new(settings.clone(), codec, rate.pictures()),
-                pause: rate.interval(),
-                rate: rate.clone(),
-                next: now,
-                changed: now,
-                worked,
-            });
-            if it.rate.screen() != rate.screen() {
-                debug!(id, refresh = rate.screen(), "a window is on another screen");
-                it.rate = rate;
-            }
-            if hurry {
-                it.pause = it.rate.interval();
-                it.next = it.next.min(now + it.pause);
-                it.changed = now;
-            }
-            if it.next > now || on_the_way.len() >= most {
-                continue;
-            }
-            it.sent.set_rate(it.rate.pictures());
-            let new = lens.take(&target);
-            let update = new.and_then(|new| it.sent.next(new, now));
-            let is_new = update.is_some();
-            it.plan(now, is_new);
-            if let Some(update) = update {
-                let picture = Picture {
-                    frame,
-                    size: update.size,
-                    areas: update.areas,
-                };
-                on_the_way.insert(frame, id);
-                frame = frame.wrapping_add(1);
-                out.send(id, picture.write(&update.videos));
-            }
-            worked += now.elapsed();
-            it.spent(worked, is_new);
-            if is_new && it.rate.sent(now) {
-                info!(id, pictures = it.rate.pictures(), "another rate");
-            }
+        if it.rate.screen() != rate.screen() {
+            debug!(id, refresh = rate.screen(), "a window is on another screen");
+            it.rate = rate;
+        }
+        if hurry {
+            it.pause = it.rate.interval();
+            it.next = it.next.min(now + it.pause);
+            it.changed = now;
+        }
+        if it.next > now || is_full {
+            continue;
+        }
+        it.sent.set_rate(it.rate.pictures());
+        let new = lens.take(&target);
+        let update = new.and_then(|new| it.sent.next(new, now));
+        let is_new = update.is_some();
+        it.plan(now, is_new);
+        let Some(update) = update else { continue };
+        let frame = common.frame.fetch_add(1, Ordering::Relaxed);
+        let picture = Picture {
+            frame,
+            size: update.size,
+            areas: update.areas,
+        };
+        let mut wanted = shared.wanted();
+        if wanted.stops {
+            // The client may know no such window any more, or another thread watches it.
+            return;
+        }
+        wanted.on_the_way.insert(frame);
+        drop(wanted);
+        common.out.send(id, picture.write(&update.videos));
+        it.rate.spent(Stage::Host, now.elapsed());
+        if it.rate.sent(now) {
+            info!(id, pictures = it.rate.pictures(), "another rate");
         }
     }
 }
@@ -302,7 +406,6 @@ mod tests {
             rate,
             next: now,
             changed: now,
-            worked: Duration::ZERO,
         }
     }
 
@@ -348,22 +451,15 @@ mod tests {
     }
 
     #[test]
-    fn windows_that_together_take_too_long_all_get_fewer_pictures() {
+    fn a_window_that_takes_too_long_gets_fewer_pictures() {
         let now = Instant::now();
-        for (count, expected) in [(1, 120), (2, 60)] {
-            let mut all: Vec<_> = (0..count).map(|_| watched(120_000, now)).collect();
-            let mut worked = Duration::ZERO;
+        for (work, expected) in [(7, 120), (14, 60)] {
+            let mut it = watched(120_000, now);
             for _ in 0..60 {
-                for it in &mut all {
-                    worked += Duration::from_millis(7);
-                    it.spent(worked, true);
-                    it.rate.sent(now);
-                }
+                it.rate.spent(Stage::Host, Duration::from_millis(work));
+                it.rate.sent(now);
             }
-            assert!(
-                all.iter().all(|it| it.rate.pictures() == expected),
-                "{count}"
-            );
+            assert_eq!(it.rate.pictures(), expected, "{work}");
         }
     }
 
