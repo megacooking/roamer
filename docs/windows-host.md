@@ -312,7 +312,17 @@ Turn on **Without a password** in the setup, click **Set up**, and run
 22. Show Character Map. **It has no strips around it.** Minimize the browser with its own
     button and bring it back. **It never gets a second title bar.** Minimize it again, close
     the client with Ctrl+C and connect again. **The browser shows.**
-23. Publish Windows PowerShell and show it. **Its window comes.** Unpublish it afterwards.
+23. Publish Windows PowerShell and show it. **Its window comes.** Paste this there. It opens a
+    small window that goes and comes back every 2 seconds. **The client shows it each time.**
+    Close it, and unpublish PowerShell.
+
+    ```powershell
+    Add-Type -AssemblyName System.Windows.Forms
+    $f = New-Object Windows.Forms.Form
+    $t = New-Object Windows.Forms.Timer -Property @{ Interval = 2000 }
+    $t.add_Tick({ $f.WindowState = if ($f.WindowState -eq 'Normal') { 'Minimized' } else { 'Normal' } })
+    $t.Start(); [Windows.Forms.Application]::Run($f)
+    ```
 
 ### With Remote Desktop
 
