@@ -96,7 +96,8 @@ impl Pulse {
                 std::ptr::null_mut(),
             )
         };
-        (!stream.is_null()).then_some(Playing {
+        // Not `then_some`, which would drop one without a stream, and that ends the program.
+        (!stream.is_null()).then(|| Playing {
             pulse: self,
             stream,
         })
