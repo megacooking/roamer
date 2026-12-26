@@ -656,6 +656,50 @@ mod tests {
         assert!(!is_of_desktop(shell, std::process::id()));
     }
 
+    /// Checks that the whole picture of a window has the color of its background, from the
+    /// moment at which this pixel has it.
+    ///
+    /// The CI has got pictures of a new window without one right pixel, and of a larger one
+    /// that were black where it had grown. The camera soon takes another one, so this does
+    /// too. It stops before the 5 seconds after which Windows takes a window for hung that
+    /// reads no messages.
+    fn assert_whole_picture(found: &Found, (x, y): (usize, usize)) {
+        let color = [0x20, 0x40, 0xC0, 255];
+        let size = (found.inside.width, found.inside.height);
+        let mut lens = Lens::default();
+        let mut wrong = None;
+        let start = Instant::now();
+        let frame = loop {
+            let frame = lens.take(&found.target()).expect("a picture");
+            assert_eq!((frame.width as i32, frame.height as i32), size);
+            let pixel = frame.pixels.as_chunks::<BYTES>().0[y * frame.width + x];
+            if pixel == color {
+                break frame;
+            }
+            wrong = Some(pixel);
+            let waited = start.elapsed();
+            let is_early = waited < Duration::from_secs(3);
+            assert!(
+                is_early,
+                "after {waited:?}, {x}, {y} of {size:?} is still {pixel:?}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        };
+        let waited = start.elapsed();
+        println!(
+            "a right picture of {size:?} came after {waited:?}, the last wrong one had {wrong:?}"
+        );
+        let pixels = frame.pixels.as_chunks::<BYTES>().0.iter().enumerate();
+        let other = pixels.filter(|(_, pixel)| **pixel != color);
+        let other = other.map(|(at, pixel)| (at % frame.width, at / frame.width, pixel));
+        let other: Vec<_> = other.collect();
+        let (count, first, last) = (other.len(), other.first(), other.last());
+        assert_eq!(
+            count, 0,
+            "wrong parts of {size:?}, from {first:?} to {last:?}"
+        );
+    }
+
     /// Also shows whether Windows gives other programs what it gives this one, because
     /// the test does not draw anything itself.
     #[test]
@@ -689,35 +733,8 @@ mod tests {
         unsafe { GetClientRect(window, &mut client) }.unwrap();
         let size = (found.inside.width, found.inside.height);
         assert_eq!(size, (client.right, client.bottom));
-        let color = [0x20, 0x40, 0xC0, 255];
-        let mut lens = Lens::default();
-        let mut wrong = None;
-        let start = Instant::now();
-        // The CI has got pictures of this new window without one right pixel. The camera
-        // soon takes another one, so this does too. It stops before the 5 seconds after
-        // which Windows takes a window for hung that reads no messages.
-        let frame = loop {
-            let frame = lens.take(&found.target()).expect("a picture");
-            assert_eq!((frame.width as i32, frame.height as i32), size);
-            let middle = frame.height / 2 * frame.width + frame.width / 2;
-            let middle = frame.pixels.as_chunks::<BYTES>().0[middle];
-            if middle == color {
-                break frame;
-            }
-            wrong = Some(middle);
-            let waited = start.elapsed();
-            let is_early = waited < Duration::from_secs(3);
-            assert!(is_early, "after {waited:?}, the middle is still {middle:?}");
-            thread::sleep(Duration::from_millis(5));
-        };
-        let waited = start.elapsed();
-        println!("a right picture came after {waited:?}, the last wrong one had {wrong:?}");
-        let pixels = frame.pixels.as_chunks::<BYTES>().0.iter().enumerate();
-        let other = pixels.filter(|(_, pixel)| **pixel != color);
-        let other = other.map(|(at, pixel)| (at % frame.width, at / frame.width, pixel));
-        let other: Vec<_> = other.collect();
-        let (count, first, last) = (other.len(), other.first(), other.last());
-        assert_eq!(count, 0, "wrong edges, from {first:?} to {last:?}");
+        let middle = (size.0 as usize / 2, size.1 as usize / 2);
+        assert_whole_picture(&found, middle);
     }
 
     /// Keeps a maximized window as large as this screen without the taskbar, as Chromium does.
@@ -784,12 +801,7 @@ mod tests {
             // Also what is beyond the end of this screen has to be in the picture.
             // SAFETY: takes no pointers.
             let _ = unsafe { UpdateWindow(window) };
-            let frame = Lens::default().take(&now.target()).expect("a picture");
-            let pixels = frame.pixels.as_chunks::<BYTES>().0;
-            let right = [0x20, 0x40, 0xC0, 255];
-            let wrong = pixels.iter().position(|pixel| *pixel != right);
-            let wrong = wrong.map(|at| (at % frame.width, at / frame.width, pixels[at]));
-            assert_eq!(wrong, None, "of {size:?}");
+            assert_whole_picture(&now, (size.0 as usize - 1, size.1 as usize - 1));
         }
         // SAFETY: takes no pointers.
         let _ = unsafe { ShowWindow(window, SW_RESTORE) };
