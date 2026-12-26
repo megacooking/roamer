@@ -174,8 +174,8 @@ jobs:
       - name: Test the parts one by one
         run: |
           status=0
-          for part in use background window owner setup shortcut cut share sound play edges host-use host-snap host-corners \
-            stream-{use,background,shortcut,cut,share,sound,play,snap,desk,refresh} late-stream-{use,play} \
+          for part in use background window owner setup shortcut cut share sound play edges icons host-use host-snap host-corners \
+            stream-{use,background,shortcut,cut,share,sound,play,icons,snap,desk,refresh} late-stream-{use,play} \
             host-stream-snap; do
             dev/e2e/run.sh "$part" || status=1
           done
@@ -282,8 +282,8 @@ jobs:
       - name: Test the parts one by one
         run: |
           status=0
-          for part in use background cut share sound play edges host-use host-snap host-corners \
-            stream-{use,background,cut,share,sound,play,edges} host-stream-{use,snap,corners}; do
+          for part in use background cut share sound play edges icons host-use host-snap host-corners \
+            stream-{use,background,cut,share,sound,play,edges,icons} host-stream-{use,snap,corners}; do
             WINDOWS=1 dev/e2e/run.sh "$part" || status=1
           done
           exit $status
