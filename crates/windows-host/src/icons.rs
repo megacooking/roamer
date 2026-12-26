@@ -184,7 +184,10 @@ fn source(icon: HICON) -> Option<(String, i32)> {
 
 fn is_of_windows((path, _): &(String, i32)) -> bool {
     let name = path.rsplit(['\\', '/']).next().unwrap_or_default();
-    name.eq_ignore_ascii_case("user32.dll")
+    // Windows leaves out the ending, and Wine does not.
+    ["user32", "user32.dll"]
+        .iter()
+        .any(|own| name.eq_ignore_ascii_case(own))
 }
 
 /// Loads each of the sizes that clients need.
@@ -280,6 +283,7 @@ mod tests {
     fn icons_of_windows_are_not_those_of_an_app() {
         let source = |path: &str| (path.to_owned(), -1);
         assert!(is_of_windows(&source(r"C:\Windows\System32\USER32.dll")));
+        assert!(is_of_windows(&source("USER32")));
         assert!(is_of_windows(&source("user32.dll")));
         assert!(!is_of_windows(&source(r"C:\Apps\my-user32.dll")));
     }
