@@ -52,6 +52,10 @@ the buttons should be self-explanatory.
 
 for adding shortcuts, go to the host you wanna connect to and for each app there are three dots, click it and add the shortcut from there.
 
+## i wanna contribute, what should i know beforehand?
+
+read the [docs](docs/). they document pretty much almost every part of roamer.
+
 ## FAQ
 
 ### ...why?
