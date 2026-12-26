@@ -488,6 +488,11 @@ impl Window {
         let _ = unsafe { ShowWindow(self.handle, SW_MINIMIZE) };
     }
 
+    pub fn unminimize(&self) {
+        // SAFETY: the window is ours.
+        let _ = unsafe { ShowWindow(self.handle, SW_RESTORE) };
+    }
+
     pub fn set_mode(&mut self, mode: Mode) {
         if self.state() == State::Shown(mode) {
             return;

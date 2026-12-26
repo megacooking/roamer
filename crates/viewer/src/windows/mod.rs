@@ -768,6 +768,9 @@ impl Desktop for App {
         if !old.minimized && new.minimized {
             local.minimize();
         }
+        if old.minimized && !new.minimized && window.minimized {
+            local.unminimize();
+        }
         // Otherwise the host only follows the desktop.
         if old.mode != new.mode && window.wanted.mode != new.mode {
             local.set_mode(new.mode);

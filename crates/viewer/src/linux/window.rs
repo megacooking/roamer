@@ -233,6 +233,12 @@ impl App {
             .entry(id)
             .or_insert_with(|| Window::new(Instant::now()));
         let old = window.known.replace(new.clone());
+        // The app has brought its window back. No client can ask for that in Wayland, so it
+        // becomes a new window. If the user did it, the window has the keys.
+        let is_back = old.as_ref().is_some_and(|old| old.minimized) && !new.minimized;
+        if is_back && self.input.focus != Some(id) {
+            self.hide_window(id);
+        }
         self.show_window(id);
         let window = &self.windows[&id];
         let (Some(old), Some(local)) = (old, &window.local) else {

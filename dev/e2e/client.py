@@ -520,6 +520,14 @@ def desk():
     time.sleep(1)
     assert screen.shape()[0] >= wide[3] - 2, f"{screen.shape()} of {wide} shows"
     passed("a window is resized at its edge")
+
+    there("python3 /e2e/minimize.py")
+    screen.wait_for(lambda one: not one, "the app has minimized its window")
+    there("python3 /e2e/minimize.py back")
+    screen.wait_for(titled("Runner"), "the app has brought its window back")
+    white = screen.count((255, 255, 255))
+    assert white is None or white > 100_000, white
+    passed("an app can minimize its window and bring it back")
     run("close", "box", app.id, "--yes")
     app.end()
 
