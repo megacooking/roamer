@@ -185,12 +185,21 @@ fn describe(window: HWND, client_draws_bars: bool) -> Option<Found> {
 }
 
 /// How much wider the borders are than Windows says. It leaves out this part for windows
-/// whose size the user cannot change, such as dialogs.
+/// whose size the user cannot change, such as dialogs, and the thin line around them.
 fn padding(window: HWND, info: &WINDOWINFO) -> i32 {
     // SAFETY: takes no pointers.
-    let padding = unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, GetDpiForWindow(window)) };
+    let (padding, line) = unsafe {
+        let dpi = GetDpiForWindow(window);
+        let get = |what| GetSystemMetricsForDpi(what, dpi);
+        (get(SM_CXPADDEDBORDER), get(SM_CXBORDER))
+    };
     let left = info.rcClient.left - info.rcWindow.left - info.cxWindowBorders as i32;
-    if left >= padding { padding } else { 0 }
+    match left - padding {
+        ..0 => 0,
+        more if more == line => padding + line,
+        // This belongs to the app, such as a sunken edge.
+        _ => padding,
+    }
 }
 
 /// The smallest size that a window can get, with its borders. Nothing if it does not answer.
