@@ -1,8 +1,8 @@
 //! Watches the windows, each from a thread of its own, so that input never waits for a
 //! picture.
 //!
-//! Windows can keep a thread waiting that asks for the picture of a window, for example of
-//! a tooltip that goes away meanwhile. So no window waits for another one.
+//! An app can keep a thread waiting that asks for the picture of its window, and a thread
+//! can fail. That should only stop the pictures of this one window.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -209,7 +209,11 @@ impl Camera {
                 patience = 2 * eye.patience;
             }
             if let Some(stuck) = self.eyes.remove(id) {
-                warn!(id, "Windows does not give a picture of a window");
+                if stuck.thread.is_finished() {
+                    warn!(id, "what watches a window has failed, so it begins again");
+                } else {
+                    warn!(id, "Windows does not give a picture of a window");
+                }
                 self.ending.push(stuck.close());
             }
             let refresh = self.refresh.get(id).copied().unwrap_or(self.usual);

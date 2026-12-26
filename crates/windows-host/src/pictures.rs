@@ -96,18 +96,21 @@ impl Frame {
         let start = usize::from(x) * BYTES;
         let rows = self.pixels.chunks_exact(self.stride());
         let rows = rows.skip(y.into()).take(part_height.into());
-        // The converter leaves out a last row that does not begin at the left.
+        // The converter leaves out a last row that does not begin at the left. If the height
+        // is odd, it takes the last row from the end of all three, and panics if they have
+        // more rows than the picture.
+        let count = usize::from(part_height);
         let is_whole = usize::from(part_width) == self.width;
         let pixels = if is_whole {
-            Cow::Borrowed(&self.pixels[usize::from(y) * self.stride()..])
+            Cow::Borrowed(&self.pixels[usize::from(y) * self.stride()..][..count * self.stride()])
         } else {
             let of_part = |row: &[u8]| row[start..][..usize::from(part_width) * BYTES].to_vec();
             Cow::Owned(rows.flat_map(of_part).collect())
         };
         let mut image = YuvBiPlanarImageMut {
-            y_plane: BufferStoreMut::Borrowed(brightness),
+            y_plane: BufferStoreMut::Borrowed(&mut brightness[..count * width]),
             y_stride: width as u32,
-            uv_plane: BufferStoreMut::Borrowed(colors),
+            uv_plane: BufferStoreMut::Borrowed(&mut colors[..count.div_ceil(2) * width]),
             uv_stride: width as u32,
             width: part_width.into(),
             height: part_height.into(),
@@ -397,6 +400,40 @@ mod tests {
         let next = sent.next(window, Instant::now()).expect("a picture");
         assert!(!next.videos[0].begins && !next.videos[0].data.is_empty());
         println!("it is {}", next.videos[0].codec);
+    }
+
+    #[test]
+    fn a_window_of_any_size_can_be_encoded() {
+        let some = [1, 2, 3, 4, 7, 8, 15, 16, 17, 31, 33, 63, 64, 65, 97, 129];
+        let small = some
+            .into_iter()
+            .flat_map(|width| some.map(|height| (width, height)));
+        let large = [
+            (977, 480),
+            (1177, 480),
+            (1920, 1009),
+            (1919, 1080),
+            (1920, 1080),
+        ];
+        for (width, height) in small.chain(large) {
+            let size = (width as u16, height as u16);
+            let picture = frame(width, height).for_encoder([0, 0, size.0, size.1]);
+            let picture = picture.expect("a picture");
+            let (stride, rows) = stream::video_size([0, 0, size.0, size.1]);
+            let (stride, rows) = (usize::from(stride), usize::from(rows));
+            let row = |at: usize| &picture[at * stride..][..width];
+            let is_right = |row: &[u8]| row.iter().all(|it| it.abs_diff(200) < 3);
+            assert!(
+                is_right(row(height - 1)),
+                "the last row of {width}x{height}"
+            );
+            assert!(row(height).iter().all(|it| *it == 0), "{width}x{height}");
+            assert!(
+                picture[rows * stride..]
+                    .iter()
+                    .all(|it| it.abs_diff(128) < 3)
+            );
+        }
     }
 
     #[test]

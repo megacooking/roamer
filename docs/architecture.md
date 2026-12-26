@@ -475,8 +475,8 @@ below that taskbar cannot be clicked, so the window moves when the pointer goes 
 
 A window gets no more pictures than the screen of the PC shows, but always up to 60, because
 `PrintWindow` would give the same one twice. If nothing has changed twice, the agent looks
-less often. Each window has a thread of its own for that. If Windows keeps one of them
-waiting, the other windows go on, and after 2 seconds another thread tries it.
+less often. Each window has a thread of its own for that. If one of them has to wait or
+fails, the other windows go on, and after 2 seconds another thread tries it.
 
 Media Foundation encodes the video. If it cannot, as on Windows N without the Media
 Feature Pack, the agent does not offer this way. It takes most of the

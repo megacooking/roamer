@@ -305,7 +305,8 @@ Turn on **Without a password** in the setup, click **Set up**, and run
     the maximized window. **It reacts.**
 20. Press F11 in the browser, wait for its note to go away, and press F11 again. Then rest the
     pointer on a button until its tooltip shows. **The pictures of all windows go on.** If one
-    stands still, look for `Windows does not give a picture of a window` in the agent's log.
+    stands still, look for `panicked` and `Windows does not give a picture of a window` in the
+    agent's log.
 21. Drag the left, right and lower edge of the browser, and make it as small as it gets. **The
     pointer changes at the edges, and the window follows.**
 22. Show Character Map. **It has no strips around it.** Minimize the browser with its own
