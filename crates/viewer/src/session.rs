@@ -234,6 +234,16 @@ impl Asked {
         self.0 = Some((wanted, Instant::now()));
     }
 
+    /// The picture of a window has another size. If it had what the desktop wanted, the app
+    /// has done that itself, and may keep it where the desktop leaves the size to it.
+    #[cfg(not(windows))]
+    pub fn follow(&self, wanted: &mut Wanted, old: (i32, i32), new: (i32, i32)) {
+        let is_free = wanted.mode == stream::Mode::Normal && !wanted.snapped;
+        if is_free && self.0.is_none() && wanted.size == old {
+            wanted.size = new;
+        }
+    }
+
     /// Asks the host for the size that the desktop wants, one after the other. `now` is
     /// what it has. Returns when to ask again.
     pub fn ask(
@@ -303,5 +313,42 @@ mod tests {
         // It insists on another size.
         assert_eq!(ask(wanted(220), 215), None);
         assert!(asked_for.try_recv().is_err());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn an_app_may_change_its_own_size_but_not_that_of_the_desktop() {
+        let (to_host, _asked_for) = mpsc::channel();
+        let replies = Out::new(to_host);
+        let mut asked = Asked::default();
+        let (old, new) = ((200, 100), (300, 100));
+        let free = Wanted {
+            size: old,
+            ..Wanted::default()
+        };
+        let mut wanted = free;
+        asked.follow(&mut wanted, old, new);
+        assert_eq!(wanted.size, new);
+        for mut fixed in [
+            Wanted {
+                snapped: true,
+                ..free
+            },
+            Wanted {
+                mode: Mode::Maximized,
+                ..free
+            },
+        ] {
+            asked.follow(&mut fixed, old, new);
+            assert_eq!(fixed.size, old);
+        }
+        // The desktop has just asked for something, so this is only on the way there.
+        let mut wanted = Wanted {
+            size: (400, 100),
+            ..free
+        };
+        asked.ask(1, wanted, (old, Mode::Normal), &replies);
+        asked.follow(&mut wanted, old, new);
+        assert_eq!(wanted.size, (400, 100));
     }
 }

@@ -134,7 +134,10 @@ impl Showing for Window {
     fn take(&mut self, made: Made) -> Vec<Area> {
         let new = made.new;
         self.canvas = made.canvas;
+        let old = self.size();
         if std::mem::replace(&mut self.contents, made.size) != made.size {
+            let new = self.size();
+            self.asked.follow(&mut self.wanted, old, new);
             self.pacing.clear();
             // The window may get its old size back, but these miss what comes until then.
             self.buffers.retain_mut(|buffer| {
