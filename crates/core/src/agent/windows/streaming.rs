@@ -97,6 +97,7 @@ impl Streamed {
             path: &launcher.program,
             arguments: &launcher.arguments,
             job: Some(&job),
+            is_app: true,
         };
         process::start(&self.user, &program).map_err(failed(&what))?;
         let running = Running {
@@ -177,6 +178,7 @@ impl Streamed {
             path: &env::current_exe().map_err(&failed)?,
             arguments: &arguments,
             job: None,
+            is_app: false,
         };
         let shows = Arc::new(process::start(&self.user, &program).map_err(&failed)?);
         let guard = Guard(shows.clone());

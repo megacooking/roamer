@@ -2,15 +2,16 @@
 #![allow(unsafe_code)]
 
 use std::{
+    env,
     ffi::OsStr,
     fs::{File, OpenOptions},
-    io,
+    io::{self, Read, Seek, SeekFrom},
     os::windows::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::ExitStatusExt,
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitStatus,
     ptr::{null, null_mut},
     time::Duration,
@@ -213,17 +214,52 @@ pub struct Program<'a> {
     pub arguments: &'a str,
     /// It and all that it starts belong to this.
     pub job: Option<&'a Job>,
+    /// The user wants to see it. So one for the console gets a window.
+    pub is_app: bool,
+}
+
+/// What Windows shows a console with. If a program starts by itself, Windows 11 gives it to
+/// Windows Terminal instead. That runs outside of the job, so nobody would see its window.
+fn console() -> io::Result<PathBuf> {
+    let windows = env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
+    Ok(Path::new(&windows).join(r"System32\conhost.exe"))
+}
+
+/// Whether a program is one for the console. Its file says so, see "PE Format" in Microsoft's
+/// documentation.
+fn is_for_console(path: &Path) -> io::Result<bool> {
+    const START_OF_HEADERS: u64 = 0x3C;
+    /// After the signature, the first header and the start of the second one.
+    const SUBSYSTEM: u64 = 4 + 20 + 68;
+    const CONSOLE: u16 = 3;
+    let mut file = File::open(path)?;
+    let mut start = [0; 4];
+    file.seek(SeekFrom::Start(START_OF_HEADERS))?;
+    file.read_exact(&mut start)?;
+    let mut subsystem = [0; 2];
+    file.seek(SeekFrom::Start(
+        u64::from(u32::from_le_bytes(start)) + SUBSYSTEM,
+    ))?;
+    file.read_exact(&mut subsystem)?;
+    Ok(u16::from_le_bytes(subsystem) == CONSOLE)
 }
 
 /// Starts a program on the user's desktop, with the rights and the environment that it
 /// has when the user starts it.
 pub fn start(user: &User, program: &Program) -> io::Result<Process> {
     let path = program.path;
-    let command = format!("\"{}\" {}", path.display(), program.arguments);
-    let mut command = wide(command.trim_end());
+    let mut command = format!("\"{}\" {}", path.display(), program.arguments);
     let directory = path.parent().map(wide);
     let directory = PCWSTR(directory.as_ref().map_or(null(), |it| it.as_ptr()));
-    let path = wide(path);
+    // If the file cannot be read, Windows says why it does not start.
+    let path = if program.is_app && is_for_console(path).unwrap_or_default() {
+        let console = console()?;
+        command = format!("\"{}\" {command}", console.display());
+        wide(console)
+    } else {
+        wide(path)
+    };
+    let mut command = wide(command.trim_end());
     let mut desktop = wide(r"winsta0\default");
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
@@ -462,7 +498,7 @@ pub fn open_pipes(name: &str) -> io::Result<[File; 3]> {
 
 #[cfg(test)]
 mod tests {
-    use std::{env, time::Instant};
+    use std::time::Instant;
 
     use super::*;
 
@@ -473,8 +509,16 @@ mod tests {
         }
     }
 
-    fn cmd() -> std::path::PathBuf {
+    fn cmd() -> PathBuf {
         Path::new(&env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe")
+    }
+
+    #[test]
+    fn a_program_says_whether_it_is_for_the_console() {
+        assert!(is_for_console(&cmd()).unwrap());
+        assert!(!is_for_console(&cmd().with_file_name("notepad.exe")).unwrap());
+        assert!(is_for_console(Path::new(r"C:\nothing.exe")).is_err());
+        assert!(console().unwrap().is_file());
     }
 
     #[test]
@@ -487,6 +531,7 @@ mod tests {
             path: &cmd(),
             arguments: "/c pause",
             job: Some(&job),
+            is_app: false,
         };
         let process = start(&user, &program).unwrap();
         assert!(!job.is_empty());
@@ -507,6 +552,7 @@ mod tests {
             path: &cmd(),
             arguments: "/c pause",
             job: None,
+            is_app: false,
         };
         let other = start(&user, &program).unwrap();
         let _ours = open_pipes(pipes.name()).unwrap();

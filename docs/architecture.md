@@ -450,7 +450,8 @@ service has no desktop, so it cannot see windows. It starts two kinds of program
 the session of the user, as that user:
 
 - **Each app**, in a job object. So the agent knows all processes of the app, and can end
-  them without touching anything else.
+  them without touching anything else. A program for the console starts in `conhost.exe`.
+  Otherwise Windows 11 could give it to Windows Terminal, which runs outside of the job.
 - **`roamer agent show-apps`**, for each connection. It sends the windows of the apps and
   passes the input on. This is the crate `roamer-windows-host`.
 
