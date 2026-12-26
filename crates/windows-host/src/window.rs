@@ -132,7 +132,7 @@ fn describe(window: HWND, client_draws_bars: bool) -> Option<Found> {
                 || class == "tooltips_class32"
                 || has(WS_EX_NOACTIVATE)
                 || has(WS_EX_TOOLWINDOW));
-        let minimized = IsIconic(window).as_bool();
+        let minimized = IsIconic(window).as_bool() || is_coming_back(&info);
         let bar = title_bar(window).filter(|_| has_caption && !minimized);
         // Many apps draw their title bar themselves. Then what is theirs begins above
         // the end of Windows' own.
@@ -247,6 +247,15 @@ fn is_cloaked(window: HWND) -> bool {
         DwmGetWindowAttribute(window, DWMWA_CLOAKED, into, size_of::<u32>() as u32)
     };
     asked.is_ok() && cloaked != 0
+}
+
+/// Windows keeps minimized windows far outside of all screens. When one comes back, it is
+/// no longer minimized a moment before it leaves that place and has an inside again.
+fn is_coming_back(info: &WINDOWINFO) -> bool {
+    const AWAY: i32 = -32000;
+    let (outside, inside) = (info.rcWindow, info.rcClient);
+    let is_empty = inside.right <= inside.left || inside.bottom <= inside.top;
+    (outside.left, outside.top) == (AWAY, AWAY) && is_empty
 }
 
 /// The screen that has the most of a window.
@@ -784,6 +793,15 @@ mod tests {
         assert_eq!(size, (client.right, client.bottom));
         let middle = (size.0 as usize / 2, size.1 as usize / 2);
         assert_whole_picture(&found, middle);
+
+        // Like this for about a millisecond while it comes back from being minimized.
+        let how = SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: takes no pointers.
+        unsafe { SetWindowPos(window, None, -32000, -32000, 160, 28, how) }.unwrap();
+        let found = describe(window, true).expect("it is still a window of the app");
+        assert!(found.minimized && found.framed);
+        // SAFETY: takes no pointers.
+        unsafe { DestroyWindow(window) }.unwrap();
     }
 
     /// Keeps a maximized window as large as this screen without the taskbar, as Chromium does.
